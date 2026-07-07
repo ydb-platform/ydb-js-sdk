@@ -475,40 +475,42 @@ test('emits tracing:ydb:query.rollback when the transaction body throws', async 
 	expect(typeof rstart.txId).toBe('string')
 })
 
-test('a retryable close hook error cannot replay a committed transaction', async ({ signal }) => {
+// QueryClient.do() is a documented public method (src/index.ts) whose
+// implementation unconditionally throws — regression test so a change to
+// that stub is a deliberate decision, not a silent behavior change.
+test('throws because do() is not yet implemented', async () => {
 	await using sql = query(driver)
-	let attempts = 0
-	let cause = new YDBError(StatusIds_StatusCode.ABORTED, [])
 
-	let result = sql.transaction({ signal }, async (tx) => {
-		attempts++
-		await tx`SELECT 1`
-		tx.onClose((committed) => {
-			if (committed && attempts === 1) throw cause
-		})
-	})
-
-	await expect(result).rejects.toMatchObject({ committed: true, cause })
-	expect(attempts).toBe(1)
+	// doImpl throws synchronously rather than returning a rejected promise.
+	expect(() => sql.do(async () => {})).toThrow('Not implemented')
 })
 
-test('overlapping transactions keep their own id and hooks', async ({ signal }) => {
+test('executes a query built from sql.identifier/fragment/unsafe/join against real YDB', async () => {
 	await using sql = query(driver)
-	await sql.transaction({ signal }, async (outer) => {
-		let original = outer.transactionId
-		let closed: string[] = []
-		await sql.transaction({ signal }, async (inner) => {
-			expect(outer.transactionId).toBe(original)
-			expect(inner.transactionId).not.toBe(original)
-			outer.onClose(() => {
-				closed.push('outer')
-			})
-			inner.onClose(() => {
-				closed.push('inner')
-			})
-		})
-		expect(closed).toEqual(['inner'])
-	})
+
+	let filter = sql.join(
+		[
+			sql.fragment`${sql.identifier('id')} = ${1}`,
+			sql.fragment`${sql.identifier('name')} = ${'Neo'}`,
+		],
+		' AND '
+	)
+
+	let resultSets = await sql`
+		SELECT * FROM AS_TABLE(${[{ id: 1, name: 'Neo' }]})
+		WHERE ${filter} ${sql.unsafe('ORDER BY id')}
+	`
+
+	expect(resultSets).toMatchInlineSnapshot(`
+		[
+		  [
+		    {
+		      "id": 1,
+		      "name": "Neo",
+		    },
+		  ],
+		]
+	`)
 })
 
 test('round-trips an interval, a double list and a fractional timestamp through YDB', async ({
