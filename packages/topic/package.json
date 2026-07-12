@@ -50,10 +50,6 @@
 			"development": "./src/writer/index.ts",
 			"default": "./dist/writer/index.js"
 		},
-		"./writer2": {
-			"development": "./src/writer2/index.ts",
-			"default": "./dist/writer2/index.js"
-		},
 		"./message": {
 			"development": "./src/message.ts",
 			"default": "./dist/message.js"
