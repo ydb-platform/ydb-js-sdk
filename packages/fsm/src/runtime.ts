@@ -8,7 +8,6 @@ import type {
 	MachineEvent,
 	MachineRuntime,
 	RuntimeOptions,
-	TransitionRuntime,
 } from './types.js'
 
 // What HookRuntime needs from its owning Runtime; the Runtime class never leaves
@@ -20,8 +19,12 @@ type HookHost<S, E extends MachineEvent, O> = {
 	dispatch(event: E): void
 }
 
-// Transitions receive a read-only lifecycle view. The v6 effect handle also supports ingest and shutdown.
-class HookRuntime<S, E extends MachineEvent, O> implements TransitionRuntime<S, E, O> {
+// The runtime handle passed to transitions and effect handlers. Hooks have no
+// lifecycle access: a machine terminates by returning `final` from a transition,
+// and an effect that hits an unrecoverable error throws (destroying the machine).
+// Handing hooks the full runtime would invite `await runtime.close()` from inside
+// the drain loop — a structural promise-cycle deadlock.
+class HookRuntime<S, E extends MachineEvent, O> implements EffectRuntime<S, E, O> {
 	#host: HookHost<S, E, O>
 
 	constructor(host: HookHost<S, E, O>) {
@@ -52,7 +55,11 @@ class Runtime<
 	E extends MachineEvent,
 	FX extends MachineEffect,
 	O,
-> implements MachineRuntime<S, LC, E, O> {
+>
+	// Deliberately NOT an EffectRuntime: hooks must receive the HookRuntime view,
+	// whose close() cannot deadlock the drain loop they run in.
+	implements MachineRuntime<S, LC, E, O>
+{
 	#ac = new AbortController()
 
 	#state: S
@@ -60,13 +67,14 @@ class Runtime<
 	#effects: RuntimeOptions<S, LC, RC, E, FX, O>['effects']
 	#transition: RuntimeOptions<S, LC, RC, E, FX, O>['transition']
 
-	// Ownership precedes synchronous transitions; close() allocates its completion only when it waits.
-	#draining = false
-	#drainCompletion: Promise<void> | null = null
-	#resolveDrainCompletion: (() => void) | null = null
+	// Assigned synchronously BEFORE the drain loop body runs its first transition
+	// (via a pre-created deferred), so every observer — a nested dispatch, close(),
+	// an external drain — sees the in-flight drain and waits for it instead of
+	// starting a second loop against stale (pre-transition) state or sealing the
+	// output queue mid-drain.
+	#drainTask: Promise<void> | null = null
 
-	#eventQueue: Array<E | undefined> = []
-	#eventHead = 0
+	#eventQueue: E[] = []
 	#outputQueue = new AsyncQueue<O>()
 
 	#closing = false
@@ -131,7 +139,7 @@ class Runtime<
 		signal?: AbortSignal
 	): IngestHandle {
 		if (this.#stopped) {
-			throw new Error('runtime is not accepting new ingests')
+			throw new Error('Runtime is not accepting new ingests')
 		}
 
 		let ac = new AbortController()
@@ -195,10 +203,6 @@ class Runtime<
 
 		this.#eventQueue.push(event)
 
-		if (this.#draining) {
-			return
-		}
-
 		// Drain handles errors internally (via #handleError → destroy).
 		// Suppress the rejected promise so Node does not surface it as
 		// an unhandled rejection when dispatch is fire-and-forget.
@@ -221,9 +225,9 @@ class Runtime<
 			// Drain first so all outputs emitted during pending transitions are
 			// delivered before the output queue is sealed. A drain may already be
 			// in flight — wait for that loop to finish, then drain any tail.
-			while (this.#draining) {
+			while (this.#drainTask) {
 				// oxlint-disable-next-line no-await-in-loop
-				await this.#waitForDrain()
+				await this.#drainTask
 			}
 			await this.#drain()
 
@@ -304,11 +308,17 @@ class Runtime<
 		await this.destroy(new Error('Runtime async disposed'))
 	}
 
-	#waitForDrain(): Promise<void> {
-		if (!this.#drainCompletion) {
-			let { promise, resolve } = withResolvers<void>()
-			this.#drainCompletion = promise
-			this.#resolveDrainCompletion = resolve
+	async #drain(): Promise<void> {
+		// Loop rather than branch: multiple callers may be waiting on the same
+		// drainTask. When it resolves they all wake up simultaneously — the loop
+		// ensures each re-checks whether a new task was already started before
+		// creating another one. A drain re-entered from a transition or effect
+		// (via dispatch) also lands here: the event is already in the shared queue
+		// and the running loop will pick it up, so waiting is correct — starting a
+		// second loop would process it against stale (pre-transition) state.
+		while (this.#drainTask) {
+			// oxlint-disable-next-line no-await-in-loop
+			await this.#drainTask
 		}
 		return this.#drainCompletion
 	}
@@ -318,62 +328,37 @@ class Runtime<
 			return
 		}
 
-		this.#draining = true
+		// Assign the task via a pre-created deferred BEFORE the body runs its first
+		// (synchronous) transition, so a close()/dispatch issued from within that
+		// transition already observes the in-flight drain.
+		let { promise, resolve } = Promise.withResolvers<void>()
+		this.#drainTask = promise
+
 		try {
-			let effects = this.#advanceToEffects()
-			if (effects) {
-				return this.#runEffects(effects)
-			}
-		} catch (error) {
-			return this.#drainFailed(error)
-		}
-		this.#finishDrain()
-		return undefined
-	}
+			while (this.#eventQueue.length > 0 && !this.#destroyed) {
+				let event = this.#eventQueue.shift()!
+				let result = this.#transition(this.#ctx, event, this.#hookRuntime)
 
-	#advanceToEffects(): FX[] | undefined {
-		while (this.#eventQueue.length > 0 && !this.#destroyed) {
-			let event = this.#eventQueue[this.#eventHead]!
-			this.#eventQueue[this.#eventHead] = undefined
-			this.#eventHead += 1
+				if (!result) {
+					continue
+				}
 
-			if (this.#eventHead === this.#eventQueue.length) {
-				this.#eventQueue.length = 0
-				this.#eventHead = 0
-			} else if (
-				this.#eventHead >= 1024 &&
-				this.#eventHead >= this.#eventQueue.length - this.#eventHead
-			) {
-				this.#eventQueue = this.#eventQueue.slice(this.#eventHead)
-				this.#eventHead = 0
-			}
-			let result = this.#transition(this.#ctx, event, this.#hookRuntime)
+				if (result.state !== undefined) {
+					this.#state = result.state
+				}
 
-			if (!result) {
-				continue
-			}
+				// A terminal transition: stop accepting events now; the seal happens in
+				// the finally below, after this transition's effects (cleanup) run and
+				// the already-queued tail drains (terminal states ignore it).
+				if (result.final) {
+					this.#markClosing(result.final.reason)
+				}
 
-			if (result.state !== undefined) {
-				this.#state = result.state
-			}
+				if (!result.effects || result.effects.length === 0) {
+					continue
+				}
 
-			if (result.final) {
-				this.#markClosing(result.final.reason)
-			}
-
-			if (!result.effects || result.effects.length === 0) {
-				continue
-			}
-			return result.effects
-		}
-		return undefined
-	}
-
-	async #runEffects(effects: FX[] | undefined): Promise<void> {
-		let completedEffect: Promise<void> | undefined
-		try {
-			while (effects) {
-				for (let effect of effects) {
+				for (let effect of result.effects) {
 					if (this.#destroyed) {
 						return
 					}
@@ -383,37 +368,22 @@ class Runtime<
 						throw new Error(`Missing effect handler for effect type "${effect.type}"`)
 					}
 
-					// Keep the await boundary; a drain-local cache cannot retain caller context beyond this drain.
 					// oxlint-disable-next-line no-await-in-loop
-					await (handler(this.#ctx, effect as never, this) ??
-						(completedEffect ??= Promise.resolve()))
+					await handler(this.#ctx, effect as never, this.#hookRuntime)
 				}
-				effects = this.#advanceToEffects()
 			}
 		} catch (error) {
 			await this.#handleError(error)
 		} finally {
-			this.#finishDrain()
-		}
-	}
-
-	async #drainFailed(error: unknown): Promise<void> {
-		try {
-			await this.#handleError(error)
-		} finally {
-			this.#finishDrain()
-		}
-	}
-
-	#finishDrain(): void {
-		this.#draining = false
-		this.#drainCompletion = null
-		let resolve = this.#resolveDrainCompletion
-		this.#resolveDrainCompletion = null
-		// Wake close() before abort listeners enqueue their own microtasks.
-		resolve?.()
-		if (this.#closing && !this.#destroyed && this.#eventQueue.length === 0) {
-			this.#seal()
+			this.#drainTask = null
+			resolve()
+			// A close requested from within this drain (hook close()) seals here,
+			// after every queued event's outputs made it into the queue. dispatch()
+			// rejects new events once #closing is set, so the queue is empty unless
+			// the loop bailed on destroy — where sealing is destroy()'s job.
+			if (this.#closing && !this.#destroyed && this.#eventQueue.length === 0) {
+				this.#seal()
+			}
 		}
 	}
 

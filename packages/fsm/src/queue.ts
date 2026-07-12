@@ -1,9 +1,7 @@
-import { withResolvers } from '@ydbjs/abortable'
-type QueueFailure = { error: unknown }
-type ShiftResult<T> = IteratorResult<T> & { failure?: QueueFailure }
-type ShiftResolver<T> = (value: ShiftResult<T>) => void
-type ResumeCompletion = { failure: QueueFailure | null }
-type ResumeResolver = (completion: ResumeCompletion | undefined) => void
+type ShiftResolver<T> = (value: IteratorResult<T>) => void
+// The void parameter (rather than none) lets take()'s generic gate racer park in
+// #pendingResume and #pendingShift through one signature.
+type ResumeResolver = (value: void) => void
 
 type DequeueResult<T> = { hasValue: true; value: T } | { hasValue: false }
 
@@ -18,12 +16,11 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 	#paused = false
 	#closed = false
 	#destroyed = false
-	#generation = 0
 
 	// Set by fail() so the iterator throws this error once the buffer drains,
 	// instead of ending silently. Lets a producer terminate the stream with a
 	// reason without wrapping the iterator (which would tax every happy-path item).
-	#failure: QueueFailure | null = null
+	#failure: { error: unknown } | null = null
 
 	#pendingShift: ShiftResolver<T>[] = []
 	#pendingResume: ResumeResolver[] = []
@@ -79,7 +76,7 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 
 		this.#closed = true
 		this.#paused = false
-		this.#resolvePendingResume(this.getBufferSize() === 0)
+		this.#resolvePendingResume()
 		this.#resolvePendingShift()
 		this.#resolvePendingDoneIfNeeded()
 	}
@@ -105,41 +102,36 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 		}
 
 		this.#destroyed = true
-		this.#failure = null
 		this.#closed = true
 		this.#paused = false
 		this.clearBuffer()
-		this.#resolvePendingResume(true)
+		this.#resolvePendingResume()
 		this.#resolvePendingDone()
 	}
 
 	reset(): void {
-		this.#generation += 1
 		this.#paused = false
 		this.#closed = false
 		this.#destroyed = false
 		this.#failure = null
 		this.clearBuffer()
-		this.#resolvePendingResume(true)
+		this.#resolvePendingResume()
 		this.#resolvePendingDone()
 	}
 
 	async *[Symbol.asyncIterator](): AsyncIterator<T> {
-		let generation = this.#generation
-		while (generation === this.#generation) {
+		while (true) {
 			// oxlint-disable-next-line no-await-in-loop
-			let next: ShiftResult<T> | undefined = await this.#next(generation)
+			let next = await this.#next()
 			if (next.done) {
-				if (next.failure) {
-					throw next.failure.error
+				if (this.#failure) {
+					throw this.#failure.error
 				}
 
 				return
 			}
 
 			yield next.value
-			// Do not retain the delivered payload while waiting for another item.
-			next = undefined
 		}
 	}
 
@@ -151,23 +143,17 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 	// thus swallow) an item. For a bounded wait compose the deadline at the call site:
 	// linkSignals(signal, AbortSignal.timeout(ms)).
 	async take(signal?: AbortSignal): Promise<IteratorResult<T>> {
-		let generation = this.#generation
+		signal?.throwIfAborted()
+
 		for (;;) {
-			signal?.throwIfAborted()
-			if (this.#destroyed || generation !== this.#generation) {
+			if (this.#destroyed) {
 				return { value: undefined as never, done: true }
 			}
 
 			if (this.#paused) {
 				// Wait for resume(), then re-evaluate from the top.
 				// oxlint-disable-next-line no-await-in-loop
-				let completion = await this.#parkCancellable(this.#pendingResume, signal)
-				if (completion !== undefined) {
-					if (completion.failure) {
-						throw completion.failure.error
-					}
-					return { value: undefined as never, done: true }
-				}
+				await this.#parkCancellable(this.#pendingResume, signal)
 				continue
 			}
 
@@ -184,8 +170,10 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 
 			// oxlint-disable-next-line no-await-in-loop
 			let result = await this.#parkCancellable(this.#pendingShift, signal)
-			if (result.done && result.failure) {
-				throw result.failure.error
+			// close()/destroy() settles parked waiters with done — mirror the
+			// iterator's drain-then-throw before reporting the end.
+			if (result.done && this.#failure) {
+				throw this.#failure.error
 			}
 			return result
 		}
@@ -199,7 +187,7 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 		gate: Array<(value: V) => void>,
 		signal: AbortSignal | undefined
 	): Promise<V> {
-		let parked = withResolvers<V>()
+		let parked = Promise.withResolvers<V>()
 		let waiter = (value: V) => parked.resolve(value)
 		gate.push(waiter)
 
@@ -219,26 +207,18 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 		}
 	}
 
-	dispose(): void {
-		this.destroy()
-	}
-
 	[Symbol.dispose](): void {
 		this.destroy()
 	}
 
-	async #next(generation: number): Promise<ShiftResult<T>> {
-		if (this.#destroyed || generation !== this.#generation) {
+	async #next(): Promise<IteratorResult<T>> {
+		if (this.#destroyed) {
 			return { value: undefined as never, done: true }
 		}
 
-		while (this.#paused) {
-			// oxlint-disable-next-line no-await-in-loop
-			let completion = await this.#waitForResume()
-			if (completion?.failure) {
-				return { value: undefined as never, done: true, failure: completion.failure }
-			}
-			if (completion !== undefined || this.#destroyed || generation !== this.#generation) {
+		if (this.#paused) {
+			await this.#waitForResume()
+			if (this.#destroyed) {
 				return { value: undefined as never, done: true }
 			}
 		}
@@ -249,35 +229,28 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 		}
 
 		if (this.#closed || this.#destroyed) {
-			return this.#failure
-				? { value: undefined as never, done: true, failure: this.#failure }
-				: { value: undefined as never, done: true }
+			return { value: undefined as never, done: true }
 		}
 
-		return new Promise<ShiftResult<T>>((resolve) => {
+		return new Promise<IteratorResult<T>>((resolve) => {
 			this.#pendingShift.push(resolve)
 		})
 	}
 
-	#waitForResume(): Promise<ResumeCompletion | undefined> {
+	#waitForResume(): Promise<void> {
 		if (!this.#paused || this.#destroyed) {
-			return Promise.resolve(undefined)
+			return Promise.resolve()
 		}
 
-		return new Promise<ResumeCompletion | undefined>((resolve) => {
+		return new Promise<void>((resolve) => {
 			this.#pendingResume.push(resolve)
 		})
 	}
 
-	#resolvePendingResume(done = false): void {
-		if (this.#pendingResume.length === 0) {
-			return
-		}
-		// Capture terminal completion before resumed waiters can observe a later abort.
-		let completion = done ? { failure: this.#failure } : undefined
+	#resolvePendingResume(): void {
 		while (this.#pendingResume.length > 0) {
 			let resolve = this.#pendingResume.shift()!
-			resolve(completion)
+			resolve()
 		}
 	}
 
@@ -306,11 +279,7 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 	#resolvePendingDone(): void {
 		while (this.#pendingShift.length > 0) {
 			let resolve = this.#pendingShift.shift()!
-			resolve(
-				this.#failure
-					? { value: undefined as never, done: true, failure: this.#failure }
-					: { value: undefined as never, done: true }
-			)
+			resolve({ value: undefined as never, done: true })
 		}
 	}
 
