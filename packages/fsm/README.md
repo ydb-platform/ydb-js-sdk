@@ -40,7 +40,7 @@ type Output = { type: 'counter.state'; value: State } | { type: 'counter.value';
 
 type Context = { count: number }
 
-let runtime = createMachineRuntime<State, Context, Record<string, never>, Event, Effect, Output>({
+let runtime = createMachineRuntime<State, Context, {}, Event, Effect, Output>({
   initialState: 'idle',
   ctx: { count: 0 },
   env: {},
@@ -86,7 +86,7 @@ await runtime.destroy('finalized')
 
 ### Transition
 
-`transition(context, event, runtime)` is called for every event in queue order.
+`transition(ctx, event, runtime)` is called for every event in queue order.
 
 It can:
 
@@ -97,7 +97,7 @@ It can:
 ### Effects
 
 `effects` is a typed map keyed by `effect.type`.
-Each effect handler receives `(context, effect, runtime)`.
+Each effect handler receives `(ctx, effect, runtime)`.
 
 This map-based approach keeps handlers exhaustive and explicit.
 
@@ -149,6 +149,8 @@ Notes:
 - `map` can filter by returning `null`
 - `ingest` is rejected after runtime is closing/closed/destroyed
 - ingest handle is `AsyncDisposable`
+- an already-aborted signal does not open the source
+- cancellation cannot interrupt an arbitrary pending `source.next()`; cancel or close an idle source before awaiting ingestion disposal
 
 ## API Summary
 
