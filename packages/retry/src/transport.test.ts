@@ -1,12 +1,5 @@
 import { DiscoveryServiceDefinition, WhoAmIResponseSchema } from '@ydbjs/api/discovery'
-import {
-	ClientError,
-	ServerError,
-	Status,
-	createChannel,
-	createClient,
-	createServer,
-} from 'nice-grpc'
+import { Client, RpcError, Server, Status, createServiceClient } from '@ydbjs/grpc'
 import { expect, test } from 'vitest'
 
 import { retry } from './index.ts'
@@ -16,19 +9,17 @@ test.for([false, true])(
 	async (idempotent, tc) => {
 		let requests = 0
 		let service = { whoAmI: DiscoveryServiceDefinition.whoAmI }
-		let server = createServer()
-		tc.onTestFinished(() => server.forceShutdown())
+		using server = new Server()
 		server.add(service, {
 			async whoAmI() {
 				if (++requests === 1)
-					throw new ServerError(Status.INTERNAL, 'Request outcome unknown')
+					throw new RpcError(Status.INTERNAL, 'Request outcome unknown')
 				return { $typeName: WhoAmIResponseSchema.typeName }
 			},
 		})
 		let port = await server.listen('127.0.0.1:0')
-		let channel = createChannel(`127.0.0.1:${port}`)
-		tc.onTestFinished(() => channel.close())
-		let client = createClient(service, channel)
+		using channel = new Client(`http://127.0.0.1:${port}`)
+		let client = createServiceClient(service, channel)
 		let result = retry({ idempotent, budget: 2, strategy: 0, signal: tc.signal }, (signal) =>
 			client.whoAmI({}, { signal })
 		)
@@ -36,7 +27,7 @@ test.for([false, true])(
 		let status = await result.then(
 			() => Status.OK,
 			(error: unknown) => {
-				if (error instanceof ClientError) return error.code
+				if (error instanceof RpcError) return error.code
 				throw error
 			}
 		)
