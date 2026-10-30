@@ -5,7 +5,7 @@ import { abortable, linkSignals } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { loggers } from '@ydbjs/debug'
 import { CommitError, YDBError, isServiceError } from '@ydbjs/error'
-import { Status } from '@ydbjs/grpc'
+import { ProtocolError, Status, TransportError } from '@ydbjs/grpc'
 
 import type { RetryConfig } from './config.js'
 import type { RetryContext } from './context.js'
@@ -193,6 +193,12 @@ async function runLoop<R>(
 }
 
 export function isRetryableError(error: unknown, idempotent = false): boolean {
+	if (error instanceof ProtocolError) return false
+	if (error instanceof TransportError && error.code === Status.RESOURCE_EXHAUSTED) {
+		// HTTP/2 overload resets can arrive after the server applied the request.
+		return idempotent
+	}
+
 	if (isServiceError(error)) {
 		return (
 			error.code === Status.ABORTED ||

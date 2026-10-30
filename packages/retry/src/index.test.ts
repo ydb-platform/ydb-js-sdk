@@ -1,4 +1,3 @@
-import { withResolvers } from '@ydbjs/abortable'
 import { expect, test, vi } from 'vitest'
 
 import { retry } from './index.ts'
@@ -100,29 +99,7 @@ test('aborts an in-flight attempt', async () => {
 test('aborts during the backoff wait', async () => {
 	let attempts = 0
 	let controller = new AbortController()
-
-	let result = retry(
-		{ retry: isError, signal: controller.signal, budget: 5, strategy: 1000 },
-		async () => {
-			attempts++
-			throw new Error('test error')
-		}
-	)
-
-	// Abort once the failing attempt has scheduled its backoff timer, so the
-	// setTimeout(remaining, void 0, { signal }) wait rejects instead of the
-	// pre-loop throwIfAborted() guard. node:timers/promises rejects with its
-	// own AbortError message, distinct from signal.throwIfAborted()'s.
-	setTimeout(() => controller.abort(), 10)
-
-	await expect(result).rejects.toThrow('The operation was aborted')
-	expect(attempts).eq(1)
-})
-
-test('aborts during the backoff wait', async () => {
-	let attempts = 0
-	let controller = new AbortController()
-	let backoff = withResolvers<void>()
+	let backoff = Promise.withResolvers<void>()
 	let reason = new Error('caller stopped during backoff')
 
 	let result = retry(
@@ -166,7 +143,7 @@ test('does not consult the retry policy for an already-aborted caller with a cus
 test('does not retry caller cancellation during an attempt even when the policy accepts its reason', async () => {
 	let controller = new AbortController()
 	let reason = new Error('caller cancelled')
-	let entered = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
 	let policy = vi.fn(() => true)
 	let attempts = 0
 	let result = retry(
