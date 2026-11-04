@@ -56,6 +56,7 @@
 		"@ydbjs/debug": "^6.0.0",
 		"@ydbjs/fsm": "^6.1.1",
 		"@ydbjs/error": "^6.0.6",
+		"@ydbjs/fsm": "^6.1.1",
 		"@ydbjs/retry": "^6.3.0",
 		"@ydbjs/value": "^6.0.8",
 		"@ydbjs/grpc": "^0.1.0"

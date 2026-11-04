@@ -410,7 +410,7 @@ export function query(source: Driver | ExecutionClient, clientOptions?: QueryOpt
 					}
 				}
 			} finally {
-				sessionPool.endOperation()
+				sessionPool.endOperation(true)
 			}
 		}
 
