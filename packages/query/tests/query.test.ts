@@ -4,7 +4,6 @@ import { tracingChannel } from 'node:diagnostics_channel'
 import type { Metadata } from '@ydbjs/grpc'
 import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
-import { TZDate } from '@date-fns/tz'
 import { fromJs } from '@ydbjs/value'
 import { Optional } from '@ydbjs/value/optional'
 import { Interval, TzTimestamp, Uint64, Uint64Type } from '@ydbjs/value/primitive'
@@ -531,7 +530,7 @@ test('round-trips an interval, a double list and a fractional timestamp through 
 	await using sql = query(driver)
 	let elapsed = new Interval(-(2 ** 32))
 	let samples = fromJs(new Float64Array([16777217]))
-	let instant = new TzTimestamp(TZDate.tz('UTC', 2025, 0, 1, 0, 0, 0, 1))
+	let instant = new TzTimestamp('2025-01-01T00:00:00.001000,UTC')
 
 	let result =
 		await sql`SELECT ${elapsed} AS elapsed, ${samples} AS samples, CAST(${instant} AS Timestamp) AS instant`.signal(

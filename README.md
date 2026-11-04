@@ -37,6 +37,8 @@ Modern, modular SDK for YDB in TypeScript/JavaScript. This branch carries compat
 npm install @ydbjs/core@6 @ydbjs/query@6
 ```
 
+TypeScript projects require TypeScript 7 or later.
+
 ### 2) Connect and Query
 
 ```ts
