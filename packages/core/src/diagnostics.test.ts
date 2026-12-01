@@ -466,21 +466,22 @@ test.for(['fail', 'empty'] as const)(
 	async (mode, { signal }) => {
 		let settings = { fail: false, empty: false }
 		await using server = await startDiscoveryServer(settings)
-		using trace = collectTrace('tracing:ydb:driver.discovery')
 		using driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
 			'ydb.sdk.discovery_timeout_ms': 250,
 			'ydb.sdk.discovery_interval_ms': 500,
 		})
 		await driver.ready(signal)
+		using trace = collectTrace('tracing:ydb:driver.discovery')
+		using completed = collect('ydb:driver.discovery.completed')
 		settings[mode] = true
 
-		await expect.poll(() => trace.error.length, { timeout: 4000 }).toBeGreaterThan(0)
+		await expect.poll(() => trace.asyncEnd.length, { timeout: 4000 }).toBeGreaterThan(0)
 		let client = driver.createClient(DiscoveryServiceDefinition)
 		await client.whoAmI({}, { signal })
 
-		using recovered = collect('ydb:driver.discovery.completed')
+		expect(completed.payloads).toHaveLength(0)
 		settings[mode] = false
-		await expect.poll(() => recovered.payloads.length, { timeout: 4000 }).toBeGreaterThan(0)
+		await expect.poll(() => completed.payloads.length, { timeout: 4000 }).toBeGreaterThan(0)
 	}
 )
 
