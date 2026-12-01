@@ -3,7 +3,7 @@ name: Release (Changesets)
 on:
   workflow_dispatch:
   push:
-    branches: [v6]
+    branches: [main]
 
 permissions:
   contents: write
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/v6'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

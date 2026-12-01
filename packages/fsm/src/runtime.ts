@@ -3,6 +3,7 @@ import { linkSignals } from '@ydbjs/abortable'
 
 import { AsyncQueue } from './queue.js'
 import type {
+	EffectRuntime,
 	IngestHandle,
 	MachineEffect,
 	MachineEvent,
@@ -313,7 +314,7 @@ class Runtime<
 
 	#waitForDrain(): Promise<void> {
 		if (!this.#drainCompletion) {
-			let { promise, resolve } = Promise.withResolvers<void>()
+			let { promise, resolve } = withResolvers<void>()
 			this.#drainCompletion = promise
 			this.#resolveDrainCompletion = resolve
 		}

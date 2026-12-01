@@ -3,7 +3,6 @@ import { tracingChannel } from 'node:diagnostics_channel'
 
 import type { Metadata } from '@ydbjs/grpc'
 import { Driver } from '@ydbjs/core'
-import { YDBError } from '@ydbjs/error'
 import { fromJs } from '@ydbjs/value'
 import { Optional } from '@ydbjs/value/optional'
 import { Interval, TzTimestamp, Uint64, Uint64Type } from '@ydbjs/value/primitive'

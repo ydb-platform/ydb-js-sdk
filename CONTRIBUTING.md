@@ -44,6 +44,9 @@ Target `main` for v7 development. Target `v6` for fixes and features that preser
 If a bug affects both lines, fix it on `v6` with a regression test, then open a linked PR against `main`. If a fix has already landed on `main`, backport the relevant commit or adapt the fix and test to the v6 API.
 Each PR that changes a published package carries the changeset appropriate to its branch. Keep version bumps, generated changelogs and release PRs on their own branch.
 
+Query session, retry and transaction logic and the Topic reader and writer state machines share their source files across `v6` and `main`. Land shared fixes and their regression tests on `v6` first. Carry the same commits into the v7 development branch. Keep differences in public entry points, value conversion and transport bindings at their package boundaries.
+Run the same Query transaction and Topic offset tests on both releases, including the Topic end-to-end test against YDB.
+
 - Keep changes scoped and minimal per PR
 - Update relevant READMEs when changing public APIs
 - Add/adjust tests alongside code changes

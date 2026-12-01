@@ -1,3 +1,4 @@
+import { withResolvers } from '@ydbjs/abortable'
 type QueueFailure = { error: unknown }
 type ShiftResult<T> = IteratorResult<T> & { failure?: QueueFailure }
 type ShiftResolver<T> = (value: ShiftResult<T>) => void
@@ -198,7 +199,7 @@ export abstract class AbstractAsyncQueue<T, P> implements AsyncIterable<T>, Disp
 		gate: Array<(value: V) => void>,
 		signal: AbortSignal | undefined
 	): Promise<V> {
-		let parked = Promise.withResolvers<V>()
+		let parked = withResolvers<V>()
 		let waiter = (value: V) => parked.resolve(value)
 		gate.push(waiter)
 

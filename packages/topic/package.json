@@ -53,6 +53,10 @@
 		"./message": {
 			"development": "./src/message.ts",
 			"default": "./dist/message.js"
+		},
+		"./writer2": {
+			"development": "./src/writer2/index.ts",
+			"default": "./dist/writer2/index.js"
 		}
 	},
 	"publishConfig": {
