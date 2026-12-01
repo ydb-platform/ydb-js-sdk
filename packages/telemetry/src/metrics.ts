@@ -329,37 +329,28 @@ export class YdbMetricsPipeline {
 		// whichever handler runs first delete the entry before the other reads
 		// it, and the second instrument would silently drop the recording.
 		let starts = new WeakMap<object, number>()
+		let finish = (ctx: DurationCtx & { error?: unknown }, failed: boolean) => {
+			let started = starts.get(ctx)
+			if (started === undefined) return
+			starts.delete(ctx)
+			try {
+				let seconds = (performance.now() - started) / 1000
+				let attrs = makeAttrs(ctx)
+				instrument.record(
+					seconds,
+					failed ? { ...attrs, ...recordErrorAttributes(ctx.error) } : attrs
+				)
+			} finally {
+				hooks?.onEnd?.(ctx)
+			}
+		}
 		let handlers = {
 			start: (ctx: DurationCtx) => {
 				starts.set(ctx, performance.now())
 				hooks?.onStart?.(ctx)
 			},
-			asyncEnd: (ctx: DurationCtx) => {
-				try {
-					let started = starts.get(ctx)
-					if (started === undefined) return
-					starts.delete(ctx)
-					let durationMs = performance.now() - started
-					instrument.record(durationMs / 1000, makeAttrs(ctx))
-				} finally {
-					hooks?.onEnd?.(ctx)
-				}
-			},
-			error: (ctx: DurationCtx & { error?: unknown }) => {
-				try {
-					let started = starts.get(ctx)
-					if (started === undefined) return
-					starts.delete(ctx)
-					let durationMs = performance.now() - started
-					let attrs = makeAttrs(ctx)
-					instrument.record(durationMs / 1000, {
-						...attrs,
-						...recordErrorAttributes(ctx.error),
-					})
-				} finally {
-					hooks?.onEnd?.(ctx)
-				}
-			},
+			asyncEnd: (ctx: DurationCtx) => finish(ctx, false),
+			error: (ctx: DurationCtx & { error?: unknown }) => finish(ctx, true),
 		}
 		ch.subscribe(handlers as Parameters<typeof ch.subscribe>[0])
 		return {
