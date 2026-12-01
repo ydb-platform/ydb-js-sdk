@@ -12,9 +12,10 @@ test('ClientError with ABORTED is retryable', () => {
 	expect(isRetryableError(error)).toBe(true)
 })
 
-test('ClientError with INTERNAL is retryable', () => {
+test('ClientError with INTERNAL is retryable only for idempotent operations', () => {
 	let error = new ClientError('Internal error', Status.INTERNAL, 'test details')
-	expect(isRetryableError(error)).toBe(true)
+	expect(isRetryableError(error, false)).toBe(false)
+	expect(isRetryableError(error, true)).toBe(true)
 })
 
 test('ClientError with RESOURCE_EXHAUSTED is retryable', () => {

@@ -485,21 +485,22 @@ test.for(['fail', 'empty'] as const)(
 	}
 )
 
-test('waits for a usable endpoint after an empty initial discovery response', async ({
-	signal,
-}) => {
-	let requests = 0
-	await using server = await startDiscoveryServer({
-		get empty() {
-			return ++requests === 1
-		},
-	})
-	using driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
-		'ydb.sdk.discovery_timeout_ms': 2_000,
-		'ydb.sdk.discovery_interval_ms': 4_000,
-	})
+test.for(['fail', 'empty'] as const)(
+	'waits for a usable endpoint after initial discovery returns %s',
+	async (mode, { signal }) => {
+		let requests = 0
+		await using server = await startDiscoveryServer({
+			get [mode]() {
+				return ++requests === 1
+			},
+		})
+		using driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
+			'ydb.sdk.discovery_timeout_ms': 2_000,
+			'ydb.sdk.discovery_interval_ms': 4_000,
+		})
 
-	await driver.ready(signal)
-	expect(requests).toBe(2)
-	await driver.createClient(DiscoveryServiceDefinition).whoAmI({}, { signal })
-})
+		await driver.ready(signal)
+		expect(requests).toBe(2)
+		await driver.createClient(DiscoveryServiceDefinition).whoAmI({}, { signal })
+	}
+)
