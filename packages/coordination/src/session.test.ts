@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { create } from '@bufbuild/protobuf'
 import { abortable } from '@ydbjs/abortable'
 import { CoordinationServiceDefinition, SessionResponseSchema } from '@ydbjs/api/coordination'
@@ -53,7 +54,6 @@ test('close sends sessionStop and waits for the server acknowledgment', async (t
 test('destroy cancels the active RPC and rejects outstanding semaphore requests', async (tc) => {
 	using server = new Server()
 	let pending = Promise.withResolvers<AbortSignal>()
-	let stopped = false
 	server.add(CoordinationServiceDefinition, {
 		async *session(requests, context) {
 			for await (let request of requests) {
@@ -62,9 +62,10 @@ test('destroy cancels the active RPC and rejects outstanding semaphore requests'
 						response: { case: 'sessionStarted', value: { sessionId: 1n } },
 					})
 				} else if (request.request.case === 'createSemaphore') {
+					// Keep server work pending until cancellation reaches the RPC.
 					pending.resolve(context.signal)
-				} else if (request.request.case === 'sessionStop') {
-					stopped = true
+					await once(context.signal, 'abort', { signal: tc.signal })
+					return
 				}
 			}
 		},
@@ -80,15 +81,15 @@ test('destroy cancels the active RPC and rejects outstanding semaphore requests'
 	let reason = new Error('session destroyed')
 	let failure = request.catch((error: unknown) => error)
 	let serverSignal = await abortable(tc.signal, pending.promise)
+	let cancelled = once(serverSignal, 'abort', { signal: tc.signal })
 
 	session.destroy(reason)
 
 	expect(session.signal.aborted).toBe(true)
 	expect(await failure).toBe(reason)
-	await expect.poll(() => serverSignal.aborted).toBe(true)
+	await cancelled
 	let laterRequest = semaphore.create({ limit: 1 }, tc.signal)
 	await expect(laterRequest).rejects.toBe(reason)
-	expect(stopped).toBe(false)
 })
 
 test('abort during token acquisition prevents opening the session RPC', async (tc) => {

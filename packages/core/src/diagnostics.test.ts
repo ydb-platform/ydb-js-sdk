@@ -54,14 +54,16 @@ async function startDiscoveryServer(opts: { fail?: boolean; empty?: boolean } = 
 				throw new RpcError(Status.PERMISSION_DENIED, 'discovery boom')
 			}
 			let result = create(ListEndpointsResultSchema, {
-				endpoints: opts.empty ? [] : [
-					create(EndpointInfoSchema, {
-						nodeId: 1,
-						address: '127.0.0.1',
-						port: selfPort,
-						location: 'dc1',
-					}),
-				],
+				endpoints: opts.empty
+					? []
+					: [
+							create(EndpointInfoSchema, {
+								nodeId: 1,
+								address: '127.0.0.1',
+								port: selfPort,
+								location: 'dc1',
+							}),
+						],
 			})
 			return create(ListEndpointsResponseSchema, {
 				operation: {
