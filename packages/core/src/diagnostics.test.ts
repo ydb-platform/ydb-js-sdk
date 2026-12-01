@@ -199,7 +199,7 @@ test('publishes ydb:driver.connection.removed with reason=pool_close on close()'
  * back at the test server. Returned object is `AsyncDisposable` so callers can
  * use `await using`.
  */
-async function startDiscoveryServer(opts: { fail?: boolean } = {}) {
+async function startDiscoveryServer(opts: { fail?: boolean; empty?: boolean } = {}) {
 	let server = createServer()
 	let selfPort = 0
 
@@ -214,14 +214,16 @@ async function startDiscoveryServer(opts: { fail?: boolean } = {}) {
 					throw new ServerError(Status.INTERNAL, 'discovery boom')
 				}
 				let result = create(ListEndpointsResultSchema, {
-					endpoints: [
-						create(EndpointInfoSchema, {
-							nodeId: 1,
-							address: '127.0.0.1',
-							port: selfPort,
-							location: 'dc1',
-						}),
-					],
+					endpoints: opts.empty
+						? []
+						: [
+								create(EndpointInfoSchema, {
+									nodeId: 1,
+									address: '127.0.0.1',
+									port: selfPort,
+									location: 'dc1',
+								}),
+							],
 				})
 				return {
 					operation: {
@@ -457,4 +459,46 @@ test('traces tracing:ydb:driver.discovery error when listEndpoints fails', async
 	expect(trace.start.length).toBeGreaterThanOrEqual(1)
 	expect(trace.error.length).toBeGreaterThanOrEqual(1)
 	expect(trace.error[0]?.ctx.error).toBeDefined()
+})
+
+test.for(['fail', 'empty'] as const)(
+	'keeps serving RPCs after a failed discovery round (%s)',
+	async (mode, { signal }) => {
+		let settings = { fail: false, empty: false }
+		await using server = await startDiscoveryServer(settings)
+		using trace = collectTrace('tracing:ydb:driver.discovery')
+		using driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
+			'ydb.sdk.discovery_timeout_ms': 250,
+			'ydb.sdk.discovery_interval_ms': 500,
+		})
+		await driver.ready(signal)
+		settings[mode] = true
+
+		await expect.poll(() => trace.error.length, { timeout: 4000 }).toBeGreaterThan(0)
+		let client = driver.createClient(DiscoveryServiceDefinition)
+		await client.whoAmI({}, { signal })
+
+		using recovered = collect('ydb:driver.discovery.completed')
+		settings[mode] = false
+		await expect.poll(() => recovered.payloads.length, { timeout: 4000 }).toBeGreaterThan(0)
+	}
+)
+
+test('waits for a usable endpoint after an empty initial discovery response', async ({
+	signal,
+}) => {
+	let requests = 0
+	await using server = await startDiscoveryServer({
+		get empty() {
+			return ++requests === 1
+		},
+	})
+	using driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
+		'ydb.sdk.discovery_timeout_ms': 2_000,
+		'ydb.sdk.discovery_interval_ms': 4_000,
+	})
+
+	await driver.ready(signal)
+	expect(requests).toBe(2)
+	await driver.createClient(DiscoveryServiceDefinition).whoAmI({}, { signal })
 })

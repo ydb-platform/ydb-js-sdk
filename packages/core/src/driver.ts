@@ -16,7 +16,7 @@ import type { CredentialsProvider } from '@ydbjs/auth'
 import { AnonymousCredentialsProvider } from '@ydbjs/auth/anonymous'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
-import { type RetryConfig, defaultRetryConfig, retry } from '@ydbjs/retry'
+import { type RetryConfig, defaultRetryConfig, isRetryableError, retry } from '@ydbjs/retry'
 import {
 	type Channel,
 	type ChannelOptions,
@@ -91,6 +91,12 @@ export type DriverOptions = {
 	'ydb.sdk.connection_idle_timeout_ms'?: number
 	'ydb.sdk.connection_idle_interval_ms'?: number
 	'ydb.sdk.connection_pessimization_timeout_ms'?: number
+}
+
+class EmptyDiscoveryResultError extends DriverResponseError {
+	constructor() {
+		super('ListEndpoints returned no endpoints.')
+	}
 }
 
 let dbg = loggers.driver
@@ -459,7 +465,9 @@ export class Driver implements Disposable {
 
 		this.#rediscoverTimer = setInterval(() => {
 			if (this.#closed) return
-			void this.#discovery(this.#discoverySignal(timeout))
+			this.#discovery(this.#discoverySignal(timeout)).catch((error) => {
+				dbg.log('background rediscovery failed: %O', error)
+			})
 		}, interval)
 
 		// Don't keep the process alive solely for rediscovery.
@@ -508,6 +516,8 @@ export class Driver implements Disposable {
 		let retryConfig: RetryConfig = {
 			...defaultRetryConfig,
 			signal,
+			retry: (error, idempotent) =>
+				error instanceof EmptyDiscoveryResultError || isRetryableError(error, idempotent),
 			onRetry: (ctx) => {
 				dbg.log('retrying discovery, attempt %d, error: %O', ctx.attempt, ctx.error)
 				this.#safeHook('onDiscoveryError', () =>
@@ -570,6 +580,7 @@ export class Driver implements Disposable {
 
 		let res = anyUnpack(response.operation.result!, ListEndpointsResultSchema)
 		assert.ok(res, new DriverResponseError('Missing result in operation data.'))
+		if (res.endpoints.length === 0) throw new EmptyDiscoveryResultError()
 
 		return res
 	}
