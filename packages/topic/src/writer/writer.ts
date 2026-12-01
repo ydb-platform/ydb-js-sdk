@@ -1,27 +1,9 @@
 import type { Driver } from '@ydbjs/core'
 import type { TX } from '../tx.js'
-import { WriterWithStats } from './writer-progress.js'
+import { WriterEngine } from './writer-engine.js'
 import type { TopicWriterOptions } from './types.js'
 
-export interface Writer2Options extends Omit<TopicWriterOptions, 'producer'> {
-	producerId: string
-	garbageCollection?: { maxGarbageCount?: number; maxGarbageSize?: bigint; forceGC?: boolean }
-}
-
-export class TopicWriter extends WriterWithStats {
-	constructor(driver: Driver, options: TopicWriterOptions | Writer2Options) {
-		if ('producerId' in options) {
-			let { producerId, garbageCollection, ...rest } = options
-			if ((garbageCollection?.maxGarbageCount ?? 1000) <= 0)
-				throw new RangeError('garbageCollection.maxGarbageCount must be positive')
-			if ((garbageCollection?.maxGarbageSize ?? 100n * 1024n * 1024n) < 0n)
-				throw new RangeError('garbageCollection.maxGarbageSize must be non-negative')
-			super(driver, { ...rest, producer: producerId }, { softBufferLimit: true })
-		} else {
-			super(driver, options)
-		}
-	}
-}
+export class TopicWriter extends WriterEngine {}
 
 export function createTopicWriter(driver: Driver, options: TopicWriterOptions): TopicWriter {
 	// The constructor validates options, fills the producer id, and wires the tx

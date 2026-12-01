@@ -9,7 +9,6 @@ High‑level, type‑safe clients for YDB Topics (publish–subscribe message st
 ## Migrating from writer2
 
 Import `TopicWriter` from `@ydbjs/topic` and pass the producer name as `producer`.
-The deprecated `@ydbjs/topic/writer2` entry resolves to the same constructor and accepts the legacy `producerId` option.
 Await `writer.flush()` for the acknowledged sequence number.
 
 ## Features
