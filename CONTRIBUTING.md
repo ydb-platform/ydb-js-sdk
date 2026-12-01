@@ -25,6 +25,10 @@ npm ci
 
 ## Commit & PR Guidelines
 
+Base v6 fixes and backwards-compatible features on `v6`. Preserve v6 public APIs and supported Node.js versions.
+When a bug affects v7 too, open a linked PR against `main` with the fix and regression test. If the fix first landed on `main`, backport or adapt the relevant change on a branch based on `v6`.
+Include a changeset for each line that ships the fix. Keep release commits and generated changelogs on their own branch.
+
 - Keep changes scoped and minimal per PR
 - Update relevant READMEs when changing public APIs
 - Add/adjust tests alongside code changes
@@ -35,7 +39,7 @@ npm ci
 We use Changesets to manage versions and changelogs.
 
 - Add a changeset: `npx @changesets/cli`
-- After merging to main, the Release workflow will create a release PR or publish (see .github/workflows/release.yml)
+- Changesets opens a release PR against `v6`. See [Releasing](./RELEASING.md) to review and publish a v6 update.
 
 ## Running Local YDB for Tests
 
