@@ -42,6 +42,7 @@ export class Leadership implements AsyncDisposable {
 			return
 		}
 
+		signal?.throwIfAborted()
 		this.#resigned = true
 		dbg.log('resigning from leadership on %s', this.#semaphore.name)
 		await this.#lease.release(signal)

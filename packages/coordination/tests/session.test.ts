@@ -40,6 +40,60 @@ beforeEach(async () => {
 
 // ── Session lifecycle ────────────────────────────────────────────────────────
 
+test('cancelling an idle watch releases its pending read without changing the semaphore', async (tc) => {
+	let semaphore = session.semaphore('watch-cancel')
+	await semaphore.create({ limit: 1 }, tc.signal)
+	let caller = new AbortController()
+	let reason = new Error('stop observing')
+	let watch = semaphore.watch({ data: true }, caller.signal)[Symbol.asyncIterator]()
+	expect((await watch.next()).done).toBe(false)
+	let pending = watch.next().catch((error: unknown) => error)
+	caller.abort(reason)
+	expect(
+		await Promise.race([pending, new Promise<void>((resolve) => setImmediate(resolve))])
+	).toBe(reason)
+	await expect(watch.return?.()).resolves.toMatchObject({ done: true })
+	expect(session.status).toBe('ready')
+})
+
+test('an already cancelled watch keeps the active subscription', async (tc) => {
+	let semaphore = session.semaphore('watch-replace')
+	await semaphore.create({ limit: 1 }, tc.signal)
+	let original = semaphore.watch({ data: true }, tc.signal)[Symbol.asyncIterator]()
+	await original.next()
+	let change = original.next()
+	let cancelled = new Error('already cancelled')
+	let invalid = semaphore.watch({ data: true }, AbortSignal.abort(cancelled))
+	await expect(invalid[Symbol.asyncIterator]().next()).rejects.toBe(cancelled)
+	await semaphore.update(Uint8Array.of(42), tc.signal)
+	let changed = await change
+	expect(changed.done).toBe(false)
+	expect(Array.from(changed.value!.data)).toEqual([42])
+	await original.return?.()
+})
+
+test('a pre-cancelled release leaves the lease available for disposal', async (tc) => {
+	let semaphore = session.semaphore('release')
+	await semaphore.create({ limit: 1 }, tc.signal)
+	await using held = await semaphore.acquire({}, tc.signal)
+	let reason = new Error('no time to release')
+	await expect(held.release(AbortSignal.abort(reason))).rejects.toBe(reason)
+	await held[Symbol.asyncDispose]()
+	let description = await semaphore.describe({ owners: true }, tc.signal)
+	expect(description.owners).toHaveLength(0)
+})
+
+test('a pre-cancelled resignation leaves leadership available for disposal', async (tc) => {
+	let semaphore = session.semaphore('resign')
+	await semaphore.create({ limit: 1 }, tc.signal)
+	await using leadership = await session.election('resign').campaign(Uint8Array.of(1), tc.signal)
+	let reason = new Error('no time to resign')
+	await expect(leadership.resign(AbortSignal.abort(reason))).rejects.toBe(reason)
+	await leadership[Symbol.asyncDispose]()
+	let description = await semaphore.describe({ owners: true }, tc.signal)
+	expect(description.owners).toHaveLength(0)
+})
+
 test('session is ready after createSession', () => {
 	expect(session.status).toBe('ready')
 	expect(session.sessionId).not.toBeNull()

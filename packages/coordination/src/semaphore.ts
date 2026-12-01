@@ -98,6 +98,7 @@ export class Lease implements AsyncDisposable {
 			return
 		}
 
+		signal?.throwIfAborted()
 		try {
 			await this.#semaphore.release(signal)
 			this.#ac.abort(new LeaseReleasedError())
@@ -357,8 +358,9 @@ export class Semaphore {
 		options?: WatchSemaphoreOptions,
 		signal?: AbortSignal
 	): AsyncIterable<SemaphoreDescription> {
-		using subscription = this.#transport.watch(this.#name)
 		using combined = linkSignals(this.#sessionSignal, signal)
+		combined.signal.throwIfAborted()
+		using subscription = this.#transport.watch(this.#name)
 
 		let describeAndWatch = async (): Promise<SemaphoreDescription> => {
 			let watchReqId!: bigint
@@ -405,8 +407,11 @@ export class Semaphore {
 		combined.signal.throwIfAborted()
 		yield description
 
-		for await (let _change of subscription.queue) {
+		// oxlint-disable-next-line no-await-in-loop
+		while (!(await subscription.queue.take(combined.signal)).done) {
 			combined.signal.throwIfAborted()
+			// Re-arm the one-shot watch before delivering each update.
+			// oxlint-disable-next-line no-await-in-loop
 			description = await abortable(combined.signal, describeAndWatch())
 			combined.signal.throwIfAborted()
 			yield description
