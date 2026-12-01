@@ -3,6 +3,7 @@
 	"type": "module",
 	"private": true,
 	"scripts": {
+		"test:supervisor": "npm run build && node --test tests/supervisor.test.mjs",
 		"build": "bun run ./scripts/build.ts",
 		"start:kv": "node --env-file=.env ./dist/index.js --setup=kv.setup --kv.setup.prefill=1000 --teardown=kv.teardown --worker=kv.read --kv.read.rps=1000 --kv.read.keyspace=1000 --worker=kv.write --kv.write.rps=100 --kv.write.keyspace=1000"
 	},

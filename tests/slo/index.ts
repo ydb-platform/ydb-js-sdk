@@ -121,7 +121,16 @@ function resolveWorker(name: string): URL {
 
 // ---- Global state ---------------------------------------------------------
 let cli = parseArgv(process.argv.slice(2))
-let DURATION = parseInt(process.env['WORKLOAD_DURATION'] || '60', 10)
+let durationText = process.env['WORKLOAD_DURATION'] ?? '60'
+let durationSeconds = Number(durationText)
+if (
+	!/^\d+$/.test(durationText) ||
+	!Number.isSafeInteger(durationSeconds) ||
+	durationSeconds > 2_147_483
+) {
+	console.error('[index] WORKLOAD_DURATION must be whole seconds from 0 to 2147483')
+	process.exit(2)
+}
 
 let ctrl = new AbortController()
 process.on('SIGINT', () => {
@@ -183,9 +192,12 @@ async function runForever(name: string): Promise<void> {
 		// oxlint-disable-next-line no-await-in-loop
 		let exitCode: number = await new Promise((resolve) => {
 			let settled = false
+			let killer: ReturnType<typeof setTimeout> | undefined
 			let settle = (c: number) => {
 				if (settled) return
 				settled = true
+				killer?.[Symbol.dispose]()
+				ctrl.signal.removeEventListener('abort', onAbort)
 				resolve(c)
 			}
 			worker.on('error', (err) => {
@@ -195,7 +207,7 @@ async function runForever(name: string): Promise<void> {
 			worker.on('exit', (c) => settle(c ?? 1))
 
 			let onAbort = () => {
-				let killer = setTimeout(() => {
+				killer = setTimeout(() => {
 					console.error(`[index] ${name} did not exit in 5s, terminating`)
 					worker.terminate().catch(() => {})
 				}, 5000)
@@ -206,6 +218,7 @@ async function runForever(name: string): Promise<void> {
 		})
 
 		if (ctrl.signal.aborted) {
+			if (exitCode !== 0) runFailed = true
 			console.log(`[index] ${name} exited (${exitCode}) during shutdown`)
 			return
 		}
@@ -245,12 +258,14 @@ if (cli.setup) {
 
 // Phase: run
 if (!runFailed && cli.workers.length > 0) {
-	console.log(`[index] run: duration=${DURATION}s, workers=${cli.workers.join(',')}`)
-	let durationTimer = setTimeout(() => {
-		console.log('[index] duration elapsed, stopping workers')
-		ctrl.abort()
-	}, DURATION * 1000)
-	durationTimer.unref()
+	console.log(`[index] run: duration=${durationSeconds}s, workers=${cli.workers.join(',')}`)
+	let durationTimer = durationSeconds
+		? setTimeout(() => {
+				console.log('[index] duration elapsed, stopping workers')
+				ctrl.abort()
+			}, durationSeconds * 1000)
+		: undefined
+	durationTimer?.unref()
 
 	await Promise.all(cli.workers.map((name) => runForever(name)))
 	clearTimeout(durationTimer)
