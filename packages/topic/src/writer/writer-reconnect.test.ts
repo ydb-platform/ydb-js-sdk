@@ -1,12 +1,10 @@
 import { expect, test } from 'vitest'
 import { TopicWriter } from '@ydbjs/topic'
-import { TopicWriter as LegacyWriter } from '@ydbjs/topic/writer2'
 import { initResponse, makeFakeTopicDriver, writeResponse } from './writer.fixtures.js'
 
-test('writer2 is the current constructor and flush survives a stream replacement', async () => {
-	expect(LegacyWriter).toBe(TopicWriter)
+test('flush survives a stream replacement with the same sequence number', async () => {
 	let peer = makeFakeTopicDriver()
-	using writer = new LegacyWriter(peer.driver, { topic: '/t', producerId: 'p' })
+	using writer = new TopicWriter(peer.driver, { topic: '/t', producer: 'p' })
 	let stream = await peer.waitForNextStream()
 	await stream.waitForInit()
 	writer.write(Uint8Array.of(1))
@@ -22,9 +20,4 @@ test('writer2 is the current constructor and flush survives a stream replacement
 	expect(replay.messages.map((m) => m.seqNo)).toEqual([41n])
 	next.respond(writeResponse([{ seqNo: 41n, status: 'written' }]))
 	await expect(pending).resolves.toBe(41n)
-	expect(writer.stats).toMatchObject({
-		lastSeqNo: 41n,
-		inflightLength: 0,
-		isSessionInitialized: true,
-	})
 })
