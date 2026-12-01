@@ -1,7 +1,9 @@
 import { expect, inject, test } from 'vitest'
 import { tracingChannel } from 'node:diagnostics_channel'
 
+import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { Driver } from '@ydbjs/core'
+import { YDBError } from '@ydbjs/error'
 import { fromJs } from '@ydbjs/value'
 import { Optional } from '@ydbjs/value/optional'
 import { Uint64, Uint64Type } from '@ydbjs/value/primitive'
@@ -470,4 +472,40 @@ test('emits tracing:ydb:query.rollback when the transaction body throws', async 
 	let rstart = rollback.start[0] as any
 	expect(typeof rstart.sessionId).toBe('string')
 	expect(typeof rstart.txId).toBe('string')
+})
+
+test('a retryable close hook error cannot replay a committed transaction', async ({ signal }) => {
+	await using sql = query(driver)
+	let attempts = 0
+	let cause = new YDBError(StatusIds_StatusCode.ABORTED, [])
+
+	let result = sql.transaction({ signal }, async (tx) => {
+		attempts++
+		await tx`SELECT 1`
+		tx.onClose((committed) => {
+			if (committed && attempts === 1) throw cause
+		})
+	})
+
+	await expect(result).rejects.toMatchObject({ committed: true, cause })
+	expect(attempts).toBe(1)
+})
+
+test('overlapping transactions keep their own id and hooks', async ({ signal }) => {
+	await using sql = query(driver)
+	await sql.transaction({ signal }, async (outer) => {
+		let original = outer.transactionId
+		let closed: string[] = []
+		await sql.transaction({ signal }, async (inner) => {
+			expect(outer.transactionId).toBe(original)
+			expect(inner.transactionId).not.toBe(original)
+			outer.onClose(() => {
+				closed.push('outer')
+			})
+			inner.onClose(() => {
+				closed.push('inner')
+			})
+		})
+		expect(closed).toEqual(['inner'])
+	})
 })
