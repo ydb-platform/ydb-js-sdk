@@ -44,14 +44,17 @@ function collect(name: string): { payloads: unknown[] } & Disposable {
  * driver's discovery goes terminal (`ydb:driver.failed`); a retryable failure
  * would instead keep retrying until the ready timeout.
  */
-async function startDiscoveryServer(opts: { fail?: boolean; empty?: boolean } = {}) {
+async function startDiscoveryServer(
+	opts: { fail?: boolean; empty?: boolean } = {},
+	failureStatus: Status = Status.PERMISSION_DENIED
+) {
 	let server = new Server()
 	let selfPort = 0
 
 	server.add(DiscoveryServiceDefinition, {
 		async listEndpoints() {
 			if (opts.fail) {
-				throw new RpcError(Status.PERMISSION_DENIED, 'discovery boom')
+				throw new RpcError(failureStatus, 'discovery boom')
 			}
 			let result = create(ListEndpointsResultSchema, {
 				endpoints: opts.empty
@@ -339,11 +342,14 @@ test.for(['fail', 'empty'] as const)(
 	'waits for a usable endpoint after initial discovery returns %s',
 	async (mode, { signal }) => {
 		let requests = 0
-		await using server = await startDiscoveryServer({
-			get [mode]() {
-				return ++requests === 1
+		await using server = await startDiscoveryServer(
+			{
+				get [mode]() {
+					return ++requests === 1
+				},
 			},
-		})
+			Status.INTERNAL
+		)
 		using driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
 			'ydb.sdk.discovery_timeout_ms': 2_000,
 			'ydb.sdk.discovery_interval_ms': 4_000,

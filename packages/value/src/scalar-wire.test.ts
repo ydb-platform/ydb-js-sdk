@@ -34,7 +34,15 @@ test('encodes Interval microseconds as signed 64-bit values', (t) => {
 })
 
 test('rejects Interval inputs that cannot represent exact microseconds', (t) => {
-	for (let microseconds of [0.5, -0.5, NaN, Infinity, -Infinity, 4_291_747_200_000_000, -4_291_747_200_000_000]) {
+	for (let microseconds of [
+		0.5,
+		-0.5,
+		NaN,
+		Infinity,
+		-Infinity,
+		4_291_747_200_000_000,
+		-4_291_747_200_000_000,
+	]) {
 		t.expect(() => new Interval(microseconds)).toThrow(RangeError)
 	}
 })
