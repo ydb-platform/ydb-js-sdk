@@ -13,7 +13,7 @@ import { TZDate } from '@date-fns/tz'
 import * as Ydb from '@ydbjs/api/value'
 
 import { Dict } from './dict.js'
-import { List } from './list.js'
+import { List, ListType } from './list.js'
 import { Null } from './null.js'
 import { Optional } from './optional.js'
 import {
@@ -21,6 +21,7 @@ import {
 	Bytes,
 	Datetime,
 	Double,
+	DoubleType,
 	Float,
 	Int32,
 	Int64,
@@ -37,6 +38,10 @@ import { type Type, TypeKind } from './type.js'
 import { uuidFromBigInts } from './uuid.js'
 import type { Value } from './value.js'
 
+class DoubleList extends List<Double> {
+	override readonly type = new ListType(new DoubleType())
+}
+
 export type JSValue =
 	| null
 	| boolean
@@ -45,6 +50,7 @@ export type JSValue =
 	| string
 	| Date
 	| Uint8Array
+	| Float64Array
 	| JSValue[]
 	| Set<JSValue>
 	| Map<JSValue, JSValue>
@@ -62,12 +68,22 @@ export function fromYdb(value: Ydb.Value, type: Ydb.Type): Value {
 			}
 
 			return pValue
-		case 'listType':
-			return new List(
-				...value.items.map((v) =>
-					fromYdb(v, (type.type.value as unknown as Ydb.ListType).item!)
-				)
-			)
+		case 'listType': {
+			let itemType = type.type.value.item!
+			if (
+				itemType.type.case === 'typeId' &&
+				itemType.type.value === Ydb.Type_PrimitiveTypeId.DOUBLE
+			) {
+				let list = new DoubleList()
+				for (let item of value.items) {
+					if (item.value.case !== 'doubleValue')
+						throw new TypeError('Expected a Double list item')
+					list.items.push(new Double(item.value.value))
+				}
+				return list
+			}
+			return new List(...value.items.map((item) => fromYdb(item, itemType)))
+		}
 		case 'tupleType':
 			return new Tuple(
 				...value.items.map((v, i) =>
@@ -173,7 +189,9 @@ export function fromJs(native: JSValue): Value {
 			}
 
 			if (isFloat64Array(native)) {
-				return new List(...Array.from(native, (v) => new Float(v)))
+				let list = new DoubleList()
+				for (let item of native) list.items.push(new Double(item))
+				return list
 			}
 
 			if (isBigInt64Array(native)) {
@@ -299,6 +317,8 @@ export function toJs(value: Value): JSValue {
 					return new Date(((value as Primitive).value as number) * 24 * 60 * 60 * 1000)
 				case Ydb.Type_PrimitiveTypeId.DATETIME:
 					return new Date(((value as Primitive).value as number) * 1000)
+				case Ydb.Type_PrimitiveTypeId.INTERVAL:
+					return Number((value as Primitive).value)
 				case Ydb.Type_PrimitiveTypeId.TIMESTAMP:
 					return new Date(Number(((value as Primitive).value as bigint) / 1000n))
 				case Ydb.Type_PrimitiveTypeId.TZ_DATE:
