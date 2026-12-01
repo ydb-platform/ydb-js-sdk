@@ -16,17 +16,10 @@ export class TopicPartitionSession {
 	 */
 	partitionOffsets = { start: 0n, end: 0n }
 	/**
-	 * Offset of the last committed message from the partition.
+	 * Exclusive committed offset: messages below it are committed.
 	 */
 	partitionCommittedOffset = 0n
-	/**
-	 * Start offset for the next commit range.
-	 * Initialized from server's committedOffset in StartPartitionSessionRequest.
-	 * Updated after each commit to the end of committed range.
-	 *
-	 * This fills gaps between committedOffset and first message offset
-	 * when messages are deleted by retention policy.
-	 */
+	/** End of the last requested commit range. */
 	nextCommitStartOffset = 0n
 	/**
 	 * Flag indicating whether the session is currently active.
@@ -36,6 +29,14 @@ export class TopicPartitionSession {
 	 * Flag indicating whether the session has ended.
 	 */
 	#ended = false
+	/**
+	 * Partitions formed by the split/merge that ended this one (autopartitioning).
+	 */
+	#childPartitionIds: bigint[] = []
+	/**
+	 * Partitions merged with this one (autopartitioning).
+	 */
+	#adjacentPartitionIds: bigint[] = []
 
 	/**
 	 * Creates a new instance of TopicPartitionSession.
@@ -57,11 +58,29 @@ export class TopicPartitionSession {
 		return this.#ended
 	}
 
+	/**
+	 * Partitions formed by the split/merge that ended this one. Empty until the
+	 * session ends (autopartitioning topics only).
+	 */
+	get childPartitionIds(): readonly bigint[] {
+		return this.#childPartitionIds
+	}
+
+	/**
+	 * Partitions merged with this one. Empty until the session ends
+	 * (autopartitioning topics only).
+	 */
+	get adjacentPartitionIds(): readonly bigint[] {
+		return this.#adjacentPartitionIds
+	}
+
 	stop(): void {
 		this.#stopped = true
 	}
 
-	end(): void {
+	end(childPartitionIds: bigint[] = [], adjacentPartitionIds: bigint[] = []): void {
 		this.#ended = true
+		this.#childPartitionIds = childPartitionIds
+		this.#adjacentPartitionIds = adjacentPartitionIds
 	}
 }

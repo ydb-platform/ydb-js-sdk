@@ -1,4 +1,4 @@
-import { create, protoInt64 } from '@bufbuild/protobuf'
+import { clone, create, protoInt64 } from '@bufbuild/protobuf'
 import {
 	type Duration,
 	DurationSchema,
@@ -13,7 +13,7 @@ import type { StringValue } from 'ms'
 import ms from 'ms'
 import type { TopicReaderSource } from './types.js'
 
-export let _parse_topics_read_settings = function parse_topics_read_settings(
+export let parseReadSettings = function parseReadSettings(
 	topic: string | TopicReaderSource | TopicReaderSource[]
 ): StreamReadMessage_InitRequest_TopicReadSettings[] {
 	let settings: StreamReadMessage_InitRequest_TopicReadSettings[] = []
@@ -64,13 +64,15 @@ export let _parse_topics_read_settings = function parse_topics_read_settings(
 			settings.push(
 				create(StreamReadMessage_InitRequest_TopicReadSettingsSchema, {
 					path: topicSource.path,
-					...(topicSource.maxLag && {
+					// Presence checks, not truthiness: readFrom 0 is the epoch and maxLag 0 is
+					// a legal explicit value — both must reach the wire when the caller set them.
+					...(topicSource.maxLag !== undefined && {
 						maxLag: parseDuration(topicSource.maxLag),
 					}),
-					...(topicSource.readFrom && {
+					...(topicSource.readFrom !== undefined && {
 						readFrom: parseTimestamp(topicSource.readFrom),
 					}),
-					...(topicSource.partitionIds && {
+					...(topicSource.partitionIds !== undefined && {
 						partitionIds: topicSource.partitionIds,
 					}),
 				})
@@ -78,5 +80,7 @@ export let _parse_topics_read_settings = function parse_topics_read_settings(
 		}
 	}
 
-	return settings
+	return settings.map((setting) =>
+		clone(StreamReadMessage_InitRequest_TopicReadSettingsSchema, setting)
+	)
 }
