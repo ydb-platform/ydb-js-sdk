@@ -49,6 +49,7 @@ function baseFor(driver: DriverIdentity | undefined): MetricAttributes {
 	return { ...BASE_ATTRIBUTES, ...identityAttrs(driver) }
 }
 
+type ConnectionEvent = { driver: DriverIdentity; nodeId: bigint }
 type DurationCtx = { driver?: DriverIdentity }
 
 /**
@@ -254,11 +255,11 @@ export class YdbMetricsPipeline {
 		let cb = (observable: BatchObservableResult) => {
 			for (let [driver, state] of this.#connectionState.connections()) {
 				let base = baseFor(driver)
-				observable.observe(this.#connectionCount, state.live, {
+				observable.observe(this.#connectionCount, state.live.size, {
 					...base,
 					[ATTR_YDB_CONNECTION_STATE]: 'live',
 				})
-				observable.observe(this.#connectionCount, state.pessimized, {
+				observable.observe(this.#connectionCount, state.pessimized.size, {
 					...base,
 					[ATTR_YDB_CONNECTION_STATE]: 'pessimized',
 				})
@@ -427,33 +428,29 @@ export class YdbMetricsPipeline {
 
 	#subscribeConnectionEvents(): void {
 		this.#subs.push(
-			this.#subPlain<{ driver: DriverIdentity }>('ydb:driver.connection.added', (msg) =>
-				this.#connectionState.connectionAdded(msg.driver)
+			this.#subPlain<ConnectionEvent>('ydb:driver.connection.added', (msg) =>
+				this.#connectionState.setLive(msg.driver, msg.nodeId)
 			)
 		)
 		this.#subs.push(
-			this.#subPlain<{ driver: DriverIdentity }>(
-				'ydb:driver.connection.pessimized',
-				(msg) => {
-					this.#connectionState.connectionPessimized(msg.driver)
-					this.#connectionPessimizations.add(1, baseFor(msg.driver))
-				}
+			this.#subPlain<ConnectionEvent>('ydb:driver.connection.pessimized', (msg) => {
+				this.#connectionState.setPessimized(msg.driver, msg.nodeId)
+				this.#connectionPessimizations.add(1, baseFor(msg.driver))
+			})
+		)
+		this.#subs.push(
+			this.#subPlain<ConnectionEvent>('ydb:driver.connection.unpessimized', (msg) =>
+				this.#connectionState.setLive(msg.driver, msg.nodeId)
 			)
 		)
 		this.#subs.push(
-			this.#subPlain<{ driver: DriverIdentity }>(
-				'ydb:driver.connection.unpessimized',
-				(msg) => this.#connectionState.connectionUnpessimized(msg.driver)
+			this.#subPlain<ConnectionEvent>('ydb:driver.connection.retired', (msg) =>
+				this.#connectionState.remove(msg.driver, msg.nodeId)
 			)
 		)
 		this.#subs.push(
-			this.#subPlain<{ driver: DriverIdentity }>('ydb:driver.connection.retired', (msg) =>
-				this.#connectionState.connectionRemoved(msg.driver)
-			)
-		)
-		this.#subs.push(
-			this.#subPlain<{ driver: DriverIdentity }>('ydb:driver.connection.removed', (msg) =>
-				this.#connectionState.connectionRemoved(msg.driver)
+			this.#subPlain<ConnectionEvent>('ydb:driver.connection.removed', (msg) =>
+				this.#connectionState.remove(msg.driver, msg.nodeId)
 			)
 		)
 		// Driver close is the safety net for the session registry: if the
