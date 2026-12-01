@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isPromise } from 'node:util/types'
 
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 
@@ -107,7 +107,7 @@ export class WriterEngine implements AsyncDisposable, Disposable {
 	#closing = false
 	#closed = false
 	#destroyed = false
-	#closedDeferred = withResolvers<void>()
+	#closedDeferred = Promise.withResolvers<void>()
 
 	#onAck: OnAckCallback | undefined
 	#transactional: boolean
@@ -297,7 +297,7 @@ export class WriterEngine implements AsyncDisposable, Disposable {
 			if (this.#closed) {
 				throw this.#lastError ?? new Error('Writer is closed')
 			}
-			let waiter = withResolvers<bigint>()
+			let waiter = Promise.withResolvers<bigint>()
 			let requestId = ++this.#nextFlushId
 			this.#flushWaiters.set(requestId, waiter)
 			this.#runtime.machine.dispatch({ type: 'writer.flush', requestId })

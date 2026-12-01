@@ -1,4 +1,3 @@
-import { withResolvers } from '@ydbjs/abortable'
 import { linkSignals } from '@ydbjs/abortable'
 
 import { AsyncQueue } from './queue.js'
@@ -314,7 +313,7 @@ class Runtime<
 
 	#waitForDrain(): Promise<void> {
 		if (!this.#drainCompletion) {
-			let { promise, resolve } = withResolvers<void>()
+			let { promise, resolve } = Promise.withResolvers<void>()
 			this.#drainCompletion = promise
 			this.#resolveDrainCompletion = resolve
 		}

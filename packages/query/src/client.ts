@@ -25,7 +25,6 @@ import {
 	encodedQueryService,
 	queryResultOptions,
 } from './wire.js'
-import { withResolvers as deferred } from '@ydbjs/abortable'
 import {
 	type RetryConfig,
 	type RetryContext,
@@ -952,7 +951,7 @@ async function* readQuery<Row>(
 		executeCh.asyncEnd.hasSubscribers ||
 		executeCh.error.hasSubscribers
 	) {
-		done = deferred<void>()
+		done = Promise.withResolvers<void>()
 		let promise = done.promise
 		traced = executeCh.tracePromise(() => {
 			enter = AsyncLocalStorage.snapshot()

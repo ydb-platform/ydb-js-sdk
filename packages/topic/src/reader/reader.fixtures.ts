@@ -1,4 +1,3 @@
-import { withResolvers } from '@ydbjs/abortable'
 import { create } from '@bufbuild/protobuf'
 import { Codec, StreamReadMessage_FromServerSchema } from '@ydbjs/api/topic'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
@@ -98,7 +97,7 @@ export function makeFakeTopicDriver(): FakeTopicDriver {
 					opened++
 					let responses = new AsyncQueue<StreamReadMessage_FromServer>()
 					let sent: StreamReadMessage_FromClient[] = []
-					let changed = withResolvers<void>()
+					let changed = Promise.withResolvers<void>()
 					let signal = opts?.signal
 					if (signal?.aborted) responses.close()
 					else signal?.addEventListener('abort', () => responses.close(), { once: true })
@@ -108,7 +107,7 @@ export function makeFakeTopicDriver(): FakeTopicDriver {
 							for await (let message of input) {
 								sent.push(message)
 								changed.resolve()
-								changed = withResolvers<void>()
+								changed = Promise.withResolvers<void>()
 							}
 						} catch {
 							// Reader cancellation closes its request queue.

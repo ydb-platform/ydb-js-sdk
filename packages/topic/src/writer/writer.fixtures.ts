@@ -1,4 +1,3 @@
-import { withResolvers } from '@ydbjs/abortable'
 import { type MessageInitShape, create } from '@bufbuild/protobuf'
 import {
 	StreamWriteMessage_FromServerSchema,
@@ -48,7 +47,7 @@ export function makeFakeTopicDriver(): FakeTopicDriver {
 				) {
 					let responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 					let sent: StreamWriteMessage_FromClient[] = []
-					let changed = withResolvers<void>()
+					let changed = Promise.withResolvers<void>()
 					let signal = opts?.signal
 					if (signal?.aborted) responses.close()
 					else signal?.addEventListener('abort', () => responses.close(), { once: true })
@@ -58,7 +57,7 @@ export function makeFakeTopicDriver(): FakeTopicDriver {
 							for await (let message of input) {
 								sent.push(message)
 								changed.resolve()
-								changed = withResolvers<void>()
+								changed = Promise.withResolvers<void>()
 							}
 						} catch {
 							// Writer cancellation closes its request queue.
@@ -180,7 +179,7 @@ export let settle = async function settle(ticks = 100): Promise<void> {
 }
 
 export let tick = function tick(): Promise<void> {
-	let d = withResolvers<void>()
+	let d = Promise.withResolvers<void>()
 	setTimeout(d.resolve, 0)
 	return d.promise
 }
