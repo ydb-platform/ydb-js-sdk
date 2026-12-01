@@ -4,6 +4,22 @@ Read this in Russian: [README.ru.md](README.ru.md)
 
 The `@ydbjs/query` package provides a high-level, type-safe client for executing YQL queries and managing transactions in YDB. It features a tagged template API, automatic parameter binding, transaction helpers, and deep integration with the YDB type system.
 
+## Session and transaction callbacks
+
+Import the class from `@ydbjs/query/client`. Each callback receives a session or transaction for one retry attempt. Consume streams inside that callback. External side effects inside a retried callback must tolerate replay. The driver owns the connections and must outlive the client.
+
+```ts
+import { QueryClient } from '@ydbjs/query/client'
+
+await using client = new QueryClient(driver)
+let result = await client.retrySession((session) =>
+  session.execute<[{ id: number }]>('SELECT 1 AS id')
+)
+console.log(result.resultSets[0].rows)
+```
+
+Use `retryTransaction` to commit multiple statements together. A failure after a confirmed commit carries `committed: true` and the original cause. `await client.close()` drains accepted work. `client.destroy()` cancels it immediately.
+
 ## Features
 
 - Tagged template syntax for YQL queries
