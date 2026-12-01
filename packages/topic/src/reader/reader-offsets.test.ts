@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { createTopicReader, createTopicTxReader } from './index.js'
+import { createTopicReader, createTopicTxReader } from '@ydbjs/topic/reader'
 import {
 	type FakeReadStream,
 	commitOffsetResponse,
@@ -42,7 +42,7 @@ test('replays a pending commit on the replacement grant and waits for its waterm
 	let first = await peer.waitForNextStream()
 	await assign(first, 1n, 2n)
 	deliver(first, 1n, 5n)
-	let messages = await reader.read({ limit: 1, signal })[Symbol.asyncIterator]()
+	let messages = reader.read({ limit: 1, signal })[Symbol.asyncIterator]()
 	let batch = await messages.next()
 	expect(batch.done).toBe(false)
 	await messages.return?.()

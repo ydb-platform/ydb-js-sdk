@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import { TopicWriter } from '../index.js'
-import { TopicWriter as LegacyWriter } from '../writer2/index.js'
+import { TopicWriter } from '@ydbjs/topic'
+import { TopicWriter as LegacyWriter } from '@ydbjs/topic/writer2'
 import { initResponse, makeFakeTopicDriver, writeResponse } from './writer.fixtures.js'
 
 test('writer2 is the current constructor and flush survives a stream replacement', async () => {
