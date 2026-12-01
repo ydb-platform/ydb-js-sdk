@@ -18,17 +18,19 @@ export interface LeaderState {
 }
 
 export class Leadership implements AsyncDisposable {
+	#signal: AbortSignal
 	#semaphore: Semaphore
 	#lease: Lease
 	#resigned = false
 
 	constructor(lease: Lease, semaphore: Semaphore) {
+		this.#signal = AbortSignal.any([lease.signal, semaphore.sessionSignal])
 		this.#lease = lease
 		this.#semaphore = semaphore
 	}
 
 	get signal(): AbortSignal {
-		return this.#lease.signal
+		return this.#signal
 	}
 
 	async proclaim(data: Uint8Array, signal?: AbortSignal): Promise<void> {
