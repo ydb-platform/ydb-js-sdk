@@ -395,13 +395,13 @@ let subtractCovered = function subtractCovered(
 	floor: bigint
 ): OffsetRange[] {
 	let remainder: OffsetRange[] = []
+	let cursor = 0
 	for (let range of ranges) {
 		let start = range.start < floor ? floor : range.start
 		let end = range.end
-		for (let covered of coverage) {
-			if (covered.end <= start) {
-				continue
-			}
+		while (cursor < coverage.length && coverage[cursor]!.end <= start) cursor++
+		for (let index = cursor; index < coverage.length; ++index) {
+			let covered = coverage[index]!
 			if (covered.start >= end) {
 				break
 			}
