@@ -1,8 +1,8 @@
+import { withResolvers } from '@ydbjs/abortable'
 import { linkSignals } from '@ydbjs/abortable'
 
 import { AsyncQueue } from './queue.js'
 import type {
-	EffectRuntime,
 	IngestHandle,
 	MachineEffect,
 	MachineEvent,
@@ -11,8 +11,38 @@ import type {
 	TransitionRuntime,
 } from './types.js'
 
-type InternalEventEnvelope<E> = {
-	event: E
+// What HookRuntime needs from its owning Runtime; the Runtime class never leaves
+// this module, so nothing external gains access.
+type HookHost<S, E extends MachineEvent, O> = {
+	readonly state: S
+	readonly signal: AbortSignal
+	emit(output: O): void
+	dispatch(event: E): void
+}
+
+// Transitions receive a read-only lifecycle view. The v6 effect handle also supports ingest and shutdown.
+class HookRuntime<S, E extends MachineEvent, O> implements TransitionRuntime<S, E, O> {
+	#host: HookHost<S, E, O>
+
+	constructor(host: HookHost<S, E, O>) {
+		this.#host = host
+	}
+
+	get state(): S {
+		return this.#host.state
+	}
+
+	get signal(): AbortSignal {
+		return this.#host.signal
+	}
+
+	emit(output: O): void {
+		this.#host.emit(output)
+	}
+
+	dispatch(event: E): void {
+		this.#host.dispatch(event)
+	}
 }
 
 class Runtime<
@@ -22,9 +52,7 @@ class Runtime<
 	E extends MachineEvent,
 	FX extends MachineEffect,
 	O,
->
-	implements MachineRuntime<S, LC, E, O>, EffectRuntime<S, E, O>
-{
+> implements MachineRuntime<S, LC, E, O> {
 	#ac = new AbortController()
 
 	#state: S
@@ -32,19 +60,31 @@ class Runtime<
 	#effects: RuntimeOptions<S, LC, RC, E, FX, O>['effects']
 	#transition: RuntimeOptions<S, LC, RC, E, FX, O>['transition']
 
-	#drainTask: Promise<void> | null = null
+	// Ownership precedes synchronous transitions; close() allocates its completion only when it waits.
+	#draining = false
+	#drainCompletion: Promise<void> | null = null
+	#resolveDrainCompletion: (() => void) | null = null
 
-	#eventQueue: Array<InternalEventEnvelope<E>> = []
+	#eventQueue: Array<E | undefined> = []
+	#eventHead = 0
 	#outputQueue = new AsyncQueue<O>()
 
 	#closing = false
 	#closed = false
 	#destroyed = false
+	// Set when the machine is torn down by an internal error (a transition, effect,
+	// or ingest source threw) rather than a graceful close/destroy. destroy() then
+	// fails the output queue instead of closing it, so the iterator throws the stop
+	// reason and consumers observe the failure instead of a silent end (which would
+	// strand a facade waiting on a terminal signal).
+	#faulted = false
 
 	#closeTask: Promise<void> | null = null
 	#destroyTask: Promise<void> | null = null
 
 	#stopReason: unknown = null
+
+	#hookRuntime: HookRuntime<S, E, O>
 
 	constructor(options: RuntimeOptions<S, LC, RC, E, FX, O>) {
 		this.#state = options.initialState
@@ -53,6 +93,7 @@ class Runtime<
 		this.#ctx = Object.assign(options.ctx, options.env) as unknown as LC & RC
 		this.#effects = options.effects
 		this.#transition = options.transition
+		this.#hookRuntime = new HookRuntime(this)
 	}
 
 	get state(): S {
@@ -65,6 +106,11 @@ class Runtime<
 
 	get signal(): AbortSignal {
 		return this.#ac.signal
+	}
+
+	// The runtime stops accepting input once shutdown has begun in any form.
+	get #stopped(): boolean {
+		return this.#closing || this.#closed || this.#destroyed
 	}
 
 	emit(output: O): void {
@@ -84,7 +130,7 @@ class Runtime<
 		map: (input: T) => E | null,
 		signal?: AbortSignal
 	): IngestHandle {
-		if (this.#closing || this.#closed || this.#destroyed) {
+		if (this.#stopped) {
 			throw new Error('runtime is not accepting new ingests')
 		}
 
@@ -93,12 +139,16 @@ class Runtime<
 			using combined = linkSignals(this.#ac.signal, ac.signal, signal)
 
 			try {
+				if (combined.signal.aborted) {
+					return
+				}
+
 				for await (let input of source) {
 					if (combined.signal.aborted) {
 						return
 					}
 
-					if (this.#closing || this.#closed || this.#destroyed) {
+					if (this.#stopped) {
 						return
 					}
 
@@ -112,7 +162,7 @@ class Runtime<
 					return
 				}
 
-				if (this.#closing || this.#closed || this.#destroyed) {
+				if (this.#stopped) {
 					return
 				}
 
@@ -129,7 +179,7 @@ class Runtime<
 				}
 
 				disposed = true
-				ac.abort(new Error('ingest disposed'))
+				ac.abort(new Error('Ingest disposed'))
 
 				await task.catch(() => {
 					// Ingest task errors are handled by runtime error path.
@@ -139,16 +189,20 @@ class Runtime<
 	}
 
 	dispatch(event: E): void {
-		if (this.#closing || this.#closed || this.#destroyed) {
+		if (this.#stopped) {
 			return
 		}
 
-		this.#eventQueue.push({ event })
+		this.#eventQueue.push(event)
+
+		if (this.#draining) {
+			return
+		}
 
 		// Drain handles errors internally (via #handleError → destroy).
 		// Suppress the rejected promise so Node does not surface it as
 		// an unhandled rejection when dispatch is fire-and-forget.
-		this.#drain().catch(() => {})
+		this.#drain()?.catch(() => {})
 	}
 
 	async close(reason?: unknown): Promise<void> {
@@ -162,26 +216,47 @@ class Runtime<
 		}
 
 		this.#closeTask = (async () => {
-			this.#closing = true
-			this.#stopReason = reason ?? new Error('runtime closed')
+			this.#markClosing(reason)
 
-			// Drain first so all outputs emitted during pending transitions
-			// are delivered before the output queue is sealed.
+			// Drain first so all outputs emitted during pending transitions are
+			// delivered before the output queue is sealed. A drain may already be
+			// in flight — wait for that loop to finish, then drain any tail.
+			while (this.#draining) {
+				// oxlint-disable-next-line no-await-in-loop
+				await this.#waitForDrain()
+			}
 			await this.#drain()
 
 			if (this.#destroyed) {
 				return
 			}
 
-			this.#closed = true
-			this.#outputQueue.close()
-
-			// Abort the signal after sealing — ingest loops and signal listeners
-			// are notified only once all pending output has been delivered.
-			this.#ac.abort(this.#stopReason)
+			this.#seal()
 		})()
 
 		await this.#closeTask
+	}
+
+	// Set closing (first caller's reason wins) so no new events are enqueued past
+	// this point.
+	#markClosing(reason?: unknown): void {
+		if (this.#closing) {
+			return
+		}
+		this.#closing = true
+		this.#stopReason = reason ?? new Error('Runtime closed')
+	}
+
+	// Idempotent terminal step of a graceful close: seal the output stream, then
+	// abort the signal — ingest loops and signal listeners are notified only once
+	// all pending output has been delivered.
+	#seal(): void {
+		if (this.#closed || this.#destroyed) {
+			return
+		}
+		this.#closed = true
+		this.#outputQueue.close()
+		this.#ac.abort(this.#stopReason)
 	}
 
 	async destroy(reason?: unknown): Promise<void> {
@@ -198,15 +273,22 @@ class Runtime<
 			this.#destroyed = true
 			this.#closing = false
 			this.#closed = true
-			this.#stopReason = reason ?? new Error('runtime destroyed')
+			this.#stopReason = reason ?? new Error('Runtime destroyed')
 
 			this.#ac.abort(this.#stopReason)
 
 			// Hard shutdown: drop queued events immediately.
 			this.#eventQueue.length = 0
+			this.#eventHead = 0
 
-			// Close output iterable and release pending iterators.
-			this.#outputQueue.close()
+			// Release pending iterators. An internal fault makes the output iterator
+			// throw the stop reason (so consumers observe the failure instead of a
+			// silent end); a graceful teardown just ends the stream.
+			if (this.#faulted) {
+				this.#outputQueue.fail(this.#stopReason)
+			} else {
+				this.#outputQueue.close()
+			}
 		})()
 
 		await this.#destroyTask
@@ -218,75 +300,120 @@ class Runtime<
 
 	// Graceful async disposal first, then hard finalization.
 	async [Symbol.asyncDispose](): Promise<void> {
-		await this.close(new Error('runtime async disposed'))
-		await this.destroy(new Error('runtime async disposed'))
+		await this.close(new Error('Runtime async disposed'))
+		await this.destroy(new Error('Runtime async disposed'))
 	}
 
-	async #drain(): Promise<void> {
-		// Loop rather than branch: multiple callers may be waiting on the same
-		// drainTask. When it resolves they all wake up simultaneously — the loop
-		// ensures each re-checks whether a new task was already started before
-		// creating another one.
-		while (this.#drainTask) {
-			// oxlint-disable-next-line no-await-in-loop
-			await this.#drainTask
+	#waitForDrain(): Promise<void> {
+		if (!this.#drainCompletion) {
+			let { promise, resolve } = withResolvers<void>()
+			this.#drainCompletion = promise
+			this.#resolveDrainCompletion = resolve
 		}
+		return this.#drainCompletion
+	}
 
+	#drain(): Promise<void> | undefined {
 		if (this.#destroyed || this.#eventQueue.length === 0) {
 			return
 		}
 
-		this.#drainTask = (async () => {
-			try {
-				while (this.#eventQueue.length > 0 && !this.#destroyed) {
-					let envelope = this.#eventQueue.shift()
-					if (!envelope) {
-						continue
-					}
-
-					let result = this.#transition(
-						this.#ctx,
-						envelope.event,
-						this as TransitionRuntime<S, E, O>
-					)
-
-					if (!result) {
-						continue
-					}
-
-					if (result.state !== undefined) {
-						this.#state = result.state
-					}
-
-					if (!result.effects || result.effects.length === 0) {
-						continue
-					}
-
-					for (let effect of result.effects) {
-						if (this.#destroyed) {
-							return
-						}
-
-						let handler = this.#effects[effect.type as FX['type']]
-						if (!handler) {
-							throw new Error(
-								`Missing effect handler for effect type "${effect.type}".`
-							)
-						}
-
-						// oxlint-disable-next-line no-await-in-loop
-						await handler(this.#ctx, effect as never, this)
-					}
-				}
-			} catch (error) {
-				await this.#handleError(error)
-			}
-		})()
-
+		this.#draining = true
 		try {
-			await this.#drainTask
+			let effects = this.#advanceToEffects()
+			if (effects) {
+				return this.#runEffects(effects)
+			}
+		} catch (error) {
+			return this.#drainFailed(error)
+		}
+		this.#finishDrain()
+		return undefined
+	}
+
+	#advanceToEffects(): FX[] | undefined {
+		while (this.#eventQueue.length > 0 && !this.#destroyed) {
+			let event = this.#eventQueue[this.#eventHead]!
+			this.#eventQueue[this.#eventHead] = undefined
+			this.#eventHead += 1
+
+			if (this.#eventHead === this.#eventQueue.length) {
+				this.#eventQueue.length = 0
+				this.#eventHead = 0
+			} else if (
+				this.#eventHead >= 1024 &&
+				this.#eventHead >= this.#eventQueue.length - this.#eventHead
+			) {
+				this.#eventQueue = this.#eventQueue.slice(this.#eventHead)
+				this.#eventHead = 0
+			}
+			let result = this.#transition(this.#ctx, event, this.#hookRuntime)
+
+			if (!result) {
+				continue
+			}
+
+			if (result.state !== undefined) {
+				this.#state = result.state
+			}
+
+			if (result.final) {
+				this.#markClosing(result.final.reason)
+			}
+
+			if (!result.effects || result.effects.length === 0) {
+				continue
+			}
+			return result.effects
+		}
+		return undefined
+	}
+
+	async #runEffects(effects: FX[] | undefined): Promise<void> {
+		let completedEffect: Promise<void> | undefined
+		try {
+			while (effects) {
+				for (let effect of effects) {
+					if (this.#destroyed) {
+						return
+					}
+
+					let handler = this.#effects[effect.type as FX['type']]
+					if (!handler) {
+						throw new Error(`Missing effect handler for effect type "${effect.type}"`)
+					}
+
+					// Keep the await boundary; a drain-local cache cannot retain caller context beyond this drain.
+					// oxlint-disable-next-line no-await-in-loop
+					await (handler(this.#ctx, effect as never, this) ??
+						(completedEffect ??= Promise.resolve()))
+				}
+				effects = this.#advanceToEffects()
+			}
+		} catch (error) {
+			await this.#handleError(error)
 		} finally {
-			this.#drainTask = null
+			this.#finishDrain()
+		}
+	}
+
+	async #drainFailed(error: unknown): Promise<void> {
+		try {
+			await this.#handleError(error)
+		} finally {
+			this.#finishDrain()
+		}
+	}
+
+	#finishDrain(): void {
+		this.#draining = false
+		this.#drainCompletion = null
+		let resolve = this.#resolveDrainCompletion
+		this.#resolveDrainCompletion = null
+		// Wake close() before abort listeners enqueue their own microtasks.
+		resolve?.()
+		if (this.#closing && !this.#destroyed && this.#eventQueue.length === 0) {
+			this.#seal()
 		}
 	}
 
@@ -295,6 +422,7 @@ class Runtime<
 			return
 		}
 
+		this.#faulted = true
 		await this.destroy(error)
 	}
 }

@@ -65,6 +65,7 @@ export interface EffectRuntime<S, E extends MachineEvent, O> extends TransitionR
 export type TransitionResult<S, FX extends MachineEffect> = {
 	/** Next state to transition to. Omit to stay in the current state. */
 	state?: S
+	final?: { reason?: unknown }
 	/** List of effects to execute after the state is updated. */
 	effects?: FX[]
 }
