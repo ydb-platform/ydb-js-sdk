@@ -1,7 +1,7 @@
 import { type LinkedSignal, linkSignals } from '@ydbjs/abortable'
 import type { QueryStats } from '@ydbjs/api/query'
 import type { Column } from '@ydbjs/api/value'
-import type { Metadata } from 'nice-grpc'
+import type { Metadata } from './wire.js'
 
 export interface QuerySummary {
 	stats?: QueryStats | undefined
