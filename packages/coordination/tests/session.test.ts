@@ -140,3 +140,18 @@ test('user signal cancels pending acquire without killing session', async () => 
 
 	await lease.release(AbortSignal.timeout(5000))
 })
+
+test('openSession finishes when the caller cancels between iterations', async ({ signal }) => {
+	let controller = new AbortController()
+	let sessions = client.openSession(
+		testNodePath,
+		{},
+		AbortSignal.any([signal, controller.signal])
+	)
+	let iterator = sessions[Symbol.asyncIterator]()
+	let first = await iterator.next()
+	expect(first.done).toBe(false)
+
+	controller.abort()
+	await expect(iterator.next()).resolves.toMatchObject({ done: true })
+})

@@ -127,6 +127,8 @@ await doWork(lease.signal)
 // lease.release() called automatically here
 ```
 
+Once the server acknowledges an acquisition, the caller receives a lease it can release even if it cancels its own wait. Destroying the session rejects pending operations and prevents returning new leases.
+
 ### Ephemeral semaphore (no prior create needed)
 
 ```typescript
@@ -253,7 +255,7 @@ if (leader) {
 
 ## Resource management with `await using`
 
-Every resource in this package implements `Symbol.asyncDispose`, making `await using` the safest and most concise way to manage lifetimes.
+Use `await using session` or `await session.close()` to send `SessionStop` and wait for the acknowledgment or stream close. Use `using session` or `session.destroy()` to cancel the stream, timers and pending operations immediately.
 
 ```typescript
 // Session, lock, and lease released in reverse declaration order —
