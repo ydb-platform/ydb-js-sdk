@@ -4,6 +4,12 @@ Read this in Russian: [README.ru.md](README.ru.md)
 
 High‑level, type‑safe clients for YDB Topics (publish–subscribe message streams) in JavaScript/TypeScript. Provides efficient streaming reads and writes, partition session management, offset commits, compression, and transaction‑aware readers/writers.
 
+## Migrating from writer2
+
+Import `TopicWriter` from `@ydbjs/topic` and pass the producer name as `producer`.
+The deprecated `@ydbjs/topic/writer2` entry resolves to the same constructor and accepts the legacy `producerId` option.
+Await `writer.flush()` for the acknowledged sequence number.
+
 ## Features
 
 - Streaming reader and writer with async iteration
@@ -231,7 +237,7 @@ await using writer = createTopicWriter(driver, {
 - `@ydbjs/topic`: `topic(driver)` and types
 - `@ydbjs/topic/reader`: `createTopicReader`, `createTopicTxReader`, reader types
 - `@ydbjs/topic/writer`: `createTopicWriter`, `createTopicTxWriter`, writer types
-- `@ydbjs/topic/writer2`: experimental state‑machine writer
+- `@ydbjs/topic/writer2`: deprecated alias for the TopicWriter constructor
 
 ## License
 

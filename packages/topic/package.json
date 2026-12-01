@@ -62,8 +62,7 @@
 		"@ydbjs/retry": "^6.3.0",
 		"@ydbjs/value": "^6.0.8",
 		"ms": "^2.1.3",
-		"nice-grpc": "^2.1.13",
-		"xstate": "^5.24.0"
+		"nice-grpc": "^2.1.13"
 	},
 	"devDependencies": {
 		"@types/ms": "^2.1.0"
