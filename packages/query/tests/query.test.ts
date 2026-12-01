@@ -4,9 +4,10 @@ import { tracingChannel } from 'node:diagnostics_channel'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
+import { TZDate } from '@date-fns/tz'
 import { fromJs } from '@ydbjs/value'
 import { Optional } from '@ydbjs/value/optional'
-import { Uint64, Uint64Type } from '@ydbjs/value/primitive'
+import { Interval, TzTimestamp, Uint64, Uint64Type } from '@ydbjs/value/primitive'
 
 import { query } from '../src/index.js'
 import { SessionBusyError } from '../src/session.js'
@@ -508,4 +509,28 @@ test('overlapping transactions keep their own id and hooks', async ({ signal }) 
 		})
 		expect(closed).toEqual(['inner'])
 	})
+})
+
+test('round-trips an interval, a double list and a fractional timestamp through YDB', async ({
+	signal,
+}) => {
+	await using sql = query(driver)
+	let elapsed = new Interval(-(2 ** 32))
+	let samples = fromJs(new Float64Array([16777217]))
+	let instant = new TzTimestamp(TZDate.tz('UTC', 2025, 0, 1, 0, 0, 0, 1))
+
+	let result =
+		await sql`SELECT ${elapsed} AS elapsed, ${samples} AS samples, CAST(${instant} AS Timestamp) AS instant`.signal(
+			signal
+		)
+
+	expect(result).toEqual([
+		[
+			{
+				elapsed: -(2 ** 32),
+				samples: [16777217],
+				instant: new Date('2025-01-01T00:00:00.001Z'),
+			},
+		],
+	])
 })
