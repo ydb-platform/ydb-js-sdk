@@ -15,6 +15,7 @@ import {
 } from '@ydbjs/retry'
 import { loggers } from '@ydbjs/debug'
 
+import { TransactionCompletionError } from './transaction-completion.js'
 import { Query } from './query.js'
 import { ctx } from './ctx.js'
 import { Fragment, UnsafeString, fragment, identifier, join, unsafe, yql } from './yql.js'
@@ -300,7 +301,7 @@ export function query(driver: Driver, options?: QueryOptions): QueryClient {
 
 			let committed = false
 			try {
-				let tx = Object.assign(yqlQuery, {
+				let tx = Object.assign(yqlQuery.bind(undefined), {
 					nodeId: session.nodeId,
 					sessionId: session.id,
 					transactionId: attemptStore.transactionId,
@@ -406,7 +407,14 @@ export function query(driver: Driver, options?: QueryOptions): QueryClient {
 				await Promise.all(
 					closeHooks.map(async (hook, i) => {
 						dbg.log('executing close hook #%d', i + 1)
-						await hook(committed, signal)
+						try {
+							await hook(committed, signal)
+						} catch (error) {
+							if (committed && isRetryableError(error, true)) {
+								throw new TransactionCompletionError(error)
+							}
+							throw error
+						}
 						dbg.log('close hook #%d completed', i + 1)
 					})
 				)
