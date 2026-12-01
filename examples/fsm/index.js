@@ -7,12 +7,12 @@ let initialContext = {
 }
 
 let effects = {
-	'counter.log'(effect) {
+	'counter.log'(_context, effect) {
 		console.log('[effect]', effect.message)
 	},
 }
 
-function transition(context, state, event, runtime) {
+function transition(context, event, runtime) {
 	switch (event.type) {
 		case 'counter.start':
 			runtime.emit({ type: 'counter.state', value: 'running' })
@@ -22,7 +22,7 @@ function transition(context, state, event, runtime) {
 			}
 
 		case 'counter.increment':
-			if (state !== 'running') {
+			if (runtime.state !== 'running') {
 				return
 			}
 
@@ -53,21 +53,17 @@ function transition(context, state, event, runtime) {
 async function main() {
 	let runtime = createMachineRuntime({
 		initialState,
-		context: initialContext,
+		ctx: initialContext,
+		env: {},
 		transition,
 		effects,
 	})
-
-	let done = Promise.withResolvers()
 
 	let outputsTask = (async () => {
 		for await (let output of runtime) {
 			switch (output.type) {
 				case 'counter.state':
 					console.log('[output state]', output.value)
-					if (output.value === 'done') {
-						done.resolve()
-					}
 					break
 				case 'counter.value':
 					console.log('[output value]', output.value)
@@ -84,12 +80,8 @@ async function main() {
 	runtime.dispatch({ type: 'counter.increment', step: 3 })
 	runtime.dispatch({ type: 'counter.finish' })
 
-	await done.promise
 	await runtime.close('example completed')
 	await outputsTask
 }
 
-void main().catch((error) => {
-	console.error(error)
-	process.exitCode = 1
-})
+await main()
