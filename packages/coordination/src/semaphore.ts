@@ -128,6 +128,11 @@ export class Semaphore {
 		return this.#name
 	}
 
+	/** Terminates when the session that owns this semaphore closes or expires. */
+	get sessionSignal(): AbortSignal {
+		return this.#sessionSignal
+	}
+
 	async create(options: CreateSemaphoreOptions, signal?: AbortSignal): Promise<void> {
 		dbg.log('creating %s (limit=%s)', this.#name, options.limit)
 
