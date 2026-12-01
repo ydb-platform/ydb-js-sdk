@@ -111,10 +111,11 @@ export function mapResultRow<TResult>(
 				if (joinsNotNullableMap && is(field, Column) && path.length === 2) {
 					let objectName = path[0]!
 					if (!(objectName in nullifyMap)) {
-						nullifyMap[objectName] = value === null ? getTableName(field.table) : false
+						nullifyMap[objectName] =
+							rawValue === null ? getTableName(field.table) : false
 					} else if (
 						typeof nullifyMap[objectName] === 'string' &&
-						nullifyMap[objectName] !== getTableName(field.table)
+						(rawValue !== null || nullifyMap[objectName] !== getTableName(field.table))
 					) {
 						nullifyMap[objectName] = false
 					}
