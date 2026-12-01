@@ -69,13 +69,15 @@ export let toTopicMessage = function toTopicMessage(
 	})
 }
 
+export type CommitMessage = Pick<TopicMessage, 'partitionSession' | 'offset' | 'commitRangeStart'>
+
 // Group commit input by the stable partitionKey — partition ids alone collide across
 // the topics of a multi-topic reader. Each message acknowledges its own stitched
 // range: the offset itself plus the server-side hole immediately preceding it — never
 // other delivered messages (the server commits gap-free ACKED intervals only). The
 // per-partition ranges come back merged, ready for the wire.
 export let buildCommitRanges = function buildCommitRanges(
-	messages: TopicMessage[],
+	messages: CommitMessage[],
 	isOwned: (session: TopicPartitionSession) => boolean
 ): Map<string, OffsetRange[]> {
 	let byPartition = new Map<string, OffsetRange[]>()

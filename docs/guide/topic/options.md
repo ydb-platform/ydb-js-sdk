@@ -23,6 +23,7 @@ Methods and behavior:
   - Rationale: long blocking reads hurt cooperative multitasking; time‑based empty yields simplify scheduling without busy‑wait.
 - `commit(messages | message)`: `Promise<void>`
   - Confirms processing up to the corresponding offset per affected partition (idempotent). Ensures subsequent reads start after the committed offset. Accepts one message or an array (a batch).
+  - For each partition, the first message in a call acknowledges the range from the previous v6 commit cursor through that message. After processing a consecutive batch, you can commit its last message. Gaps between subsequent entries in the same call remain separate.
   - Why: implements at‑least‑once. Commit separates “read” from “processed” and enables safe recovery.
   - Performance: awaiting `commit()` on the hot path reduces throughput. Fire‑and‑forget (`void reader.commit(batch)`) is acceptable with `onCommittedOffset` as an observation mechanism.
 - `close()`: `Promise<void>`
