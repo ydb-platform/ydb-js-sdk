@@ -22,6 +22,7 @@ import type { TopicPartitionSession } from '../partition-session.js'
 import type { TX } from '../tx.js'
 import { parseReadSettings } from './read-settings.js'
 import {
+	type CommitMessage,
 	type TxReadOffsetUpdate,
 	type TxReadOffsets,
 	buildCommitRanges,
@@ -63,7 +64,7 @@ type Chunk = {
 type ReadBatch = { messages: TopicMessage[]; releaseBytes: bigint }
 
 type CommitBatch = {
-	messages: TopicMessage[]
+	messages: CommitMessage[]
 	completion: PromiseWithResolvers<void>
 	promise: Promise<void>
 }
@@ -252,25 +253,22 @@ export class TopicReader implements AsyncDisposable, Disposable {
 	}
 
 	read(options?: TopicReadOptions): AsyncIterable<TopicMessage[]> {
-		// Validate eagerly — an async generator would defer the throw to the first
-		// next(), and a zero/negative limit would otherwise spin an infinite
-		// empty-slice loop instead of failing.
-		let limit = options?.limit
-		if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) {
-			throw new RangeError(`read limit must be a positive integer, got ${limit}`)
-		}
-		// `waitMs` is the deprecated alias for `batchWindowMs`.
-		let batchWindowMs = options?.batchWindowMs ?? options?.waitMs
-		if (batchWindowMs !== undefined && (!Number.isFinite(batchWindowMs) || batchWindowMs < 0)) {
-			throw new RangeError(
-				`batchWindowMs must be a non-negative finite number, got ${batchWindowMs}`
-			)
-		}
-
-		return this.readLoop(limit, batchWindowMs, options?.signal)
+		return this.readLoop(
+			options?.limit,
+			options?.batchWindowMs ?? options?.waitMs,
+			options?.signal
+		)
 	}
 
 	commit(input: TopicMessage | TopicMessage[]): Promise<void> {
+		return this.enqueueCommit(Array.isArray(input) ? input : [input])
+	}
+
+	protected ownsSession(session: TopicPartitionSession): boolean {
+		return this.#ownedSessions.has(session)
+	}
+
+	protected enqueueCommit(messages: CommitMessage[]): Promise<void> {
 		// The TopicTxReader type hides commit(), but the method still exists on the
 		// runtime object — enforce the boundary for plain-JS callers too: a manual
 		// commit would land outside the transaction and survive its rollback.
@@ -281,7 +279,6 @@ export class TopicReader implements AsyncDisposable, Disposable {
 		}
 
 		let batch = this.#commitBatch ?? this.#createCommitBatch()
-		let messages = Array.isArray(input) ? input : [input]
 		for (let message of messages) {
 			batch.messages.push(message)
 		}
@@ -338,11 +335,32 @@ export class TopicReader implements AsyncDisposable, Disposable {
 		return this.#txReadOffsets !== undefined ? 'TopicTxReader' : 'TopicReader'
 	}
 
-	protected async *readLoop(
+	protected readLoop(
 		limit: number | undefined,
 		batchWindowMs: number | undefined,
 		signal: AbortSignal | undefined,
 		idleWindow = false
+	): AsyncIterable<TopicMessage[]> {
+		// Validate eagerly — an async generator would defer the throw to the first
+		// next(), and a zero/negative limit would otherwise spin an infinite
+		// empty-slice loop instead of failing.
+		if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) {
+			throw new RangeError(`read limit must be a positive integer, got ${limit}`)
+		}
+		if (batchWindowMs !== undefined && (!Number.isFinite(batchWindowMs) || batchWindowMs < 0)) {
+			throw new RangeError(
+				`batchWindowMs must be a non-negative finite number, got ${batchWindowMs}`
+			)
+		}
+
+		return this.#readBatches(limit, batchWindowMs, signal, idleWindow)
+	}
+
+	async *#readBatches(
+		limit: number | undefined,
+		batchWindowMs: number | undefined,
+		signal: AbortSignal | undefined,
+		idleWindow: boolean
 	): AsyncIterable<TopicMessage[]> {
 		// Single-consumer: two concurrent read() loops would race the shared chunk
 		// iterator and double-release flow-control credit.
@@ -603,7 +621,7 @@ export class TopicReader implements AsyncDisposable, Disposable {
 		)
 	}
 
-	async #commitOffsets(messages: TopicMessage[]): Promise<void> {
+	async #commitOffsets(messages: CommitMessage[]): Promise<void> {
 		if (this.#lastError !== undefined) {
 			throw this.#lastError
 		}
@@ -615,7 +633,7 @@ export class TopicReader implements AsyncDisposable, Disposable {
 		// Commits are independent per partition. A stopped session in a mixed batch
 		// must not suppress a live partition: skipping its range creates a permanent
 		// gap that prevents every later commit watermark from advancing.
-		let messagesByPartition = new Map<string | symbol, TopicMessage[]>()
+		let messagesByPartition = new Map<string | symbol, CommitMessage[]>()
 		for (let message of messages) {
 			let session = message.partitionSession.deref()
 			let key = session
@@ -634,7 +652,7 @@ export class TopicReader implements AsyncDisposable, Disposable {
 		for (let partitionMessages of messagesByPartition.values()) {
 			try {
 				for (let [key, ranges] of buildCommitRanges(partitionMessages, (session) =>
-					this.#ownedSessions.has(session)
+					this.ownsSession(session)
 				)) {
 					byPartition.set(key, ranges)
 				}
