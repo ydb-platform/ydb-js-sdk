@@ -292,6 +292,28 @@ test('observes ydb.driver.connection.count split by ydb.connection.state', async
 	expect(pessimized.value).toBe(1)
 })
 
+test('retiring and then removing a node leaves counts for other nodes intact', async () => {
+	let a = { driver: driverIdentity, nodeId: 1n }
+	let b = { driver: driverIdentity, nodeId: 2n }
+	channel('ydb:driver.connection.added').publish(a)
+	channel('ydb:driver.connection.added').publish(b)
+	channel('ydb:driver.connection.pessimized').publish(a)
+	channel('ydb:driver.connection.retired').publish(a)
+	channel('ydb:driver.connection.removed').publish(a)
+
+	let rm = await collect()
+	for (let [state, expected] of [
+		['live', 1],
+		['pessimized', 0],
+	] as const) {
+		let point = findPoint<number>(rm, 'ydb.driver.connection.count', {
+			'ydb.connection.state': state,
+			'db.namespace': '/local',
+		})
+		expect(point.value).toBe(expected)
+	}
+})
+
 test('observes ydb.query.session.count split by ydb.session.state', async () => {
 	channel('ydb:query.session.pool.opened').publish({
 		driver: driverIdentity,
