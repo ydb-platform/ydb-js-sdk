@@ -2,7 +2,7 @@
 
 [![Docs](https://ydb.js.org/)](https://ydb.js.org/)
 
-Modern, modular SDK for YDB in TypeScript/JavaScript.
+Modern, modular SDK for YDB in TypeScript/JavaScript. This branch carries compatible updates to v6. Follow [main](https://github.com/ydb-platform/ydb-js-sdk/tree/main) for v7 development.
 
 - Type‑safe YQL queries with tagged templates
 - Automatic parameter binding and transactions
@@ -34,7 +34,7 @@ Modern, modular SDK for YDB in TypeScript/JavaScript.
 ### 1) Install
 
 ```sh
-npm install @ydbjs/core @ydbjs/query
+npm install @ydbjs/core@6 @ydbjs/query@6
 ```
 
 ### 2) Connect and Query
@@ -128,7 +128,7 @@ Copy the appropriate file to your project root to enable secure AI code generati
 - **Add a new service?** Use `@ydbjs/api` for gRPC definitions.
 - **Work with YDB types?** Use `@ydbjs/value`.
 - **Implement retries?** Use `@ydbjs/retry`.
-- **More examples?** See package docs, [local examples](https://github.com/ydb-platform/ydb-js-sdk/tree/main/examples), or explore [ydb-js-examples](https://github.com/ydb-platform/ydb-js-examples) repository with comprehensive real-world examples.
+- **More examples?** See package docs, [local examples](./examples), or explore [ydb-js-examples](https://github.com/ydb-platform/ydb-js-examples) repository with comprehensive real-world examples.
 
 ---
 
