@@ -50,6 +50,9 @@ export function registerLatencyGauges(
 	p95: ObservableGauge<FinOpAttrs>
 	p99: ObservableGauge<FinOpAttrs>
 } {
+	let samples = meter.createObservableGauge<FinOpAttrs>('sdk_operation_latency_samples', {
+		valueType: ValueType.INT,
+	})
 	let p50 = meter.createObservableGauge<FinOpAttrs>('sdk_operation_latency_p50_seconds', {
 		unit: 'seconds',
 		valueType: ValueType.DOUBLE,
@@ -67,13 +70,15 @@ export function registerLatencyGauges(
 
 	meter.addBatchObservableCallback(
 		(result) => {
+			result.observe(samples, histogram.totalCount, attributes)
+			if (histogram.totalCount === 0) return
 			result.observe(p50, histogram.getValueAtPercentile(50) / 1_000_000, attributes)
 			result.observe(p95, histogram.getValueAtPercentile(95) / 1_000_000, attributes)
 			result.observe(p99, histogram.getValueAtPercentile(99) / 1_000_000, attributes)
 
 			histogram.reset()
 		},
-		[p50, p95, p99]
+		[samples, p50, p95, p99]
 	)
 
 	return { p50, p95, p99 }

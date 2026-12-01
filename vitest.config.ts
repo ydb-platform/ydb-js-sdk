@@ -11,7 +11,11 @@ export default defineConfig({
 						label: 'uni',
 						color: 'yellow',
 					},
-					include: ['packages/*/src/**/*.test.ts', 'third-parties/*/src/**/*.test.ts'],
+					include: [
+						'packages/*/src/**/*.test.ts',
+						'third-parties/*/src/**/*.test.ts',
+						'tests/slo/lib/**/*.test.ts',
+					],
 					environment: 'node',
 					execArgv: ['--expose-gc'],
 					benchmark: {
