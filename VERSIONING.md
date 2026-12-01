@@ -15,4 +15,4 @@ When a change requires updates in dependent packages, include changesets for eac
 ## Pre-releases
 
 - Pre-releases use the `alpha` tag and semver pre-release identifiers (e.g., 7.0.0-alpha.33)
-- Stable releases use the `latest` tag
+- During v7 development, `latest` follows the stable v6 branch. The [release plan](./RELEASING.md) covers the switch to v7.

@@ -40,6 +40,10 @@ npm run generate --workspace=@ydbjs/api
 
 ## Commit & PR Guidelines
 
+Target `main` for v7 development. Target `v6` for fixes and features that preserve v6 compatibility, including its supported Node.js versions.
+If a bug affects both lines, fix it on `v6` with a regression test, then open a linked PR against `main`. If a fix has already landed on `main`, backport the relevant commit or adapt the fix and test to the v6 API.
+Each PR that changes a published package carries the changeset appropriate to its branch. Keep version bumps, generated changelogs and release PRs on their own branch.
+
 - Keep changes scoped and minimal per PR
 - Update relevant READMEs when changing public APIs
 - Add/adjust tests alongside code changes
@@ -50,7 +54,7 @@ npm run generate --workspace=@ydbjs/api
 We use Changesets to manage versions and changelogs.
 
 - Add a changeset: `npx @changesets/cli`
-- After merging to main, the Release workflow will create a release PR or publish (see .github/workflows/release.yml)
+- See [Releasing](./RELEASING.md) for v6 releases, v7 previews and the stable v7 cutover.
 
 ## Running Local YDB for Tests
 
