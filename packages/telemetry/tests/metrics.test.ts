@@ -508,3 +508,32 @@ test('driver.closed drops both connection and session pool state for that driver
 	})
 	expect(idle.value).toBe(0)
 })
+
+test('keeps another session creation in flight when an overlapping creation fails', async () => {
+	let create = tracingChannel('tracing:ydb:query.session.create')
+	let finish = Promise.withResolvers<void>()
+	let pending = create.tracePromise(() => finish.promise, { driver: driverIdentity })
+	try {
+		await expect(
+			create.tracePromise(
+				async () => {
+					throw new Error('session unavailable')
+				},
+				{ driver: driverIdentity }
+			)
+		).rejects.toThrow('session unavailable')
+		let point = findPoint<number>(await collect(), 'ydb.query.session.count', {
+			'ydb.session.state': 'creating',
+			'db.namespace': '/local',
+		})
+		expect(point.value).toBe(1)
+	} finally {
+		finish.resolve()
+		await pending
+	}
+	let point = findPoint<number>(await collect(), 'ydb.query.session.count', {
+		'ydb.session.state': 'creating',
+		'db.namespace': '/local',
+	})
+	expect(point.value).toBe(0)
+})
