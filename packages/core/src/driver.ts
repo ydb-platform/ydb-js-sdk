@@ -515,6 +515,7 @@ export class Driver implements Disposable {
 		let started = performance.now()
 		let retryConfig: RetryConfig = {
 			...defaultRetryConfig,
+			idempotent: true,
 			signal,
 			retry: (error, idempotent) =>
 				error instanceof EmptyDiscoveryResultError || isRetryableError(error, idempotent),
