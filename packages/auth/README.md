@@ -34,6 +34,8 @@ YDB requires authentication for most operations. The credentials provider you ch
 
 ---
 
+The metadata and static providers share one refresh across concurrent callers. The signal passed to `getToken(force?, signal?)` cancels that caller's wait. Other callers can still receive and cache the result. A new refresh has a five-second timeout including retries. Static credentials allow a background refresh up to 30 seconds while the cached token is still usable.
+
 ## Usage
 
 ### Using with YDB Driver
