@@ -1,58 +1,39 @@
 import { EventEmitter } from 'node:events'
-import { tracingChannel } from 'node:diagnostics_channel'
 
-import { create } from '@bufbuild/protobuf'
-import { StatusIds_StatusCode } from '@ydbjs/api/operation'
-import {
-	ExecMode,
-	QueryServiceDefinition,
-	type QueryStats,
-	StatsMode,
-	Syntax,
-	type TransactionControl,
-	TransactionControlSchema,
-} from '@ydbjs/api/query'
-import { type TypedValue, TypedValueSchema } from '@ydbjs/api/value'
-import type { Driver, DriverIdentity } from '@ydbjs/core'
-import { loggers } from '@ydbjs/debug'
-import { YDBError } from '@ydbjs/error'
-import {
-	type RetryConfig,
-	type RetryContext,
-	defaultRetryConfig,
-	isRetryableError,
-	retry,
-} from '@ydbjs/retry'
-import { type Value, fromYdb, toJs } from '@ydbjs/value'
-import { typeToString } from '@ydbjs/value/print'
-import type { Metadata } from 'nice-grpc'
-
-import { ctx } from './ctx.js'
 import { linkSignals } from '@ydbjs/abortable'
-import { type SessionPool, sessionAcquireCh } from './session-pool.js'
+import { type QueryStats, StatsMode, Syntax } from '@ydbjs/api/query'
+import type { Metadata } from './wire.js'
+import type { RetryContext } from '@ydbjs/retry'
+import type { Value } from '@ydbjs/value'
+import {
+	type DefaultResultTypes,
+	type Parameter,
+	type TaggedResultTypes,
+	type ValueRows,
+	bindValue,
+	taggedOptions,
+	taggedText,
+} from './tagged.js'
 
-type QueryExecuteContext = {
-	driver: DriverIdentity
-	text: string
-	sessionId: string
-	nodeId: bigint
-	idempotent: boolean
-	isolation: string
+import {
+	type QueryClient,
+	type QueryExecutor,
+	type StatementOptions,
+	executePrepared,
+	prepareQuery,
+} from './client.js'
+import { ctx } from './ctx.js'
+import { cancellationError } from './cancellation.js'
+import { SessionPoolClosedError } from './session-pool.js'
+
+import type { QueryResult, ResultTypes } from './result.js'
+
+type QueryRows<T extends TaggedResultTypes> = {
+	[Index in keyof T]: T[Index][]
 }
 
-let executeQueryCh = tracingChannel<QueryExecuteContext, QueryExecuteContext>(
-	'tracing:ydb:query.execute'
-)
-
-let dbg = loggers.query
-
-// Utility type to convert a tuple of types to a tuple of arrays of those types
-type ArrayifyTuple<T extends any[]> = {
-	[K in keyof T]: T[K][]
-}
-
-export type QueryEventMap = {
-	done: [ArrayifyTuple<any>]
+export type QueryEventMap<T extends TaggedResultTypes = DefaultResultTypes> = {
+	done: [QueryRows<T>]
 	retry: [RetryContext]
 	error: [unknown]
 	stats: [QueryStats]
@@ -60,13 +41,13 @@ export type QueryEventMap = {
 	metadata: [Metadata]
 }
 
-export class Query<T extends any[] = unknown[]>
-	extends EventEmitter<QueryEventMap>
-	implements PromiseLike<ArrayifyTuple<T>>, AsyncDisposable
+export class Query<T extends TaggedResultTypes = DefaultResultTypes>
+	extends EventEmitter<QueryEventMap<T>>
+	implements PromiseLike<QueryRows<T>>, AsyncDisposable
 {
-	#driver: Driver
-	#sessionPool: SessionPool
-	#promise: Promise<ArrayifyTuple<T>> | null = null
+	#client: QueryClient
+	#executor: QueryExecutor | undefined
+	#promise: Promise<QueryRows<T>> | null = null
 
 	#text: string
 	#parameters: Record<string, Value>
@@ -75,12 +56,12 @@ export class Query<T extends any[] = unknown[]>
 	#active: boolean = false
 	#disposed: boolean = false
 	#cancelled: boolean = false
-	#controller: AbortController = new AbortController()
+	#controller: AbortController | undefined
 
 	#signal: AbortSignal | undefined
 	#timeout: number | undefined
 
-	#syntax: Syntax = Syntax.YQL_V1
+	#syntax: Exclude<Syntax, Syntax.UNSPECIFIED> = Syntax.YQL_V1
 	#poolId: string | undefined
 
 	#stats: QueryStats | undefined
@@ -99,22 +80,20 @@ export class Query<T extends any[] = unknown[]>
 	#values: boolean = false
 
 	constructor(
-		driver: Driver,
+		client: QueryClient,
 		text: string,
 		params: Record<string, Value>,
-		sessionPool: SessionPool
+		executor?: QueryExecutor
 	) {
 		super()
 
 		this.#text = text
-		this.#driver = driver
-		this.#sessionPool = sessionPool
+		this.#client = client
+		this.#executor = executor
 		this.#parameters = {}
 
-		for (let key in params) {
-			// oxlint-disable no-unused-expressions
-			key.startsWith('$') || (key = '$' + key)
-			this.#parameters[key] = params[key]!
+		for (let [key, value] of Object.entries(params)) {
+			this.#parameters[key.startsWith('$') ? key : '$' + key] = value
 		}
 	}
 
@@ -122,262 +101,143 @@ export class Query<T extends any[] = unknown[]>
 		return Promise
 	}
 
-	async #execute(): Promise<ArrayifyTuple<T>> {
-		let store = ctx.getStore() || {}
-		// `txSession` is set only when we run inside a transaction — the tx
-		// body owns the session. Outside a transaction it stays undefined and
-		// every retry attempt grabs a fresh lease from the pool. Treating
-		// this as closure-local (vs mutating per attempt) prevents a released
-		// session from being reused across retries by a different caller.
-		let txSession = store.session
-		let transactionId = store.transactionId
-		let txSignal = store.signal
-
+	async #execute(): Promise<QueryRows<T>> {
 		if (this.#disposed) {
-			dbg.log('query disposed, aborting execution')
 			throw new Error('Query has been disposed.')
 		}
 
-		// If we already have a promise, return it without executing the query again
 		if (this.#promise) {
-			dbg.log('query already has a promise, returning cached result')
 			return this.#promise
 		}
 
-		if (this.#active) {
-			dbg.log('query is already executing, aborting')
-			throw new Error('Query is already executing.')
+		this.#client.signal.throwIfAborted()
+
+		let store = ctx.getStore()
+		let executor =
+			this.#executor ?? (store?.client === this.#client ? store.executor : undefined)
+
+		if (!executor && this.#client.closed) {
+			throw new SessionPoolClosedError()
 		}
 
-		dbg.log('starting query execution: %s', this.text)
+		let transactional =
+			executor && 'transactionId' in executor && Boolean(executor.transactionId)
+		let timeout = this.#timeout === undefined ? undefined : AbortSignal.timeout(this.#timeout)
+		let controller = (this.#controller ??= new AbortController())
+		let linked = linkSignals(controller.signal, this.#client.signal, this.#signal, timeout)
+		let onDestroy = () => {
+			return this.destroy()
+		}
+
+		this.#client.signal.addEventListener('abort', onDestroy, { once: true })
 		this.#active = true
 
-		let signals: AbortSignal[] = [this.#controller.signal]
-		if (txSignal) signals.push(txSignal)
-		if (this.#signal) signals.push(this.#signal)
-		if (this.#timeout) signals.push(AbortSignal.timeout(this.#timeout))
+		try {
+			linked.signal.throwIfAborted()
 
-		let linkedSignal = linkSignals(...signals)
+			let text = this.text
+			let options: StatementOptions = taggedOptions({
+				signal: linked.signal,
+				syntax: this.#syntax,
+				...(!transactional
+					? {
+							isolation: this.#isolation,
+							allowInconsistentReads:
+								'allowInconsistentReads' in this.#isolationSettings
+									? this.#isolationSettings.allowInconsistentReads
+									: undefined,
+						}
+					: {}),
+				statsMode: this.#statsMode,
+				poolId: this.#poolId,
+				rowMode: this.#values ? 'array' : 'object',
+				raw: this.#raw,
+				onMetadata: (metadata) => {
+					if (!this.#disposed && !linked.signal.aborted) {
+						this.emit('metadata', metadata)
+					}
+				},
+			})
 
-		let sessionDiedLastAttempt = false
+			let operation: Promise<QueryResult<ResultTypes>>
 
-		let retryConfig: RetryConfig = {
-			...defaultRetryConfig,
-			signal: linkedSignal.signal,
-			idempotent: this.#idempotent,
-			retry: (error, idempotent) => {
-				let sessionDied = sessionDiedLastAttempt
-				sessionDiedLastAttempt = false
-				// A session abort mid-call is only a safe reason to retry if
-				// the operation itself is idempotent — otherwise we can't tell
-				// whether the server applied it before the stream dropped.
-				return isRetryableError(error, idempotent) || (sessionDied && idempotent)
-			},
-			onRetry: (retryCtx) => {
-				dbg.log('retrying query, attempt %d, error: %O', retryCtx.attempt, retryCtx.error)
-				this.emit('retry', retryCtx)
-			},
-		}
+			if (executor) {
+				operation = executor.execute<ResultTypes>(text, this.#parameters, options)
+			} else {
+				// This operation owns its encoded text, options and values across every automatic retry.
+				let prepared = prepareQuery(text, this.#parameters, options)
 
-		await this.#driver.ready(linkedSignal.signal)
-
-		let runAttempt = async (retrySignal: AbortSignal) => {
-			// Transaction-owned session stays pinned; out-of-transaction
-			// attempts always get a fresh lease — no cross-attempt reuse.
-			using sessionLease = txSession
-				? undefined
-				: await sessionAcquireCh.tracePromise(
-						() => this.#sessionPool.acquire(retrySignal),
-						{ driver: this.#driver.identity }
-					)
-			let session = txSession ?? sessionLease!.session
-			let attemptSessionId = session.id
-			let attemptNodeId = session.nodeId
-
-			// Single-threaded session guard. YDB processes RPCs on a session
-			// sequentially, so concurrent statements on the same session
-			// (e.g. `Promise.all([tx`a`, tx`b`])`) hang on a server-side lock
-			// and confuse retry semantics. `claim()` throws SessionBusyError
-			// (non-retryable) and is released on scope exit via `using`.
-			using _claim = session.claim()
-
-			// linkSignals cleans up listeners on dispose — no accumulation
-			// on the long-lived session signal across many queries. We link to
-			// `session.signal` directly: in a tx body there's no lease (the tx
-			// owns the session), so the lease-mirrored signal isn't available.
-			using linked = linkSignals(retrySignal, session.signal)
-			let signal = linked.signal
-
-			if (sessionLease) {
-				dbg.log('acquired session %s from pool', sessionLease.id)
-			}
-
-			dbg.log('creating query client for nodeId: %s', attemptNodeId)
-			let client = this.#driver.createClient(QueryServiceDefinition, attemptNodeId)
-
-			let parameters: Record<string, TypedValue> = {}
-			for (let key in this.#parameters) {
-				parameters[key] = create(TypedValueSchema, {
-					type: this.#parameters[key]!.type.encode(),
-					value: this.#parameters[key]!.encode(),
-				})
-			}
-
-			// If we have a transactionId, we should use it
-			// If we have an isolation level, we should use it
-			let txControl: TransactionControl | undefined
-			if (transactionId) {
-				txControl = create(TransactionControlSchema, {
-					txSelector: {
-						case: 'txId',
-						value: transactionId,
-					},
-				})
-			} else if (this.#isolation !== 'implicit') {
-				txControl = create(TransactionControlSchema, {
-					commitTx: true,
-					txSelector: {
-						case: 'beginTx',
-						value: {
-							txMode: {
-								case: this.#isolation,
-								value: this.#isolationSettings as {},
-							},
-						},
-					},
-				})
-			}
-
-			let executeCtx: QueryExecuteContext = {
-				driver: this.#driver.identity,
-				text: this.text,
-				sessionId: attemptSessionId,
-				nodeId: attemptNodeId,
-				idempotent: this.#idempotent,
-				isolation: this.#isolation,
-			}
-
-			return await executeQueryCh.tracePromise(async () => {
-				let stream = client.executeQuery(
+				operation = this.#client.retrySession(
 					{
-						sessionId: attemptSessionId,
-						execMode: ExecMode.EXECUTE,
-						query: {
-							case: 'queryContent',
-							value: {
-								syntax: this.#syntax,
-								text: this.text,
-							},
+						signal: linked.signal,
+						idempotent: this.#idempotent,
+						onRetry: (context) => {
+							return this.emit('retry', context)
 						},
-						parameters,
-						statsMode: this.#statsMode,
-						...(this.#poolId && { poolId: this.#poolId }),
-						...(txControl && { txControl }),
 					},
-					{
-						signal,
-						onTrailer: (trailer) => {
-							this.emit('metadata', trailer)
-						},
+					(session) => {
+						return executePrepared<ResultTypes>(session, prepared)
 					}
 				)
+			}
 
-				let results = [] as ArrayifyTuple<T>
+			this.#promise = operation
+				.then((result) => {
+					linked.signal.throwIfAborted()
 
-				try {
-					for await (let part of stream) {
-						signal.throwIfAborted()
+					this.#stats = result.stats
 
-						if (part.status !== StatusIds_StatusCode.SUCCESS) {
-							dbg.log('query part failed, status: %d', part.status)
-							throw new YDBError(part.status, part.issues)
-						}
-
-						if (part.execStats) {
-							dbg.log('received query stats')
-							this.#stats = part.execStats
-						}
-
-						if (!part.resultSet) {
-							continue
-						}
-
-						while (part.resultSetIndex >= results.length) {
-							results.push([])
-						}
-
-						for (let i = 0; i < part.resultSet.rows.length; i++) {
-							let result: any = this.#values ? [] : {}
-
-							for (let j = 0; j < part.resultSet.columns.length; j++) {
-								let column = part.resultSet.columns[j]!
-								let value = part.resultSet.rows[i]!.items[j]!
-
-								if (this.#values) {
-									result.push(
-										this.#raw ? value : toJs(fromYdb(value, column.type!))
-									)
-									continue
-								}
-
-								result[column.name] = this.#raw
-									? value
-									: toJs(fromYdb(value, column.type!))
-							}
-
-							results[Number(part.resultSetIndex)]!.push(result)
-						}
+					if (this.#stats) {
+						this.emit('stats', this.#stats)
 					}
-				} catch (err) {
-					// Record whether this attempt failed because the session died.
-					// The retry callback uses this to decide — together with the
-					// idempotent flag — whether to retry against a fresh session.
-					if (session.signal.aborted) {
-						sessionDiedLastAttempt = true
-					}
-					throw err
-				}
 
-				dbg.log('query executed successfully')
-				return results
-			}, executeCtx)
+					linked.signal.throwIfAborted()
+
+					let rows = result.resultSets.map((set) => {
+						return set.rows
+					}) as QueryRows<T>
+
+					this.emit('done', rows)
+					linked.signal.throwIfAborted()
+
+					return rows
+				})
+				.catch((cause) => {
+					let error = linked.signal.aborted ? cancellationError(cause) : cause
+
+					if (
+						!this.#disposed &&
+						!this.#client.signal.aborted &&
+						this.listenerCount('error')
+					) {
+						this.emit('error', error)
+					}
+
+					throw error
+				})
+				.finally(() => {
+					this.#active = false
+					controller.abort('Query completed.')
+					linked[Symbol.dispose]()
+					this.#client.signal.removeEventListener('abort', onDestroy)
+				})
+
+			return this.#promise
+		} catch (cause) {
+			let error = linked.signal.aborted ? cancellationError(cause) : cause
+
+			this.#active = false
+			linked[Symbol.dispose]()
+			this.#client.signal.removeEventListener('abort', onDestroy)
+
+			throw error
 		}
-
-		// Inside a transaction body, the txn callback (`sql.begin()`) owns the
-		// retry loop — retrying a single statement against the same
-		// `transactionId` after a server-side abort cannot recover the
-		// transaction. Skip the retry wrapper entirely; the tx retries the
-		// whole body if it needs to.
-		this.#promise = (
-			txSession ? runAttempt(linkedSignal.signal) : retry(retryConfig, runAttempt)
-		)
-			.then((results) => {
-				if (this.#stats) {
-					this.emit('stats', this.#stats)
-				}
-
-				this.emit('done', results)
-
-				return results
-			})
-			.catch((err) => {
-				this.emit('error', err)
-				throw err
-			})
-			.finally(async () => {
-				this.#active = false
-				this.#controller.abort('Query completed.')
-
-				linkedSignal[Symbol.dispose]()
-			})
-
-		return this.#promise
 	}
 
 	/** Returns the result of the query */
-	then<TResult1 = ArrayifyTuple<T>, TResult2 = never>(
-		onfulfilled?: (value: ArrayifyTuple<T>) => TResult1 | PromiseLike<TResult1>,
-		onrejected?: (reason: unknown) => TResult2 | PromiseLike<TResult2>
+	then<TResult1 = QueryRows<T>, TResult2 = never>(
+		onfulfilled?: ((value: QueryRows<T>) => TResult1 | PromiseLike<TResult1>) | null,
+		onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
 	): Promise<TResult1 | TResult2> {
 		return this.#execute().then(onfulfilled, onrejected)
 	}
@@ -393,17 +253,7 @@ export class Query<T extends any[] = unknown[]>
 	}
 
 	get text(): string {
-		let queryText = this.#text
-		if (this.#parameters) {
-			for (let [name, value] of Object.entries(this.#parameters)) {
-				// oxlint-disable no-unused-expressions
-				name.startsWith('$') || (name = '$' + name)
-
-				queryText = `DECLARE ${name} AS ${typeToString(value.type)};\n` + queryText
-			}
-		}
-
-		return queryText
+		return taggedText(this.#text, this.#parameters)
 	}
 
 	get parameters(): Record<string, Value> {
@@ -422,22 +272,25 @@ export class Query<T extends any[] = unknown[]>
 		return this
 	}
 
-	/** Adds a parameter to the query */
-	parameter(name: string, parameter: Value | undefined): Query<T> {
-		name.startsWith('$') || (name = '$' + name)
+	/** Bind a named parameter. Pass undefined to remove the binding. */
+	parameter(name: string, parameter: Parameter | undefined): Query<T> {
+		if (!name.startsWith('$')) {
+			name = '$' + name
+		}
 
 		if (parameter === undefined) {
 			delete this.#parameters[name]
+
 			return this
 		}
 
-		this.#parameters[name] = parameter
+		this.#parameters[name] = bindValue(parameter)
 
 		return this
 	}
 
-	/** Adds a parameter to the query */
-	param(name: string, parameter: Value | undefined): Query<T> {
+	/** Alias for {@link parameter}. */
+	param(name: string, parameter: Parameter | undefined): Query<T> {
 		return this.parameter(name, parameter)
 	}
 
@@ -514,7 +367,8 @@ export class Query<T extends any[] = unknown[]>
 
 	/** Cancels the executing query */
 	cancel(): Query<T> {
-		this.#controller.abort('Query cancelled by user.')
+		let controller = (this.#controller ??= new AbortController())
+		controller.abort('Query cancelled by user.')
 		this.#cancelled = true
 		this.emit('cancel')
 
@@ -529,16 +383,16 @@ export class Query<T extends any[] = unknown[]>
 
 	/** Executes the query */
 	execute(): Query<T> {
-		void this.#execute()
+		void this.#execute().catch(() => {})
 
 		return this
 	}
 
 	/** Returns only the values from the query result */
-	values(): Query<[unknown][]> {
+	values(): Query<ValueRows<T>> {
 		this.#values = true
 
-		return this
+		return this as unknown as Query<ValueRows<T>>
 	}
 
 	/** Returns raw values */
@@ -550,21 +404,30 @@ export class Query<T extends any[] = unknown[]>
 
 	/**
 	 * Disposes the query and releases all resources.
-	 * This method is called automatically when the query is done.
-	 * It is recommended to call this method explicitly when the query is no longer needed.
+	 * Cancel pending work and discard the query's retained results and parameters.
 	 */
 	async dispose(): Promise<void> {
+		this.destroy()
+	}
+
+	destroy(): void {
 		if (this.#disposed) {
 			return
 		}
 
-		this.#controller.abort('Query disposed.')
-		this.#promise = null
 		this.#disposed = true
+		this.#active = false
+		this.removeAllListeners()
+		this.#controller?.abort('Query disposed.')
+		this.#promise = null
+		this.#parameters = {}
+		this.#stats = undefined
+		this.#signal = undefined
+		this.#text = ''
 	}
 
 	[Symbol.dispose](): void {
-		this.dispose()
+		this.destroy()
 	}
 
 	async [Symbol.asyncDispose](): Promise<void> {

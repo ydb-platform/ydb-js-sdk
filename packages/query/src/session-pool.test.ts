@@ -157,7 +157,7 @@ test('rejects new waiters once the wait queue hits the cap', async () => {
 
 	let w1 = pool.acquire()
 	let w2 = pool.acquire()
-	expect(pool.stats.waiting).toBe(2)
+	await expect.poll(() => pool!.stats.waiting).toBe(2)
 
 	await expect(pool.acquire()).rejects.toBeInstanceOf(SessionPoolFullError)
 

@@ -1,4 +1,4 @@
-import { deferred } from './deferred.js'
+import { withResolvers as deferred } from '@ydbjs/abortable'
 import { expect, test, vi } from 'vitest'
 import { Metadata } from 'nice-grpc'
 import { abortable } from '@ydbjs/abortable'

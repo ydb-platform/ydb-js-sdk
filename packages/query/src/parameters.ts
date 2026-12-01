@@ -1,10 +1,5 @@
-import { clone, create } from '@bufbuild/protobuf'
-import {
-	type TypedValue,
-	TypedValueSchema,
-	type Type as WireType,
-	type Value as WireValue,
-} from '@ydbjs/api/value'
+import { create } from '@bufbuild/protobuf'
+import { type TypedValue, TypedValueSchema, type Type as WireType } from '@ydbjs/api/value'
 import { type JSValue, type Value, fromJs } from '@ydbjs/value'
 
 export type QueryParameters = Readonly<Record<string, Value | JSValue>>
@@ -26,30 +21,11 @@ export function encodeParameters(parameters: QueryParameters): Record<string, Ty
 			typeof input.encode === 'function'
 				? (input as Value)
 				: fromJs(input as JSValue)
-		let snapshot = clone(
-			TypedValueSchema,
-			create(TypedValueSchema, {
-				type: value.type.encode(),
-				value: value.encode(),
-			})
-		)
-		assertParameterType(snapshot.type!)
-		copyBuffers(snapshot.value!)
-		encoded[name] = snapshot
+		let wire = create(TypedValueSchema, { type: value.type.encode(), value: value.encode() })
+		assertParameterType(wire.type!)
+		encoded[name] = wire
 	}
 	return encoded
-}
-
-function copyBuffers(value: WireValue): void {
-	// Protobuf clone uses .slice(); Buffer overrides it with a shared-memory view.
-	if (value.value.case === 'bytesValue' && Buffer.isBuffer(value.value.value))
-		value.value.value = new Uint8Array(value.value.value)
-	if (value.value.case === 'nestedValue') copyBuffers(value.value.value)
-	for (let item of value.items) copyBuffers(item)
-	for (let pair of value.pairs) {
-		if (pair.key) copyBuffers(pair.key)
-		if (pair.payload) copyBuffers(pair.payload)
-	}
 }
 
 function assertParameterType(type: WireType): void {

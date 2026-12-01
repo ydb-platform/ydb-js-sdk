@@ -1,9 +1,10 @@
-import { deferred } from './deferred.js'
+import { withResolvers as deferred } from '@ydbjs/abortable'
 import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { linkSignals } from '@ydbjs/abortable'
 import type { Driver, DriverIdentity } from '@ydbjs/core'
+import { type MachineRuntime, createMachineRuntime } from '@ydbjs/fsm'
 
 import { Session } from './session.js'
 import {
@@ -111,12 +112,11 @@ type Acquisition = {
 	reject: (error: unknown) => void
 	detach: () => void
 }
+type PoolEffect = { type: 'apply'; commands: PoolCommand[] }
 
 export class SessionPool implements AsyncDisposable, Disposable {
 	#driver: Driver
-	#state: PoolState = 'starting'
-	#context: PoolContext
-	#events: PoolEvent[] | undefined = []
+	#machine: MachineRuntime<PoolState, PoolContext, PoolEvent, never>
 	#requests = new Map<number, Acquisition>()
 	#nextRequest = 0
 	#sessions = new Map<number, Session>()
@@ -145,8 +145,40 @@ export class SessionPool implements AsyncDisposable, Disposable {
 			throw new RangeError('Session pool admission capacity exceeds the safe integer range')
 		if (minSize > maxSize)
 			throw new RangeError(`minSize (${minSize}) cannot exceed maxSize (${maxSize})`)
-		this.#context = poolContext(maxSize, minSize, maxWaiters)
-		this.#dispatch({ type: 'start' })
+		this.#machine = createMachineRuntime<
+			PoolState,
+			PoolContext,
+			{},
+			PoolEvent,
+			PoolEffect,
+			never
+		>({
+			initialState: 'starting',
+			ctx: poolContext(maxSize, minSize, maxWaiters),
+			env: {},
+			transition: (context, event, runtime) => {
+				let next = transitionPool(
+					context,
+					runtime.state,
+					event,
+					this.#closedError,
+					this.#full
+				)
+				return {
+					state: next.state,
+					...(next.commands.length
+						? { effects: [{ type: 'apply' as const, commands: next.commands }] }
+						: {}),
+					...(next.final ? { final: {} } : {}),
+				}
+			},
+			effects: {
+				apply: (_context, effect) => {
+					this.#apply(effect.commands)
+				},
+			},
+		})
+		this.#machine.dispatch({ type: 'start' })
 	}
 
 	get closed(): boolean {
@@ -158,7 +190,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 
 	beginOperation(continuingOperation = false): void {
 		this.signal.throwIfAborted()
-		let context = this.#context
+		let context = this.#machine.ctx
 		let rejected = reservePoolOperation(context, continuingOperation, this.closed)
 		if (rejected === 'closed') throw this.#closedError
 		if (rejected === 'full')
@@ -166,12 +198,12 @@ export class SessionPool implements AsyncDisposable, Disposable {
 	}
 
 	endOperation(continuingOperation = false): void {
-		finishPoolOperation(this.#context, continuingOperation)
-		this.#dispatch({ type: 'progress' })
+		finishPoolOperation(this.#machine.ctx, continuingOperation)
+		this.#machine.dispatch({ type: 'progress' })
 	}
 
 	get stats() {
-		let context = this.#context
+		let context = this.#machine.ctx
 		let stopped = this.#emergency.signal.aborted
 		return {
 			total: stopped ? 0 : context.sessions.size,
@@ -190,7 +222,8 @@ export class SessionPool implements AsyncDisposable, Disposable {
 			signal?.throwIfAborted()
 			let request = this.#nextRequest++
 			let acquisition = deferred<SessionLease>()
-			let onAbort = () => this.#dispatch({ type: 'cancel', request, reason: signal!.reason })
+			let onAbort = () =>
+				this.#machine.dispatch({ type: 'cancel', request, reason: signal!.reason })
 			let observed =
 				sessionCreateCh.hasSubscribers ||
 				sessionCreateCh.start.hasSubscribers ||
@@ -207,7 +240,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 				detach: () => signal?.removeEventListener('abort', onAbort),
 			})
 			signal?.addEventListener('abort', onAbort, { once: true })
-			this.#dispatch({ type: 'acquire', request })
+			this.#machine.dispatch({ type: 'acquire', request })
 			return await acquisition.promise
 		} catch (error) {
 			if (!signal?.aborted)
@@ -222,7 +255,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 	release(session: Session): void {
 		let identity = this.#identities.get(session)
 		if (identity === undefined) return
-		this.#dispatch({
+		this.#machine.dispatch({
 			type: 'release',
 			session: identity,
 			serverId: session.id,
@@ -235,7 +268,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 		// Reentrant diagnostics can request shutdown while the actor is applying effects.
 		// The promise is the synchronous admission fence until that queued event is reduced.
 		this.#shutdown = deferred<void>()
-		this.#dispatch({ type: 'close' })
+		this.#machine.dispatch({ type: 'close' })
 		return this.#shutdown.promise
 	}
 
@@ -244,7 +277,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 		this.#shutdown ??= deferred<void>()
 		this.#emergency.abort(this.#closedError)
 		this.#stop.abort(this.#closedError)
-		this.#dispatch({ type: 'destroy' })
+		this.#machine.dispatch({ type: 'destroy' })
 		// Cancellation must reach I/O even when destroy was called from a running effect.
 		for (let session of this.#sessions.values()) session.destroy('pool_close')
 	}
@@ -256,36 +289,11 @@ export class SessionPool implements AsyncDisposable, Disposable {
 		await this.close()
 	}
 
-	#dispatch(event: PoolEvent): void {
-		// A diagnostics subscriber or an abort handler can reenter while commands are being applied.
-		let events = this.#events
-		if (!events || events.push(event) > 1) return
-		try {
-			for (let queued of events) {
-				let next = transitionPool(
-					this.#context,
-					this.#state,
-					queued,
-					this.#closedError,
-					this.#full
-				)
-				this.#state = next.state
-				this.#apply(next.commands)
-				if (next.final) {
-					this.#events = undefined
-					break
-				}
-			}
-		} finally {
-			events.length = 0
-		}
-	}
-
 	#apply(commands: PoolCommand[]): void {
 		for (let command of commands) {
 			switch (command.type) {
 				case 'opened': {
-					let { maxSize, minSize, maxWaiters } = this.#context
+					let { maxSize, minSize, maxWaiters } = this.#machine.ctx
 					poolOpenedCh.publish({
 						driver: this.#driver.identity,
 						maxSize,
@@ -313,7 +321,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 				case 'offer':
 					// Preserve the cancellation window between selecting a session and issuing its lease.
 					queueMicrotask(() =>
-						this.#dispatch({ type: 'accept', request: command.request })
+						this.#machine.dispatch({ type: 'accept', request: command.request })
 					)
 					break
 				case 'deliver':
@@ -326,7 +334,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 					request.detach()
 					request.reject(
 						command.error === this.#full
-							? new SessionPoolFullError(this.#context.maxWaiters)
+							? new SessionPoolFullError(this.#machine.ctx.maxWaiters)
 							: command.error
 					)
 					break
@@ -362,14 +370,14 @@ export class SessionPool implements AsyncDisposable, Disposable {
 	}
 
 	#create(creation: number, requestId: number | undefined): void {
-		let context = this.#context
+		let context = this.#machine.ctx
 		if (
 			this.signal.aborted ||
 			(this.closed &&
 				(requestId === undefined ||
 					context.rootOperations + context.continuingOperations === 0))
 		) {
-			this.#dispatch({ type: 'create_failed', creation, error: this.#closedError })
+			this.#machine.dispatch({ type: 'create_failed', creation, error: this.#closedError })
 			return
 		}
 		let request = requestId === undefined ? undefined : this.#requests.get(requestId)
@@ -389,7 +397,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 				this.#sessions.set(creation, session)
 				this.#identities.set(session, creation)
 				let lost = () =>
-					this.#dispatch({
+					this.#machine.dispatch({
 						type: 'lost',
 						session: creation,
 						reason: session.closeReason ?? 'stream_closed',
@@ -397,10 +405,10 @@ export class SessionPool implements AsyncDisposable, Disposable {
 					})
 				this.#listeners.set(creation, lost)
 				session.signal.addEventListener('abort', lost, { once: true })
-				this.#dispatch({ type: 'created', creation })
+				this.#machine.dispatch({ type: 'created', creation })
 			} catch (error) {
 				this.#creates.delete(creation)
-				this.#dispatch({ type: 'create_failed', creation, error })
+				this.#machine.dispatch({ type: 'create_failed', creation, error })
 			}
 		})()
 	}
@@ -416,7 +424,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 					? (session?.signal.reason ?? this.#closedError)
 					: undefined
 		if (!request || failure !== undefined) {
-			this.#dispatch({
+			this.#machine.dispatch({
 				type: 'handoff_failed',
 				request: requestId,
 				session: sessionId,
@@ -455,7 +463,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 		let session = this.#sessions.get(command.session)
 		if (!session) {
 			if (command.mode === 'close')
-				this.#dispatch({ type: 'session_closed', session: command.session })
+				this.#machine.dispatch({ type: 'session_closed', session: command.session })
 			return
 		}
 		let listener = this.#listeners.get(command.session)
@@ -472,13 +480,15 @@ export class SessionPool implements AsyncDisposable, Disposable {
 		if (command.mode === 'close' && !this.#emergency.signal.aborted) {
 			void session
 				.close(command.reason)
-				.finally(() => this.#dispatch({ type: 'session_closed', session: command.session }))
+				.finally(() =>
+					this.#machine.dispatch({ type: 'session_closed', session: command.session })
+				)
 				.catch(() => {})
 		} else {
 			if (command.mode !== 'forget') session.destroy(command.reason)
 			this.#forget(command.session)
 			if (command.mode === 'close')
-				this.#dispatch({ type: 'session_closed', session: command.session })
+				this.#machine.dispatch({ type: 'session_closed', session: command.session })
 		}
 	}
 }

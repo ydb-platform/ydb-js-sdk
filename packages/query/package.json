@@ -35,7 +35,7 @@
 	"types": "dist/index.d.ts",
 	"exports": {
 		".": "./dist/index.js",
-		"./client": "./dist/client.js"
+		"./client": "./dist/public-client.js"
 	},
 	"publishConfig": {
 		"access": "public",
@@ -53,6 +53,7 @@
 		"@ydbjs/abortable": "^6.1.0",
 		"@ydbjs/core": "^6.3.1",
 		"@ydbjs/debug": "^6.0.0",
+		"@ydbjs/fsm": "^6.1.1",
 		"@ydbjs/error": "^6.0.6",
 		"@ydbjs/retry": "^6.3.0",
 		"@ydbjs/value": "^6.0.8",

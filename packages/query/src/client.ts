@@ -1,4 +1,3 @@
-import { deferred } from './deferred.js'
 import { tracingChannel } from 'node:diagnostics_channel'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
@@ -10,12 +9,23 @@ import {
 	QueryServiceDefinition,
 	StatsMode,
 	Syntax,
+	type TransactionControl,
 	TransactionControlSchema,
+	TransactionSettingsSchema,
 } from '@ydbjs/api/query'
-import { type Column, type TypedValue } from '@ydbjs/api/value'
+import type { Column } from '@ydbjs/api/value'
 import type { Driver, DriverIdentity } from '@ydbjs/core'
 import { CommitError, YDBError } from '@ydbjs/error'
-import type { Metadata } from 'nice-grpc'
+import { TransactionCompletionError } from './transaction-completion.js'
+import {
+	type Metadata,
+	type ResultOptions,
+	createObjectRow,
+	decodeCell,
+	encodedQueryService,
+	queryResultOptions,
+} from './wire.js'
+import { withResolvers as deferred } from '@ydbjs/abortable'
 import {
 	type RetryConfig,
 	type RetryContext,
@@ -23,11 +33,8 @@ import {
 	isRetryableError,
 	retry,
 } from '@ydbjs/retry'
-import { fromYdb, toJs } from '@ydbjs/value'
 
 import { type QueryParameters, encodeParameters } from './parameters.js'
-import { TransactionCompletionError } from './transaction-completion.js'
-export { TransactionCompletionError } from './transaction-completion.js'
 import { cancellationError } from './cancellation.js'
 
 import { type Session, SessionAbortedError } from './session.js'
@@ -77,7 +84,7 @@ export interface TransactionOptions extends OperationOptions {
 	isolation?: 'serializableReadWrite' | 'snapshotReadOnly' | 'snapshotReadWrite' | undefined
 }
 
-export interface QueryClientOptions {
+export interface QueryClientOptions extends ResultOptions {
 	poolOptions?: SessionPoolOptions | undefined
 }
 
@@ -86,6 +93,7 @@ export type TransactionStatementOptions = Omit<
 	'isolation' | 'allowInconsistentReads'
 >
 
+/** Each attempt binds values supplied by its callback. Keep inputs that must survive replay under the caller's control. */
 export interface QueryExecutor {
 	readonly signal: AbortSignal
 	readonly sessionId: string
@@ -153,18 +161,39 @@ class StreamClosedError extends Error {
 	}
 }
 
-type Request = { text: string; parameters: Record<string, TypedValue>; options: StatementOptions }
+type PreparedQuery = {
+	text: string
+	bytes: Uint8Array
+	options: StatementOptions
+}
 
-function request(text: string, parameters: QueryParameters, options: StatementOptions): Request {
+let executorAttempts = new WeakMap<QueryExecutor, Attempt>()
+
+let executeMethod = QueryServiceDefinition.executeQuery
+
+/** @internal Encode one statement before it can wait for a session or enter a retry. */
+export function prepareQuery(
+	text: string,
+	parameters: QueryParameters,
+	options: StatementOptions = {},
+	transactionId = ''
+): PreparedQuery {
 	validateOperation(options)
-	if (typeof text !== 'string') throw new TypeError('Query text must be a string.')
+
+	if (typeof text !== 'string') {
+		throw new TypeError('Query text must be a string.')
+	}
+
 	let encoded = encodeParameters(parameters)
+
 	if (
 		options.rowMode !== undefined &&
 		options.rowMode !== 'object' &&
 		options.rowMode !== 'array'
-	)
+	) {
 		throw new TypeError('rowMode must be object or array.')
+	}
+
 	if (
 		options.isolation !== undefined &&
 		![
@@ -175,22 +204,82 @@ function request(text: string, parameters: QueryParameters, options: StatementOp
 			'onlineReadOnly',
 			'staleReadOnly',
 		].includes(options.isolation)
-	)
+	) {
 		throw new TypeError('Unsupported query isolation.')
+	}
+
 	if (
 		options.syntax !== undefined &&
 		options.syntax !== Syntax.YQL_V1 &&
 		options.syntax !== Syntax.PG
-	)
+	) {
 		throw new TypeError('Unsupported query syntax.')
+	}
+
 	if (
 		options.responsePartLimitBytes !== undefined &&
 		(!Number.isSafeInteger(options.responsePartLimitBytes) ||
 			options.responsePartLimitBytes < 0 ||
 			options.responsePartLimitBytes > 32 * 1024 * 1024)
-	)
+	) {
 		throw new RangeError('responsePartLimitBytes must be an integer between 0 and 33554432.')
-	return { text, parameters: encoded, options: { ...options } }
+	}
+
+	let txControl: TransactionControl | undefined
+
+	if (transactionId) {
+		txControl = create(TransactionControlSchema, {
+			txSelector: { case: 'txId', value: transactionId },
+		})
+	} else if (options.isolation && options.isolation !== 'implicit') {
+		let settings = create(TransactionSettingsSchema, {
+			txMode:
+				options.isolation === 'onlineReadOnly'
+					? {
+							case: options.isolation,
+							value: {
+								allowInconsistentReads: options.allowInconsistentReads ?? false,
+							},
+						}
+					: { case: options.isolation, value: {} },
+		})
+
+		txControl = create(TransactionControlSchema, {
+			commitTx: true,
+			txSelector: { case: 'beginTx', value: settings },
+		})
+	}
+
+	let bytes = executeMethod.requestSerialize({
+		query: {
+			case: 'queryContent',
+			value: { syntax: options.syntax ?? Syntax.YQL_V1, text },
+		},
+		parameters: encoded,
+		execMode: ExecMode.EXECUTE,
+		statsMode: options.statsMode ?? StatsMode.UNSPECIFIED,
+		poolId: options.poolId ?? '',
+		responsePartLimitBytes: BigInt(options.responsePartLimitBytes ?? 1024 * 1024),
+		...(txControl ? { txControl } : {}),
+	})
+
+	return { text, bytes, options: { ...options } }
+}
+
+/** @internal Only SDK-owned retry callbacks may reuse an already encoded statement. */
+export function executePrepared<T extends ResultTypes = ResultTypes>(
+	executor: QueryExecutor,
+	prepared: PreparedQuery
+): Promise<QueryResult<T>> {
+	let attempt = executorAttempts.get(executor)
+
+	if (!attempt) {
+		throw new TypeError('An encoded query requires a QueryClient attempt.')
+	}
+
+	attempt.check()
+
+	return collect<T>(attempt.open<T[number]>(prepared))
 }
 
 function validateOperation(options: OperationOptions): void {
@@ -198,6 +287,7 @@ function validateOperation(options: OperationOptions): void {
 		throw new TypeError('Operation options must be an object.')
 	}
 	if (options.signal?.aborted) throw cancellationError(options.signal.reason)
+	if ('temporal' in options) throw new TypeError('temporal belongs to QueryClient options.')
 	if (options.idempotent !== undefined && typeof options.idempotent !== 'boolean')
 		throw new TypeError('idempotent must be a boolean.')
 	if (options.onRetry !== undefined && typeof options.onRetry !== 'function')
@@ -245,6 +335,7 @@ class Attempt implements Transaction {
 	readonly sessionId: string
 	readonly nodeId: bigint
 	readonly idempotent: boolean
+	readonly temporal: boolean
 	transactionId = ''
 	committed = false
 	#driver: Driver
@@ -263,13 +354,15 @@ class Attempt implements Transaction {
 		session: Session,
 		signal: AbortSignal,
 		cancellationSignal: AbortSignal,
-		idempotent: boolean
+		idempotent: boolean,
+		temporal: boolean
 	) {
 		this.#driver = driver
 		this.#session = session
 		this.signal = signal
 		this.cancellationSignal = cancellationSignal
 		this.idempotent = idempotent
+		this.temporal = temporal
 		this.sessionId = session.id
 		this.nodeId = session.nodeId
 	}
@@ -326,17 +419,21 @@ class Attempt implements Transaction {
 	): QueryStream<Row> {
 		this.check()
 		validateStatement(options)
+
 		if (
 			this.transactionId &&
 			(options.isolation !== undefined || options.allowInconsistentReads !== undefined)
-		)
+		) {
 			throw new TypeError(
 				'Transaction isolation belongs to retryTransaction(), not a statement.'
 			)
-		return this.open<Row>(request(text, parameters, options))
+		}
+
+		// Serialization owns the bytes before asynchronous work. A new callback attempt encodes anew.
+		return this.open<Row>(prepareQuery(text, parameters, options, this.transactionId))
 	}
 
-	open<Row>(prepared: Request): QueryStream<Row> {
+	open<Row>(prepared: PreparedQuery): QueryStream<Row> {
 		let timeout = timeoutSignal(prepared.options)
 		let stream: QueryStream<Row> = new QueryStream<Row>(
 			(signal, complete) => this.#read<Row>(prepared, signal, complete),
@@ -358,7 +455,7 @@ class Attempt implements Transaction {
 	}
 
 	async *#read<Row>(
-		prepared: Request,
+		prepared: PreparedQuery,
 		signal: AbortSignal,
 		complete: (summary: QuerySummary) => void
 	): AsyncGenerator<QueryPart<Row>> {
@@ -368,11 +465,11 @@ class Attempt implements Transaction {
 			yield* readQuery<Row>(
 				this.#driver,
 				this.#session,
-				this.transactionId,
 				prepared,
 				signal,
 				complete,
-				this.idempotent
+				this.idempotent,
+				this.temporal
 			)
 			finished = true
 		} catch (error) {
@@ -434,13 +531,17 @@ class Attempt implements Transaction {
 }
 
 function executorScope(attempt: Attempt): QueryExecutor {
-	return Object.freeze({
+	let executor = Object.freeze({
 		signal: attempt.signal,
 		sessionId: attempt.sessionId,
 		nodeId: attempt.nodeId,
 		execute: attempt.execute.bind(attempt),
 		stream: attempt.stream.bind(attempt),
 	})
+
+	executorAttempts.set(executor, attempt)
+
+	return executor
 }
 
 function transactionScope(attempt: Attempt): Transaction {
@@ -456,22 +557,28 @@ function transactionScope(attempt: Attempt): Transaction {
 }
 
 export class QueryClient implements AsyncDisposable, Disposable {
+	#temporal: boolean
 	#driver: Driver
 	#pool: SessionPool
 	#destroyed = new AbortController()
 
 	constructor(driver: Driver, options: QueryClientOptions = {}) {
+		if (options === null || typeof options !== 'object' || Array.isArray(options))
+			throw new TypeError('QueryClient options must be an object')
+		this.#temporal = queryResultOptions(options)
 		this.#driver = driver
 		this.#pool = new SessionPool(driver, options.poolOptions)
-	}
-
-	get driver(): Driver {
-		return this.#driver
 	}
 
 	get signal(): AbortSignal {
 		return this.#destroyed.signal
 	}
+
+	/** Underlying transport, owned by the caller. */
+	get driver(): Driver {
+		return this.#driver
+	}
+
 	get closed(): boolean {
 		return this.#pool.closed
 	}
@@ -744,7 +851,8 @@ export class QueryClient implements AsyncDisposable, Disposable {
 							lease.session,
 							linked.signal,
 							signal,
-							options.idempotent ?? false
+							options.idempotent ?? false,
+							this.#temporal
 						)
 						currentAttempt = attempt
 						try {
@@ -808,42 +916,22 @@ function tracedParts<T>(
 async function* readQuery<Row>(
 	driver: Driver,
 	session: Session,
-	transactionId: string,
-	prepared: Request,
+	prepared: PreparedQuery,
 	signal: AbortSignal,
 	complete: (summary: QuerySummary) => void,
-	idempotent: boolean
+	idempotent: boolean,
+	temporal: boolean
 ): AsyncGenerator<QueryPart<Row>> {
 	// oxlint-disable-next-line no-underscore-dangle
 	using _claim = session.claim()
-	let { text, parameters, options } = prepared
-	let rpc = driver.createClient(QueryServiceDefinition, session.nodeId)
-	let txControl = transactionId
-		? create(TransactionControlSchema, { txSelector: { case: 'txId', value: transactionId } })
-		: options.isolation && options.isolation !== 'implicit'
-			? create(TransactionControlSchema, {
-					commitTx: true,
-					txSelector: {
-						case: 'beginTx',
-						value: {
-							txMode:
-								options.isolation === 'onlineReadOnly'
-									? {
-											case: options.isolation,
-											value: {
-												allowInconsistentReads:
-													options.allowInconsistentReads ?? false,
-											},
-										}
-									: { case: options.isolation, value: {} },
-						},
-					},
-				})
-			: undefined
+	let { text, bytes, options } = prepared
+	let valueOptions = temporal ? { temporal } : undefined
+	let rpc = driver.createClient(encodedQueryService, session.nodeId)
 	let summary: QuerySummary = {}
 	let columns = new Map<number, readonly Column[]>()
 	let finished = false
 	let serverError: YDBError | undefined
+	let observerError: Error | undefined
 	let context: ExecuteContext = {
 		driver: driver.identity,
 		text,
@@ -873,41 +961,26 @@ async function* readQuery<Row>(
 		void traced.catch(() => {})
 	}
 	try {
-		let trailerFailure: Error | undefined
-		let stream = rpc.executeQuery(
-			{
-				sessionId: session.id,
-				query: {
-					case: 'queryContent',
-					value: { syntax: options.syntax ?? Syntax.YQL_V1, text },
-				},
-				parameters,
-				execMode: ExecMode.EXECUTE,
-				statsMode: options.statsMode ?? StatsMode.UNSPECIFIED,
-				poolId: options.poolId ?? '',
-				responsePartLimitBytes: BigInt(options.responsePartLimitBytes ?? 1024 * 1024),
-				...(txControl ? { txControl } : {}),
-			},
-			{
-				signal,
-				onTrailer: (metadata) => {
-					summary.metadata = metadata
-					if (!signal.aborted && options.onMetadata) {
-						try {
-							options.onMetadata(metadata)
-						} catch (cause) {
-							trailerFailure = new Error('Query metadata observer failed.', { cause })
-						}
+		let stream = rpc.executeQuery([session.encodedId, bytes], {
+			signal,
+			onTrailer: (metadata) => {
+				summary.metadata = metadata
+				if (!signal.aborted && options.onMetadata) {
+					try {
+						options.onMetadata(metadata)
+					} catch (cause) {
+						observerError = new Error('Query metadata observer failed.', { cause })
 					}
-				},
-			}
-		)
+				}
+			},
+		})
 		for await (let part of enter ? tracedParts(stream, enter) : stream) {
 			signal.throwIfAborted()
 			if (part.status !== Status.SUCCESS) {
 				serverError = new YDBError(part.status, part.issues)
 				continue
 			}
+			if (observerError) throw observerError
 			if (serverError) continue
 			if (part.execStats) summary.stats = part.execStats
 			if (!part.resultSet) continue
@@ -920,13 +993,20 @@ async function* readQuery<Row>(
 			for (let values of part.resultSet.rows) {
 				if (values.items.length !== schema.length)
 					throw new Error('Result row does not match its columns.')
-				let row: any = options.rowMode === 'array' ? [] : Object.create(null)
+				let row: any = options.rowMode === 'array' ? [] : createObjectRow(options)
 				for (let i = 0; i < schema.length; i++) {
 					let column = schema[i]!
 					let wire = values.items[i]!
-					let value = options.raw ? wire : toJs(fromYdb(wire, column.type!))
+					let value = options.raw ? wire : decodeCell(wire, column.type!, valueOptions)
 					if (options.rowMode === 'array') row.push(value)
-					else row[column.name] = value
+					else if (column.name === '__proto__') {
+						Object.defineProperty(row, column.name, {
+							value,
+							enumerable: true,
+							writable: true,
+							configurable: true,
+						})
+					} else row[column.name] = value
 				}
 				rows.push(row)
 			}
@@ -942,11 +1022,11 @@ async function* readQuery<Row>(
 			if (fatalSessionStatus(serverError.code)) session.invalidate()
 			throw serverError
 		}
-		if (trailerFailure) throw trailerFailure
+		if (observerError) throw observerError
 		complete(summary)
 		done?.resolve()
 	} catch (error) {
-		let reason = signal.aborted ? signal.reason : error
+		let reason = !finished && signal.aborted ? signal.reason : error
 		done?.reject(reason)
 		throw reason
 	} finally {

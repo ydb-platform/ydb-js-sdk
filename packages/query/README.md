@@ -18,6 +18,8 @@ let result = await client.retrySession((session) =>
 console.log(result.resultSets[0].rows)
 ```
 
+Pass an existing client to `query(client)` to run tagged SQL and explicit session callbacks through the same session pool. Both handles close the same client.
+
 Use `retryTransaction` to commit multiple statements together. A failure after a confirmed commit carries `committed: true` and the original cause. `await client.close()` drains accepted work. `client.destroy()` cancels it immediately.
 
 ## Features
