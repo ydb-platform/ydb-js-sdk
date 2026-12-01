@@ -6,7 +6,7 @@ export let TopicWriter = CurrentWriter
 export type TopicWriter = CurrentWriter
 /** @deprecated Use `TopicWriterOptions` from `@ydbjs/topic/writer` with `producer` instead of `producerId`. */
 export type TopicWriterOptions = Writer2Options
-export const MAX_BATCH_SIZE = 50n * 1024n * 1024n
-export const MAX_PAYLOAD_SIZE = 48n * 1024n * 1024n
-export const DEFAULT_GARBAGE_COUNT_THRESHOLD = 1000
-export const DEFAULT_GARBAGE_SIZE_THRESHOLD = 100n * 1024n * 1024n
+export let MAX_BATCH_SIZE = 50n * 1024n * 1024n
+export let MAX_PAYLOAD_SIZE = 48n * 1024n * 1024n
+export let DEFAULT_GARBAGE_COUNT_THRESHOLD = 1000
+export let DEFAULT_GARBAGE_SIZE_THRESHOLD = 100n * 1024n * 1024n
