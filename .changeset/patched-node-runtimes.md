@@ -5,7 +5,7 @@
 '@ydbjs/coordination': patch
 '@ydbjs/core': patch
 '@ydbjs/debug': major
-'@ydbjs/error': patch
+'@ydbjs/error': major
 '@ydbjs/fsm': major
 '@ydbjs/grpc': patch
 '@ydbjs/query': patch
