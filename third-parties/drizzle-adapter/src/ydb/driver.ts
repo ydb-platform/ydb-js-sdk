@@ -118,7 +118,7 @@ function mapTransactionConfig(
 	}
 
 	if (config.accessMode === 'read only') {
-		return { isolation: 'snapshotReadOnly', idempotent: true }
+		return { isolation: 'snapshotReadOnly', idempotent: config.idempotent ?? true }
 	}
 
 	return withIdempotent('serializableReadWrite', config.idempotent)
