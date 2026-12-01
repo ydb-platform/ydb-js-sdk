@@ -9,8 +9,8 @@ import {
 } from './reader/index.js'
 import type { TX } from './tx.js'
 import {
+	type TopicWriter as FactoryWriter,
 	type TopicTxWriter,
-	type TopicWriter,
 	type TopicWriterOptions,
 	createTopicTxWriter,
 	createTopicWriter,
@@ -19,7 +19,7 @@ import {
 export interface TopicClient {
 	createReader(options: TopicReaderOptions): TopicReader
 	createTxReader(tx: TX, options: TopicReaderOptions): TopicTxReader
-	createWriter(options: TopicWriterOptions): TopicWriter
+	createWriter(options: TopicWriterOptions): FactoryWriter
 	createTxWriter(tx: TX, options: TopicWriterOptions): TopicTxWriter
 }
 
@@ -39,3 +39,5 @@ export function topic(driver: Driver): TopicClient {
 		},
 	} as TopicClient
 }
+
+export { TopicWriter } from './writer/writer.js'

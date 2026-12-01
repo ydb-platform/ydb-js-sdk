@@ -29,6 +29,9 @@ Base v6 fixes and backwards-compatible features on `v6`. Preserve v6 public APIs
 When a bug affects v7 too, open a linked PR against `main` with the fix and regression test. If the fix first landed on `main`, backport or adapt the relevant change on a branch based on `v6`.
 Include a changeset for each line that ships the fix. Keep release commits and generated changelogs on their own branch.
 
+Query session, retry and transaction logic and the Topic reader and writer state machines share their source files across `v6` and `main`. Land shared fixes and their regression tests on `v6` first. Carry the same commits into the v7 development branch. Keep differences in public entry points, value conversion and transport bindings at their package boundaries.
+Run the same Query transaction and Topic offset tests on both releases, including the Topic end-to-end test against YDB.
+
 - Keep changes scoped and minimal per PR
 - Update relevant READMEs when changing public APIs
 - Add/adjust tests alongside code changes

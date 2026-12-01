@@ -4,6 +4,12 @@
 
 Высокоуровневые, типобезопасные клиенты для YDB Topics (стриминговые очереди сообщений) на JavaScript/TypeScript. Поддерживаются эффективное потоковое чтение/запись, управление сессиями партиций, коммиты оффсетов, сжатие и транзакции.
 
+## Переход с writer2
+
+Импортируйте `TopicWriter` из `@ydbjs/topic` и передавайте имя производителя в `producer`.
+Устаревший импорт `@ydbjs/topic/writer2` ведёт к тому же конструктору и принимает прежнее поле `producerId`.
+Подтверждённый номер записи возвращает `await writer.flush()`.
+
 ## Возможности
 
 - Потоковый reader и writer с async‑итерацией
@@ -219,7 +225,7 @@ await using writer = createTopicWriter(driver, {
 - `@ydbjs/topic`: `topic(driver)` и типы
 - `@ydbjs/topic/reader`: `createTopicReader`, `createTopicTxReader` и типы
 - `@ydbjs/topic/writer`: `createTopicWriter`, `createTopicTxWriter` и типы
-- `@ydbjs/topic/writer2`: экспериментальный state‑machine writer
+- `@ydbjs/topic/writer2`: устаревший импорт класса TopicWriter
 
 ## Лицензия
 
