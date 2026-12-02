@@ -93,6 +93,8 @@ await store.createVectorIndex() // build once after the initial load
 
 Pass stable IDs when ingestion may be retried. Each batch commits separately. Earlier batches can remain in YDB when a later batch fails. Both `addDocuments(docs, { ids })` and `addVectors(vectors, docs, { ids })` use the supplied IDs in input order. Without the option they use each `Document.id` and generate a UUID for documents without one.
 
+For precomputed embeddings, `addVectors` and `similaritySearchVectorWithScore` accept regular number arrays and `Float32Array` views. The stored YDB String remains little-endian Float32 coordinates followed by the format marker. No table migration is needed. The v6 `batchSize` applies to database writes; `addDocuments` calls the embedding model once with the complete input.
+
 ### Share a Query session pool
 
 Pass the SQL tag your application already uses to share its sessions. The store does not close a supplied tag or its underlying Driver. Wait for store operations to settle before disposing the application-owned resources.

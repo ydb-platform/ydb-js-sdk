@@ -10,7 +10,7 @@ const YDB_VECTOR_MARKER = 0x01
  * `List<Float>` over gRPC is deliberately avoided — per-element protobuf
  * overhead bloats payloads by ~5× for typical embedding sizes.
  */
-export function vectorToBytes(vector: number[]): Uint8Array {
+export function vectorToBytes(vector: number[] | Float32Array): Uint8Array {
 	let result = new Uint8Array(vector.length * 4 + 1)
 	let view = new DataView(result.buffer)
 	for (let i = 0; i < vector.length; i++) {

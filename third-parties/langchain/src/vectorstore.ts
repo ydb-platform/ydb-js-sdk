@@ -477,7 +477,7 @@ export class YDBVectorStore extends VectorStore {
 	 * @returns The ID of every inserted/updated document (same order as input).
 	 */
 	async addVectors(
-		vectors: number[][],
+		vectors: (number[] | Float32Array)[],
 		documents: Document[],
 		options?: YDBVectorStoreAddOptions
 	): Promise<string[]> {
@@ -561,7 +561,7 @@ export class YDBVectorStore extends VectorStore {
 	 *   descending for similarity strategies, ascending for distance strategies.
 	 */
 	async similaritySearchVectorWithScore(
-		query: number[],
+		query: number[] | Float32Array,
 		k: number,
 		filter?: this['FilterType']
 	): Promise<[Document, number][]> {
