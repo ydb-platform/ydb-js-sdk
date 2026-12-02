@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-import type { Span } from '@opentelemetry/api'
+import { type Context, type Span, context, trace } from '@opentelemetry/api'
 
 /**
  * Active subscriber span, propagated across async continuations via
@@ -17,4 +17,10 @@ export let spanStorage = new AsyncLocalStorage<Span | undefined>()
 
 export function getActiveSubscriberSpan(): Span | undefined {
 	return spanStorage.getStore()
+}
+
+export function activeTraceContext(): Context {
+	let active = context.active()
+	let span = getActiveSubscriberSpan()
+	return span ? trace.setSpan(active, span) : active
 }

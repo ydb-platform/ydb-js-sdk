@@ -1,6 +1,21 @@
+import { anyPack } from '@bufbuild/protobuf/wkt'
+import { StatusIds_StatusCode } from '@ydbjs/api/operation'
+import { YdbInstrumentation } from '../src/index.ts'
+import { create } from '@bufbuild/protobuf'
+import {
+	DiscoveryServiceDefinition,
+	ListEndpointsResponseSchema,
+	ListEndpointsResultSchema,
+} from '@ydbjs/api/discovery'
+import { Driver } from '@ydbjs/core'
+import { createServer } from 'nice-grpc'
 import { context, propagation, trace } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
-import { W3CTraceContextPropagator } from '@opentelemetry/core'
+import {
+	CompositePropagator,
+	W3CBaggagePropagator,
+	W3CTraceContextPropagator,
+} from '@opentelemetry/core'
 import {
 	BasicTracerProvider,
 	InMemorySpanExporter,
@@ -18,7 +33,11 @@ beforeAll(() => {
 		spanProcessors: [new SimpleSpanProcessor(exporter)],
 	})
 	trace.setGlobalTracerProvider(provider)
-	propagation.setGlobalPropagator(new W3CTraceContextPropagator())
+	propagation.setGlobalPropagator(
+		new CompositePropagator({
+			propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+		})
+	)
 	context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
 })
 
@@ -84,4 +103,75 @@ test('preserves existing metadata entries alongside traceparent', async () => {
 
 	expect(m!.get('x-ydb-database')).toBe('/local')
 	expect(m!.get('traceparent')).toBeDefined()
+})
+
+test.for([false, true])(
+	'propagates the active SDK span during discovery with outer span=%s',
+	async (withParent, tc) => {
+		let server = createServer()
+		tc.onTestFinished(() => server.forceShutdown())
+		let traceparent: string | undefined
+		let baggage: string | undefined
+		let port = 0
+		server.add(
+			{ listEndpoints: DiscoveryServiceDefinition.listEndpoints },
+			{
+				async listEndpoints(_request, call) {
+					traceparent = call.metadata.get('traceparent') as string | undefined
+					baggage = call.metadata.get('baggage') as string | undefined
+					let result = create(ListEndpointsResultSchema, {
+						endpoints: [{ nodeId: 1, address: '127.0.0.1', port }],
+					})
+					return create(ListEndpointsResponseSchema, {
+						operation: {
+							ready: true,
+							status: StatusIds_StatusCode.SUCCESS,
+							result: anyPack(ListEndpointsResultSchema, result),
+						},
+					})
+				},
+			}
+		)
+		port = await server.listen('127.0.0.1:0')
+		let outer = withParent ? trace.getTracer('test').startSpan('outer') : undefined
+		let base = outer ? trace.setSpan(context.active(), outer) : context.active()
+		let ctx = propagation.setBaggage(
+			base,
+			propagation.createBaggage({ region: { value: 'west' } })
+		)
+		let instrumentation = new YdbInstrumentation()
+		try {
+			await context.with(ctx, async () => {
+				using driver = new Driver(`grpc://127.0.0.1:${port}/local`)
+				await driver.ready(tc.signal)
+			})
+		} finally {
+			instrumentation.disable()
+			outer?.end()
+		}
+		let spans = exporter.getFinishedSpans()
+		let discovery = spans.find((span) => span.name === 'ydb.Discovery')!
+		let dispatched = spans.find((span) => span.name === 'ydb.Try') ?? discovery
+		let { traceId, spanId } = dispatched.spanContext()
+		expect(discovery.parentSpanContext?.spanId).toBe(outer?.spanContext().spanId)
+		expect(traceId).toBe(discovery.spanContext().traceId)
+		expect(traceparent?.split('-').slice(1, 3)).toEqual([traceId, spanId])
+		expect(baggage).toBe('region=west')
+	}
+)
+
+test('leaves readonly caller options and metadata untouched', async () => {
+	let metadata = new Map([['x-fixture', 'original']])
+	let options = Object.freeze({ metadata })
+	let span = trace.getTracer('test').startSpan('outer')
+	try {
+		let forwarded = await context.with(trace.setSpan(context.active(), span), () =>
+			drive(propagator, options)
+		)
+		expect(forwarded).not.toBe(options)
+		expect(options.metadata).toBe(metadata)
+		expect([...metadata.entries()]).toEqual([['x-fixture', 'original']])
+	} finally {
+		span.end()
+	}
 })
