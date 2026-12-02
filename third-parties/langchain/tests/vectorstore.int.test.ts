@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, inject, test } from 'vitest'
 import { Driver } from '@ydbjs/core'
 import { Document } from '@langchain/core/documents'
+import { type RecordManagerInterface, index } from '@langchain/core/indexing'
 import { FakeEmbeddings, SyntheticEmbeddings } from '@langchain/core/utils/testing'
 import { YDBSearchStrategy, YDBVectorStore } from '../src/index.ts'
 
@@ -554,4 +555,97 @@ test('asRetriever with explicit searchType similarity works', async () => {
 
 	expect(results).toHaveLength(2)
 	expect(results[0]).toBeInstanceOf(Document)
+})
+
+test('LangChain indexing preserves record IDs and removes stale vectors during cleanup', async () => {
+	await using store = makeStore({
+		dropExistingTable: true,
+	})
+	let clock = 0
+	let records = new Map<string, number>()
+	// Only the record manager uses memory; indexing, vector writes and deletion use real YDB.
+	let recordManager: RecordManagerInterface = {
+		async createSchema() {},
+		async getTime() {
+			return ++clock
+		},
+		async update(keys, { timeAtLeast }) {
+			clock = Math.max(clock, timeAtLeast ?? clock)
+			for (let key of keys) {
+				records.set(key, clock)
+			}
+		},
+		async exists(keys) {
+			return keys.map((key) => {
+				return records.has(key)
+			})
+		},
+		async listKeys({ before = Infinity, limit = Infinity }) {
+			return [...records]
+				.filter(([, timestamp]) => {
+					return timestamp < before
+				})
+				.map(([key]) => {
+					return key
+				})
+				.slice(0, limit)
+		},
+		async deleteKeys(keys) {
+			for (let key of keys) {
+				records.delete(key)
+			}
+		},
+	}
+	let docs = [
+		new Document({ pageContent: 'retained document', metadata: { source: 'a' } }),
+		new Document({ pageContent: 'stale document', metadata: { source: 'b' } }),
+	]
+
+	let initial = await index({
+		docsSource: docs,
+		recordManager,
+		vectorStore: store,
+		options: { cleanup: 'full' },
+	})
+	expect(initial).toEqual({ numAdded: 2, numDeleted: 0, numUpdated: 0, numSkipped: 0 })
+	let inserted = await store.similaritySearch('document', 10)
+	expect(
+		inserted
+			.map((doc) => {
+				return doc.id
+			})
+			.sort()
+	).toEqual([...records.keys()].sort())
+
+	let refreshed = await index({
+		docsSource: [docs[0]!],
+		recordManager,
+		vectorStore: store,
+		options: { cleanup: 'full' },
+	})
+	expect(refreshed).toEqual({ numAdded: 0, numDeleted: 1, numUpdated: 0, numSkipped: 1 })
+	let remaining = await store.similaritySearch('document', 10)
+	expect(remaining).toHaveLength(1)
+	expect(remaining[0]!.pageContent).toBe('retained document')
+	expect(
+		remaining.map((doc) => {
+			return doc.id
+		})
+	).toEqual([...records.keys()])
+})
+
+test('uses explicit vector IDs ahead of Document.id across batches', async () => {
+	await using store = makeStore({ dropExistingTable: true, batchSize: 1 })
+	let documents = [
+		new Document({ id: 'embedded', pageContent: 'first' }),
+		new Document({ pageContent: 'second' }),
+	]
+	let ids = ['one', 'two']
+	let vectors = await embeddings.embedDocuments(documents.map((doc) => doc.pageContent))
+	let write = store.addVectors(vectors, documents, { ids })
+	ids[0] = 'changed-after-dispatch'
+	expect(await write).toEqual(['one', 'two'])
+	expect(documents.map((doc) => doc.id)).toEqual(['embedded', undefined])
+	let rows = await store.similaritySearch('anything', 10)
+	expect(rows.map((doc) => doc.id).sort()).toEqual(['one', 'two'])
 })

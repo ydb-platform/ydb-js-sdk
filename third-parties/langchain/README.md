@@ -91,6 +91,8 @@ await store.addDocuments(docs)
 await store.createVectorIndex() // build once after the initial load
 ```
 
+Pass stable IDs when ingestion may be retried. Each batch commits separately. Earlier batches can remain in YDB when a later batch fails. Both `addDocuments(docs, { ids })` and `addVectors(vectors, docs, { ids })` use the supplied IDs in input order. Without the option they use each `Document.id` and generate a UUID for documents without one.
+
 ## Search strategies
 
 | Strategy                     | Sort order | Best match    |

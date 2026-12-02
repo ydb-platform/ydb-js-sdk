@@ -213,6 +213,11 @@ export type YDBVectorStoreExistingTableConfig = Omit<
  */
 export type YDBFilter = Record<string, string>
 
+/** IDs supplied by LangChain indexing take precedence over each document's id. */
+export interface YDBVectorStoreAddOptions {
+	ids?: string[]
+}
+
 /**
  * Parameters for {@link YDBVectorStore.delete}. `deleteAll: true` truncates the
  * table; otherwise rows matching `ids` are removed. Empty/omitted `ids` is a
@@ -229,6 +234,20 @@ function assertSameLength(nameA: string, lenA: number, nameB: string, lenB: numb
 			`${nameA}.length (${lenA}) must equal ${nameB}.length (${lenB}).`
 		)
 	}
+}
+
+function explicitIds(ids: string[] | undefined, documentCount: number): string[] | undefined {
+	if (ids === undefined) return undefined
+	if (!Array.isArray(ids)) {
+		throw new YDBVectorStoreArgumentError('ids must be an array of non-empty strings.')
+	}
+	assertSameLength('ids', ids.length, 'documents', documentCount)
+	return Array.from(ids, (id) => {
+		if (typeof id !== 'string' || id.length === 0) {
+			throw new YDBVectorStoreArgumentError('ids must be an array of non-empty strings.')
+		}
+		return id
+	})
 }
 
 function assertPositiveInteger(option: string, value: number): void {
@@ -416,10 +435,18 @@ export class YDBVectorStore extends VectorStore {
 	 *
 	 * @param vectors - Embedding vectors, one per document (same order).
 	 * @param documents - Documents to store.
+	 * @param options - Optional IDs in document order, taking precedence over Document.id.
 	 * @returns The ID of every inserted/updated document (same order as input).
 	 */
-	async addVectors(vectors: number[][], documents: Document[]): Promise<string[]> {
+	async addVectors(
+		vectors: number[][],
+		documents: Document[],
+		options?: YDBVectorStoreAddOptions
+	): Promise<string[]> {
 		assertSameLength('vectors', vectors.length, 'documents', documents.length)
+		let ids =
+			explicitIds(options?.ids, documents.length) ??
+			documents.map((doc) => doc.id ?? crypto.randomUUID())
 
 		if (vectors.length === 0) return []
 
@@ -440,14 +467,10 @@ export class YDBVectorStore extends VectorStore {
 		)
 		let selectExprs = mappings.map(([, e]) => e).join(', ')
 
-		let ids: string[] = []
-
 		for (let i = 0; i < vectors.length; i += this.#batchSize) {
 			let batch = documents.slice(i, i + this.#batchSize).map((d, j) => {
-				let docId = d.id ?? crypto.randomUUID()
-				ids.push(docId)
 				return {
-					id: docId,
+					id: ids[i + j]!,
 					document: d.pageContent,
 					metadata: JSON.stringify(d.metadata ?? {}),
 					embedding: vectorToBytes(vectors[i + j]!),
@@ -473,12 +496,19 @@ export class YDBVectorStore extends VectorStore {
 	 * then delegates to {@link addVectors}.  Uses `UPSERT` semantics.
 	 *
 	 * @param documents - Documents to embed and store.
+	 * @param options - Optional IDs in document order, taking precedence over Document.id.
 	 * @returns The ID of every inserted/updated document (same order as input).
 	 */
-	async addDocuments(documents: Document[]): Promise<string[]> {
+	async addDocuments(
+		documents: Document[],
+		options?: YDBVectorStoreAddOptions
+	): Promise<string[]> {
+		let ids = explicitIds(options?.ids, documents.length)
 		let texts = documents.map((d) => d.pageContent)
 		let vectors = await this.embeddings.embedDocuments(texts)
-		return this.addVectors(vectors, documents)
+		return ids === undefined
+			? this.addVectors(vectors, documents)
+			: this.addVectors(vectors, documents, { ids })
 	}
 
 	/**
