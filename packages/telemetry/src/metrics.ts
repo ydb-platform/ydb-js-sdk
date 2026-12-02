@@ -64,7 +64,7 @@ export class YdbMetricsPipeline {
 	#connectionState = new ConnectionPoolRegistry()
 	#sessionState = new SessionPoolRegistry()
 	#subs: Disposable[] = []
-	#observableSubs: Disposable[] = []
+	#removeObservableCallback: (() => void) | undefined
 
 	#dbClientOperationDuration!: Histogram
 	#sessionCreateDuration!: Histogram
@@ -104,8 +104,17 @@ export class YdbMetricsPipeline {
 	disable(): void {
 		for (let s of this.#subs) s[Symbol.dispose]()
 		this.#subs.length = 0
-		for (let s of this.#observableSubs) s[Symbol.dispose]()
-		this.#observableSubs.length = 0
+		this.#removeObservableCallback?.()
+		this.#removeObservableCallback = undefined
+	}
+
+	setMeter(meter: Meter): void {
+		if (meter === this.#meter) return
+		this.#removeObservableCallback?.()
+		this.#removeObservableCallback = undefined
+		this.#meter = meter
+		this.#registerInstruments()
+		if (this.#subs.length > 0) this.#registerObservableCallbacks()
 	}
 
 	#registerInstruments(): void {
@@ -284,24 +293,16 @@ export class YdbMetricsPipeline {
 				observable.observe(this.#sessionMin, state.minSize, base)
 			}
 		}
-		this.#meter.addBatchObservableCallback(cb, [
+		let instruments = [
 			this.#connectionCount,
 			this.#sessionCount,
 			this.#sessionAcquirePending,
 			this.#sessionMax,
 			this.#sessionMin,
-		])
-		this.#observableSubs.push({
-			[Symbol.dispose]: () => {
-				this.#meter.removeBatchObservableCallback(cb, [
-					this.#connectionCount,
-					this.#sessionCount,
-					this.#sessionAcquirePending,
-					this.#sessionMax,
-					this.#sessionMin,
-				])
-			},
-		})
+		]
+		let meter = this.#meter
+		meter.addBatchObservableCallback(cb, instruments)
+		this.#removeObservableCallback = () => meter.removeBatchObservableCallback(cb, instruments)
 	}
 
 	#subPlain<T>(name: string, fn: (msg: T) => void): Disposable {
@@ -317,7 +318,7 @@ export class YdbMetricsPipeline {
 
 	#subDuration(
 		channelName: string,
-		instrument: Histogram,
+		instrument: () => Histogram,
 		makeAttrs: (ctx: DurationCtx) => MetricAttributes,
 		hooks?: { onStart?: (ctx: DurationCtx) => void; onEnd?: (ctx: DurationCtx) => void }
 	): Disposable {
@@ -337,7 +338,7 @@ export class YdbMetricsPipeline {
 			try {
 				let seconds = (performance.now() - started) / 1000
 				let attrs = makeAttrs(ctx)
-				instrument.record(
+				instrument().record(
 					seconds,
 					failed ? { ...attrs, ...recordErrorAttributes(ctx.error) } : attrs
 				)
@@ -364,10 +365,14 @@ export class YdbMetricsPipeline {
 	#subscribeLeafDurations(): void {
 		for (let { channel, operation } of LEAF_OPERATIONS) {
 			this.#subs.push(
-				this.#subDuration(channel, this.#dbClientOperationDuration, (ctx) => ({
-					...baseFor(ctx.driver),
-					[ATTR_DB_OPERATION_NAME]: operation,
-				}))
+				this.#subDuration(
+					channel,
+					() => this.#dbClientOperationDuration,
+					(ctx) => ({
+						...baseFor(ctx.driver),
+						[ATTR_DB_OPERATION_NAME]: operation,
+					})
+				)
 			)
 		}
 
@@ -377,7 +382,7 @@ export class YdbMetricsPipeline {
 		this.#subs.push(
 			this.#subDuration(
 				'tracing:ydb:query.session.create',
-				this.#sessionCreateDuration,
+				() => this.#sessionCreateDuration,
 				(ctx) => baseFor(ctx.driver),
 				{
 					onStart: (ctx) => {
@@ -393,7 +398,7 @@ export class YdbMetricsPipeline {
 		this.#subs.push(
 			this.#subDuration(
 				'tracing:ydb:query.session.acquire',
-				this.#sessionAcquireDuration,
+				() => this.#sessionAcquireDuration,
 				(ctx) => baseFor(ctx.driver)
 			)
 		)
@@ -401,7 +406,7 @@ export class YdbMetricsPipeline {
 		this.#subs.push(
 			this.#subDuration(
 				'tracing:ydb:auth.token.fetch',
-				this.#authTokenFetchDuration,
+				() => this.#authTokenFetchDuration,
 				(ctx: DurationCtx & { provider?: string }) => ({
 					...baseFor(ctx.driver),
 					...(ctx.provider !== undefined
@@ -414,7 +419,7 @@ export class YdbMetricsPipeline {
 		this.#subs.push(
 			this.#subDuration(
 				'tracing:ydb:retry.run',
-				this.#retryDuration,
+				() => this.#retryDuration,
 				(ctx: DurationCtx & { idempotent?: boolean; outcome?: string }) => ({
 					...BASE_ATTRIBUTES,
 					...(ctx.idempotent !== undefined

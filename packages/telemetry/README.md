@@ -54,6 +54,8 @@ instrumentation.disable()
 await sdk.shutdown()
 ```
 
+When using `NodeSDK`, you can pass one `new YdbInstrumentation()` in its `instrumentations` array. The instrumentation uses the providers assigned during SDK startup and keeps in-flight measurements when the meter changes. Create the YDB Driver after registration so outgoing calls carry the active SDK span and the caller's baggage.
+
 ### Auto-registration
 
 ```sh
