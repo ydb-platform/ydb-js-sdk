@@ -1,15 +1,6 @@
 import { Driver, type DriverOptions, kRegisterLibrary } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
-import {
-	type Fragment,
-	type QueryClient,
-	type UnsafeString,
-	query as createQueryClient,
-	fragment,
-	identifier,
-	join,
-	unsafe,
-} from '@ydbjs/query'
+import { query as createQueryClient } from '@ydbjs/query'
 import { Uint64 } from '@ydbjs/value/primitive'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 import { VectorStore } from '@langchain/core/vectorstores'
@@ -161,6 +152,18 @@ export type YDBVectorStoreIndexOptions =
 			indexTreeSearchTopSize?: number
 	  }
 
+// Fragment and query classes are local to each installed copy of @ydbjs/query.
+interface StoreSqlTag extends AsyncDisposable {
+	<T extends unknown[] = unknown[]>(
+		strings: TemplateStringsArray,
+		...values: unknown[]
+	): PromiseLike<{ [K in keyof T]: T[K][] }>
+	identifier(path: string): unknown
+	unsafe(text: string): unknown
+	fragment(strings: TemplateStringsArray, ...values: unknown[]): unknown
+	join(fragments: readonly unknown[], separator: string): unknown
+}
+
 /**
  * Pass either a pre-built Driver (you manage its lifecycle) or a connection
  * string (the store creates and owns the Driver; `await store.close()` when done).
@@ -201,6 +204,15 @@ export type YDBVectorStoreExistingTableConfig = Omit<
 	dropExistingTable?: never
 } & YDBVectorStoreIndexOptions &
 	YDBVectorStoreDriverOptions
+
+/** Reuse an application-owned SQL tag and its pool. The caller owns both. */
+export type YDBVectorStoreSqlConfig = YDBVectorStoreBaseConfig &
+	YDBVectorStoreIndexOptions & {
+		sql: StoreSqlTag
+		driver?: never
+		connectionString?: never
+		driverOptions?: never
+	}
 
 /**
  * Metadata filter for similarity search.
@@ -320,10 +332,10 @@ class YDBVectorIndexConfig {
 export class YDBVectorStore extends VectorStore {
 	declare FilterType: YDBFilter
 
-	#sql: QueryClient
-	#driver: Driver
+	#sql: StoreSqlTag
+	#driver: Driver | undefined
 	#promise: Promise<void> | undefined
-	#ownedDriver: boolean
+	#ownedDriver = false
 
 	#table: string
 	#columnMap: YDBColumnMap
@@ -342,7 +354,10 @@ export class YDBVectorStore extends VectorStore {
 		return 'ydb'
 	}
 
-	constructor(embeddings: EmbeddingsInterface, config: YDBVectorStoreConfig) {
+	constructor(
+		embeddings: EmbeddingsInterface,
+		config: YDBVectorStoreConfig | YDBVectorStoreSqlConfig
+	) {
 		super(embeddings, config)
 
 		this.#table = config.table ?? 'langchain_vectors'
@@ -377,10 +392,29 @@ export class YDBVectorStore extends VectorStore {
 		// union shape) land on the right path.
 		if ('driver' in config && config.driver !== undefined) {
 			this.#driver = config.driver
-			this.#ownedDriver = false
 		} else if ('connectionString' in config && config.connectionString) {
 			this.#driver = new Driver(config.connectionString, config.driverOptions)
 			this.#ownedDriver = true
+		} else if ('sql' in config && config.sql !== undefined) {
+			if (config.driverOptions !== undefined || config.connectionString !== undefined) {
+				throw new YDBVectorStoreConfigError(
+					'Pass the borrowed sql tag without connection options.'
+				)
+			}
+			let sql = config.sql
+			if (
+				typeof sql !== 'function' ||
+				typeof sql.identifier !== 'function' ||
+				typeof sql.fragment !== 'function' ||
+				typeof sql.join !== 'function' ||
+				typeof sql.unsafe !== 'function'
+			) {
+				throw new YDBVectorStoreConfigError(
+					'sql must be the callable tag returned by query().'
+				)
+			}
+			this.#sql = sql
+			return
 		} else {
 			throw new YDBVectorStoreConfigError(
 				'Either `driver` or a non-empty `connectionString` must be provided.'
@@ -391,8 +425,8 @@ export class YDBVectorStore extends VectorStore {
 		this.#sql = createQueryClient(this.#driver)
 	}
 
-	get #t(): UnsafeString {
-		return identifier(this.#table)
+	get #t() {
+		return this.#sql.identifier(this.#table)
 	}
 
 	// Similarity strategies sort highest-first; distance strategies lowest-first.
@@ -413,7 +447,8 @@ export class YDBVectorStore extends VectorStore {
 	}
 
 	async #runInit(): Promise<void> {
-		await this.#driver.ready()
+		await this.#driver?.ready()
+		let { identifier } = this.#sql
 		let { id, document: doc, embedding: emb, metadata: meta } = this.#columnMap
 
 		if (this.#dropExistingTable) {
@@ -458,6 +493,7 @@ export class YDBVectorStore extends VectorStore {
 		// Single source of truth for column ↔ JS-key ↔ SQL-expression mapping.
 		// Positions must align: UPSERT cols[i] receives the value from selectExprs[i],
 		// which reads JS-key `selectExprs[i]` from each `batch` element.
+		let { identifier, fragment, join, unsafe } = this.#sql
 		let mappings: Array<[destCol: string, selectExpr: string]> = [
 			[this.#columnMap.id, 'id'],
 			[this.#columnMap.document, 'document'],
@@ -532,6 +568,7 @@ export class YDBVectorStore extends VectorStore {
 		assertNonNegativeInteger('k', k)
 		await this.#ensureTable()
 
+		let { identifier, fragment, join, unsafe } = this.#sql
 		let { id, document: doc, embedding: emb, metadata: meta } = this.#columnMap
 
 		if (filter && Object.keys(filter).length > 0 && this.#indexConfig.enabled) {
@@ -545,16 +582,16 @@ export class YDBVectorStore extends VectorStore {
 		// k values and filter shapes, letting YDB reuse its compiled plan.
 		// JSON path keys cannot be parameterised in YQL, so we escape them and
 		// splice them in as raw text via unsafe().
-		let pragma: Fragment = this.#indexConfig.enabled
+		let pragma = this.#indexConfig.enabled
 			? fragment`PRAGMA ydb.KMeansTreeSearchTopSize = "${unsafe(String(this.#indexConfig.treeSearchTopSize))}"; `
 			: fragment``
 
-		let view: Fragment = this.#indexConfig.enabled
+		let view = this.#indexConfig.enabled
 			? fragment`VIEW ${identifier(this.#indexConfig.name)}`
 			: fragment``
 
 		let filterEntries = Object.entries(filter ?? {})
-		let where: Fragment =
+		let where =
 			filterEntries.length > 0
 				? fragment`WHERE ${join(
 						filterEntries.map(
@@ -614,7 +651,7 @@ export class YDBVectorStore extends VectorStore {
 			await this.#sql`DELETE FROM ${this.#t}`
 		} else if (params.ids && params.ids.length > 0) {
 			await this.#ensureTable()
-			let col = identifier(this.#columnMap.id)
+			let col = this.#sql.identifier(this.#columnMap.id)
 			await this.#sql`DELETE FROM ${this.#t} WHERE ${col} IN ${params.ids}`
 		}
 	}
@@ -626,7 +663,7 @@ export class YDBVectorStore extends VectorStore {
 	 */
 	async drop(): Promise<void> {
 		this.#assertOpen()
-		await this.#driver.ready()
+		await this.#driver?.ready()
 		// Wait out any in-flight CREATE TABLE so DROP doesn't race with it.
 		try {
 			await this.#promise
@@ -660,6 +697,7 @@ export class YDBVectorStore extends VectorStore {
 		}
 		await this.#ensureTable()
 
+		let { identifier } = this.#sql
 		let index = this.#indexConfig
 		await this.#sql`
 			ALTER TABLE ${this.#t}
@@ -678,12 +716,13 @@ export class YDBVectorStore extends VectorStore {
 
 	/**
 	 * Drain the QueryClient session pool, then close the Driver if this store
-	 * owns it. Idempotent. When an external `driver` was provided, only the
-	 * pool is released — the caller owns the Driver lifecycle.
+	 * owns it. With an application Driver, only the store's pool is released.
+	 * With a borrowed SQL tag, its caller keeps both the pool and Driver.
 	 */
 	async close(): Promise<void> {
 		if (this.#closed) return
 		this.#closed = true
+		if (!this.#driver) return
 		try {
 			await this.#sql[Symbol.asyncDispose]()
 		} finally {
@@ -709,7 +748,7 @@ export class YDBVectorStore extends VectorStore {
 		texts: string[],
 		metadatas: object | object[],
 		embeddings: EmbeddingsInterface,
-		config: YDBVectorStoreConfig
+		config: YDBVectorStoreConfig | YDBVectorStoreSqlConfig
 	): Promise<YDBVectorStore> {
 		let docs = texts.map(
 			(text, i) =>
@@ -732,7 +771,7 @@ export class YDBVectorStore extends VectorStore {
 	static override async fromDocuments(
 		docs: Document[],
 		embeddings: EmbeddingsInterface,
-		config: YDBVectorStoreConfig
+		config: YDBVectorStoreConfig | YDBVectorStoreSqlConfig
 	): Promise<YDBVectorStore> {
 		let store = new YDBVectorStore(embeddings, config)
 		try {
@@ -767,7 +806,9 @@ export class YDBVectorStore extends VectorStore {
 	 */
 	static fromExistingTable(
 		embeddings: EmbeddingsInterface,
-		config: YDBVectorStoreExistingTableConfig
+		config:
+			| YDBVectorStoreExistingTableConfig
+			| (YDBVectorStoreSqlConfig & { table: string; dropExistingTable?: never })
 	): YDBVectorStore {
 		let store = new YDBVectorStore(embeddings, config)
 		store.#markInitialized()

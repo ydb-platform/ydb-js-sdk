@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, expect, inject, test } from 'vitest'
 import { Driver } from '@ydbjs/core'
+import { query } from '@ydbjs/query'
+import { QueryClient as ExecutionClient } from '@ydbjs/query/client'
+import { channel } from 'node:diagnostics_channel'
 import { Document } from '@langchain/core/documents'
 import { type RecordManagerInterface, index } from '@langchain/core/indexing'
 import { FakeEmbeddings, SyntheticEmbeddings } from '@langchain/core/utils/testing'
@@ -648,4 +651,50 @@ test('uses explicit vector IDs ahead of Document.id across batches', async () =>
 	expect(documents.map((doc) => doc.id)).toEqual(['embedded', undefined])
 	let rows = await store.similaritySearch('anything', 10)
 	expect(rows.map((doc) => doc.id).sort()).toEqual(['one', 'two'])
+})
+
+test('uses the application query pool and leaves it usable after disposal', async ({ signal }) => {
+	let poolOpens = 0
+	let poolCloses = 0
+	let opened = channel('ydb:query.session.pool.opened')
+	let closed = channel('ydb:query.session.pool.closed')
+	let onOpen = () => {
+		poolOpens++
+	}
+	let onClose = () => {
+		poolCloses++
+	}
+	opened.subscribe(onOpen)
+	closed.subscribe(onClose)
+	try {
+		await using client = new ExecutionClient(driver)
+		let sql = query(client)
+		let table = TABLE + '_borrow'
+		let store = new YDBVectorStore(embeddings, { sql, table })
+		try {
+			await store.addDocuments(
+				[new Document({ pageContent: 'shared tag', metadata: { origin: 'test' } })],
+				{ ids: ['shared-id'] }
+			)
+			let found = await store.similaritySearch('anything', 1, { origin: 'test' })
+			expect(found.map((doc) => doc.id)).toEqual(['shared-id'])
+			await using second = YDBVectorStore.fromExistingTable(embeddings, { sql, table })
+			await second.delete({ ids: ['shared-id'] })
+			expect(await store.similaritySearch('anything', 1)).toEqual([])
+			await store.drop()
+		} finally {
+			await store.close()
+		}
+		expect(poolOpens).toBe(1)
+		expect(poolCloses).toBe(0)
+		expect(client.closed).toBe(false)
+		let result = await client.retrySession({ signal }, (session) =>
+			session.execute('SELECT 1 AS n')
+		)
+		expect(result.resultSets[0]?.rows).toEqual([{ n: 1 }])
+	} finally {
+		opened.unsubscribe(onOpen)
+		closed.unsubscribe(onClose)
+	}
+	expect(poolCloses).toBe(1)
 })

@@ -93,6 +93,25 @@ await store.createVectorIndex() // build once after the initial load
 
 Pass stable IDs when ingestion may be retried. Each batch commits separately. Earlier batches can remain in YDB when a later batch fails. Both `addDocuments(docs, { ids })` and `addVectors(vectors, docs, { ids })` use the supplied IDs in input order. Without the option they use each `Document.id` and generate a UUID for documents without one.
 
+### Share a Query session pool
+
+Pass the SQL tag your application already uses to share its sessions. The store does not close a supplied tag or its underlying Driver. Wait for store operations to settle before disposing the application-owned resources.
+
+```ts
+import { Driver } from '@ydbjs/core'
+import { query } from '@ydbjs/query'
+import { YDBVectorStore } from '@ydbjs/langchain'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await driver.ready()
+await using sql = query(driver)
+await using store = new YDBVectorStore(embeddings, { sql })
+
+await store.addDocuments([{ id: 'one', pageContent: 'YDB', metadata: {} }])
+```
+
+With a v6 release that exports `@ydbjs/query/client`, an application can also construct its own `QueryClient` and pass `{ sql: query(client) }`. Use the `query` function from the same package installation as that client. The store uses the supplied tag to build fragments and execute queries.
+
 ## Search strategies
 
 | Strategy                     | Sort order | Best match    |
