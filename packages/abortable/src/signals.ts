@@ -1,38 +1,28 @@
+import { addAbortListener } from 'node:events'
+
 export interface LinkedSignal extends Disposable {
 	signal: AbortSignal
 }
 
 export function linkSignals(...signals: (AbortSignal | undefined)[]): LinkedSignal {
 	let ac = new AbortController()
-	let activeSignals = signals.filter((s): s is AbortSignal => !!s)
+	let listeners: Disposable[] = []
 
-	for (let signal of activeSignals) {
+	function finish(reason?: unknown) {
+		if (ac.signal.aborted) return
+		for (let listener of listeners) listener[Symbol.dispose]()
+		listeners.length = 0
+		ac.abort(reason)
+	}
+
+	for (let [i, signal] of signals.entries()) {
+		if (!signal || signals.indexOf(signal) !== i) continue
 		if (signal.aborted) {
-			ac.abort(signal.reason)
-
-			return {
-				signal: ac.signal,
-				[Symbol.dispose]: () => {},
-			}
+			finish(signal.reason)
+			break
 		}
+		listeners.push(addAbortListener(signal, () => finish(signal.reason)))
 	}
 
-	let onAbort = (e: Event) => ac.abort((e.target as AbortSignal).reason)
-
-	for (let signal of activeSignals) {
-		signal.addEventListener('abort', onAbort, { once: true })
-	}
-
-	return {
-		signal: ac.signal,
-		[Symbol.dispose]() {
-			for (let signal of activeSignals) {
-				signal.removeEventListener('abort', onAbort)
-			}
-
-			if (!ac.signal.aborted) {
-				ac.abort()
-			}
-		},
-	}
+	return { signal: ac.signal, [Symbol.dispose]: () => finish() }
 }

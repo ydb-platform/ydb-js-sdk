@@ -47,3 +47,30 @@ test('aborts linked signal on dispose', () => {
 
 	expect(signal.aborted).toBe(true)
 })
+
+test.for([0, 1])('detaches both sources when source %i aborts', (first) => {
+	let parents = [new AbortController(), new AbortController()] as const
+	let linked = linkSignals(parents[0].signal, parents[1].signal)
+	let reason = new Error('source ended')
+	let countsAtAbort: number[] = []
+	linked.signal.addEventListener('abort', () => {
+		countsAtAbort = parents.map((parent) => getEventListeners(parent.signal, 'abort').length)
+	})
+
+	parents[first]!.abort(reason)
+
+	expect(countsAtAbort).toEqual([0, 0])
+	parents[1 - first]!.abort(new Error('later'))
+	linked[Symbol.dispose]()
+	expect(linked.signal.reason).toBe(reason)
+})
+
+test('propagates cancellation when another observer stops event propagation', () => {
+	let parent = new AbortController()
+	parent.signal.addEventListener('abort', (event) => event.stopImmediatePropagation(), {
+		once: true,
+	})
+	using linked = linkSignals(parent.signal)
+	parent.abort('stopped')
+	expect(linked.signal.reason).toBe('stopped')
+})
