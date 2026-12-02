@@ -1,13 +1,6 @@
 import { channel as plainChannel, tracingChannel } from 'node:diagnostics_channel'
 
-import {
-	type DiagLogger,
-	type Span,
-	SpanStatusCode,
-	type Tracer,
-	context,
-	trace,
-} from '@opentelemetry/api'
+import { type DiagLogger, type Span, SpanStatusCode, type Tracer } from '@opentelemetry/api'
 
 import type { DriverIdentity } from '@ydbjs/core'
 
@@ -17,7 +10,7 @@ import {
 	type TracingChannelEntry,
 	buildTracingChannels,
 } from './channels.js'
-import { getActiveSubscriberSpan, spanStorage } from './context.js'
+import { activeTraceContext, getActiveSubscriberSpan, spanStorage } from './context.js'
 import {
 	BASE_ATTRIBUTES,
 	coerceError,
@@ -154,13 +147,10 @@ export class YdbTracesPipeline {
 			...(entry.attrs ? entry.attrs(ctx as never) : {}),
 		}
 
-		let parentSpan = getActiveSubscriberSpan()
-		let parentCtx = parentSpan ? trace.setSpan(context.active(), parentSpan) : context.active()
-
 		let span = this.#tracer.startSpan(
 			entry.span,
 			{ kind: entry.kind, attributes: attrs as never },
-			parentCtx
+			activeTraceContext()
 		)
 
 		this.#stateMap.set(ctx, { span })
