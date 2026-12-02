@@ -41,3 +41,20 @@ test('returns exact DyNumber text and ordinary JavaScript objects through native
 		await db.execute(sql`DROP TABLE IF EXISTS ${table}`)
 	}
 })
+
+test('round-trips an inline apostrophe and a backslash in a YQL identifier and literal', async ({
+	signal,
+}) => {
+	using driver = new Driver(inject('connectionString'))
+	await driver.ready(signal)
+	let adapter = new YdbDriver(driver)
+	await using client = adapter.client
+	void client
+	let db = drizzle(adapter)
+	let label = String.raw`ledger\notes`
+	let value = String.raw`O'Brien\notes`
+	let rows = await db.execute(
+		sql`SELECT CAST(${value} AS Utf8) AS ${sql.identifier(label)}`.inlineParams()
+	)
+	expect(rows).toEqual([{ [label]: value }])
+})

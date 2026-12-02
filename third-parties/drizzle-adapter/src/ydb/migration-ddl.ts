@@ -1,3 +1,4 @@
+import { escapeName, escapeString } from './escaping.js'
 import * as crypto from 'node:crypto'
 import { getTableName } from 'drizzle-orm/table'
 import type { YdbColumn } from '../ydb-core/columns/common.js'
@@ -486,14 +487,6 @@ export interface YdbNormalizedMigration {
 	readonly hash: string
 	readonly bps: boolean
 	readonly sql: string[]
-}
-
-function escapeName(name: string): string {
-	return `\`${name.replace(/`/g, '``')}\``
-}
-
-function escapeString(value: string): string {
-	return `'${value.replace(/'/g, "''")}'`
 }
 
 function escapeDoubleQuoted(value: string): string {
