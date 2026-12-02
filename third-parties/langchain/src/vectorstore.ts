@@ -1,4 +1,5 @@
 import { Driver, type DriverOptions, kRegisterLibrary } from '@ydbjs/core'
+import { loggers } from '@ydbjs/debug'
 import {
 	type Fragment,
 	type QueryClient,
@@ -22,6 +23,8 @@ import {
 	YDBVectorStoreConfigError,
 	YDBVectorStoreOperationError,
 } from './errors.js'
+
+let cleanupLogger = loggers.error.extend('langchain')
 
 /**
  * KNN search strategy passed to the YDB `Knn::*` UDF.
@@ -342,24 +345,6 @@ export class YDBVectorStore extends VectorStore {
 	constructor(embeddings: EmbeddingsInterface, config: YDBVectorStoreConfig) {
 		super(embeddings, config)
 
-		// Branch on `driver` first so that callers passing
-		// `{ driver, connectionString: undefined }` (or any partially-undefined
-		// union shape) land on the right path.
-		if ('driver' in config && config.driver !== undefined) {
-			this.#driver = config.driver
-			this.#ownedDriver = false
-		} else if ('connectionString' in config && config.connectionString) {
-			this.#driver = new Driver(config.connectionString, config.driverOptions)
-			this.#ownedDriver = true
-		} else {
-			throw new YDBVectorStoreConfigError(
-				'Either `driver` or a non-empty `connectionString` must be provided.'
-			)
-		}
-
-		this.#driver[kRegisterLibrary]('@ydbjs/langchain', pkg.version)
-		this.#sql = createQueryClient(this.#driver)
-
 		this.#table = config.table ?? 'langchain_vectors'
 		this.#columnMap = {
 			id: 'id',
@@ -386,6 +371,24 @@ export class YDBVectorStore extends VectorStore {
 		this.#indexConfig = new YDBVectorIndexConfig(config)
 
 		this.#dropExistingTable = config.dropExistingTable ?? false
+
+		// Branch on `driver` first so that callers passing
+		// `{ driver, connectionString: undefined }` (or any partially-undefined
+		// union shape) land on the right path.
+		if ('driver' in config && config.driver !== undefined) {
+			this.#driver = config.driver
+			this.#ownedDriver = false
+		} else if ('connectionString' in config && config.connectionString) {
+			this.#driver = new Driver(config.connectionString, config.driverOptions)
+			this.#ownedDriver = true
+		} else {
+			throw new YDBVectorStoreConfigError(
+				'Either `driver` or a non-empty `connectionString` must be provided.'
+			)
+		}
+
+		this.#driver[kRegisterLibrary]('@ydbjs/langchain', pkg.version)
+		this.#sql = createQueryClient(this.#driver)
 	}
 
 	get #t(): UnsafeString {
@@ -681,9 +684,10 @@ export class YDBVectorStore extends VectorStore {
 	async close(): Promise<void> {
 		if (this.#closed) return
 		this.#closed = true
-		await this.#sql[Symbol.asyncDispose]()
-		if (this.#ownedDriver) {
-			this.#driver.close()
+		try {
+			await this.#sql[Symbol.asyncDispose]()
+		} finally {
+			if (this.#ownedDriver) this.#driver.close()
 		}
 	}
 
@@ -731,8 +735,19 @@ export class YDBVectorStore extends VectorStore {
 		config: YDBVectorStoreConfig
 	): Promise<YDBVectorStore> {
 		let store = new YDBVectorStore(embeddings, config)
-		await store.addDocuments(docs)
-		return store
+		try {
+			await store.addDocuments(docs)
+			return store
+		} catch (error) {
+			try {
+				await store.close()
+			} catch {
+				cleanupLogger.log(
+					'Failed to dispose resources after vector store population failed'
+				)
+			}
+			throw error
+		}
 	}
 
 	/**

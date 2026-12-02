@@ -1,5 +1,7 @@
 import { expect, test, vi } from 'vitest'
-import { type Driver, kRegisterLibrary } from '@ydbjs/core'
+import { Driver, kRegisterLibrary } from '@ydbjs/core'
+import { QueryClient } from '@ydbjs/query/client'
+import { YDBDebugLogger } from '@ydbjs/debug'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 
 import { YDBVectorStoreConfigError, YDBVectorStoreError } from './errors.ts'
@@ -145,3 +147,79 @@ test.for([[], ['one', 'two'], [''], [1], 'one'])(
 		expect(ready).not.toHaveBeenCalled()
 	}
 )
+
+test('validates store options before registering the adapter on the driver', () => {
+	let register = vi.fn()
+	let driver = { [kRegisterLibrary]: register } as unknown as Driver
+	expect(() => new YDBVectorStore(embeddings, { driver, batchSize: 0 })).toThrow(
+		YDBVectorStoreConfigError
+	)
+	expect(register).not.toHaveBeenCalled()
+})
+
+test.for(['owned', 'borrowed'])(
+	'fromDocuments releases only owned resources on failure (%s)',
+	async (mode) => {
+		using closePool = vi.spyOn(QueryClient.prototype, 'close')
+		using borrowed = new Driver('grpc://localhost:1/local', {
+			'ydb.sdk.enable_discovery': false,
+		})
+		using closeDriver = vi.spyOn(Driver.prototype, 'close')
+		let config: YDBVectorStoreConfig =
+			mode === 'borrowed'
+				? { driver: borrowed }
+				: {
+						connectionString: 'grpc://localhost:1/local',
+						driverOptions: { 'ydb.sdk.enable_discovery': false },
+					}
+		let failure = new Error('embedding not available')
+		await expect(
+			YDBVectorStore.fromDocuments(
+				[{ pageContent: 'one', metadata: {} }],
+				{
+					...embeddings,
+					embedDocuments: async () => {
+						throw failure
+					},
+				},
+				config
+			)
+		).rejects.toBe(failure)
+		expect(closePool).toHaveBeenCalledTimes(1)
+		expect(closeDriver).toHaveBeenCalledTimes(mode === 'owned' ? 1 : 0)
+	}
+)
+
+test('a cleanup failure does not replace the original population error', async () => {
+	using diagnostics = vi.spyOn(YDBDebugLogger.prototype, 'log')
+	let populateFailure = new Error('embedding not available')
+	let closeFailure = new Error('session disposal failed')
+	let close = QueryClient.prototype.close
+	using closePool = vi
+		.spyOn(QueryClient.prototype, 'close')
+		.mockImplementation(async function (this: QueryClient) {
+			await close.call(this)
+			throw closeFailure
+		})
+	using closeDriver = vi.spyOn(Driver.prototype, 'close')
+	let result = YDBVectorStore.fromTexts(
+		['one'],
+		{},
+		{
+			...embeddings,
+			embedDocuments: async () => {
+				throw populateFailure
+			},
+		},
+		{
+			connectionString: 'grpc://localhost:1/local',
+			driverOptions: { 'ydb.sdk.enable_discovery': false },
+		}
+	)
+	await expect(result).rejects.toBe(populateFailure)
+	expect(diagnostics).toHaveBeenCalledWith(
+		'Failed to dispose resources after vector store population failed'
+	)
+	expect(closePool).toHaveBeenCalledTimes(1)
+	expect(closeDriver).toHaveBeenCalledTimes(1)
+})
