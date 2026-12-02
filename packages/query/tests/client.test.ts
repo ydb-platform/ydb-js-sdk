@@ -139,6 +139,40 @@ test('retrySession keeps sequential buffered and streamed queries inside its ses
 	expect(result).toBe(3)
 })
 
+test.for(['retrySession', 'retryTransaction'] as const)(
+	'$0 encodes parameters from each callback invocation',
+	async (scope, { signal }) => {
+		using driver = createDriver()
+		await using client = new QueryClient(driver)
+		let parameters = { p: { payload: Buffer.from([1, 2]) } }
+		let echoes: number[][] = []
+		let options = {
+			signal,
+			idempotent: true,
+			retry: { budget: 2, strategy: 0 },
+			onRetry() {
+				parameters.p.payload = Buffer.from([7, 7])
+			},
+		}
+		let retry: QueryClient['retrySession'] =
+			scope === 'retrySession'
+				? client.retrySession.bind(client)
+				: client.retryTransaction.bind(client)
+		await retry(options, async (executor) => {
+			let result = await executor.execute<[{ payload: Uint8Array }]>(
+				'DECLARE $p AS Struct<payload:String>; SELECT $p.payload AS payload;',
+				parameters
+			)
+			echoes.push(Array.from(result.resultSets[0].rows[0]!.payload))
+			if (echoes.length === 1) throw new YDBError(StatusIds_StatusCode.ABORTED, [])
+		})
+		expect(echoes).toEqual([
+			[1, 2],
+			[7, 7],
+		])
+	}
+)
+
 test('transaction precommit hooks can finish writes before the commit becomes visible', async (tc) => {
 	using driver = createDriver()
 	await using client = new QueryClient(driver)
