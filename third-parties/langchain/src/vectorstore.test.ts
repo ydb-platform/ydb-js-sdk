@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import { Driver, kRegisterLibrary } from '@ydbjs/core'
 import { QueryClient } from '@ydbjs/query/client'
+import { query } from '@ydbjs/query'
 import { YDBDebugLogger } from '@ydbjs/debug'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 
@@ -222,4 +223,55 @@ test('a cleanup failure does not replace the original population error', async (
 	)
 	expect(closePool).toHaveBeenCalledTimes(1)
 	expect(closeDriver).toHaveBeenCalledTimes(1)
+})
+
+test('preserves legacy driver and connection string precedence over unrelated sql fields', async () => {
+	let extra = {
+		get sql() {
+			throw new Error('Legacy options must not read sql')
+		},
+	}
+	let byDriver = Object.assign(Object.create(extra), { driver: stubDriver })
+	let byString = Object.assign(Object.create(extra), {
+		connectionString: 'grpc://localhost:1/local',
+		driverOptions: { 'ydb.sdk.enable_discovery': false },
+	})
+	await using first = new YDBVectorStore(embeddings, byDriver)
+	await using second = new YDBVectorStore(embeddings, byString)
+	expect(first).toBeInstanceOf(YDBVectorStore)
+	expect(second).toBeInstanceOf(YDBVectorStore)
+})
+
+test('rejects invalid SQL-only configurations', async () => {
+	await using sql = query(stubDriver)
+	expect(
+		() =>
+			new YDBVectorStore(embeddings, {
+				sql,
+				driverOptions: {},
+			} as unknown as YDBVectorStoreConfig)
+	).toThrow(YDBVectorStoreConfigError)
+	expect(
+		() => new YDBVectorStore(embeddings, { sql: () => {} } as unknown as YDBVectorStoreConfig)
+	).toThrow(YDBVectorStoreConfigError)
+})
+
+test('failed factory with a borrowed SQL tag leaves cleanup to its owner', async () => {
+	await using sql = query(stubDriver)
+	let dispose = vi.spyOn(sql, Symbol.asyncDispose)
+	let failure = new Error('embedding not available')
+	await expect(
+		YDBVectorStore.fromTexts(
+			['text'],
+			{},
+			{
+				...embeddings,
+				embedDocuments: async () => {
+					throw failure
+				},
+			},
+			{ sql }
+		)
+	).rejects.toBe(failure)
+	expect(dispose).not.toHaveBeenCalled()
 })
