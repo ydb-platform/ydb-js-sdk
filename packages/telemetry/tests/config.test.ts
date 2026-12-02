@@ -82,3 +82,21 @@ test('reattaches subscribers after disable then enable', async () => {
 	let spans = exporter.getFinishedSpans().filter((s) => s.name === 'ydb.ExecuteQuery')
 	expect(spans).toHaveLength(1)
 })
+
+test('uses a tracer provider assigned after instrumentation is enabled', async () => {
+	active = new YdbInstrumentation()
+	let nextExporter = new InMemorySpanExporter()
+	let nextProvider = new NodeTracerProvider({
+		spanProcessors: [new SimpleSpanProcessor(nextExporter)],
+	})
+	try {
+		active.setTracerProvider(nextProvider)
+		await fireExecute()
+		expect(nextExporter.getFinishedSpans().map((span) => span.name)).toEqual([
+			'ydb.ExecuteQuery',
+		])
+		expect(exporter.getFinishedSpans()).toHaveLength(0)
+	} finally {
+		await nextProvider.shutdown()
+	}
+})

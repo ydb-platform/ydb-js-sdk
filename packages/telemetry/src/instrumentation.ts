@@ -1,3 +1,4 @@
+import type { MeterProvider } from '@opentelemetry/api'
 import { InstrumentationBase, type InstrumentationConfig } from '@opentelemetry/instrumentation'
 import { addClientMiddleware } from '@ydbjs/core'
 
@@ -45,7 +46,8 @@ export class YdbInstrumentation extends InstrumentationBase<YdbInstrumentationCo
 		if (this.#traces || this.#metrics) return
 
 		let cfg = this.getConfig()
-		this.#traces = new YdbTracesPipeline(this.tracer, this._diag, {
+		// oxlint-disable-next-line no-underscore-dangle -- protected OpenTelemetry diagnostic logger
+		this.#traces = new YdbTracesPipeline(() => this.tracer, this._diag, {
 			captureQueryText: cfg.captureQueryText ?? false,
 			emitAcquireSessionSpan: cfg.emitAcquireSessionSpan ?? false,
 		})
@@ -55,6 +57,11 @@ export class YdbInstrumentation extends InstrumentationBase<YdbInstrumentationCo
 		this.#metrics.enable()
 
 		this.#propagatorHandle = addClientMiddleware(propagator)
+	}
+
+	override setMeterProvider(provider: MeterProvider): void {
+		super.setMeterProvider(provider)
+		this.#metrics?.setMeter(this.meter)
 	}
 
 	override disable(): void {

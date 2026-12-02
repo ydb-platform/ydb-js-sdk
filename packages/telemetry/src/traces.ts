@@ -26,14 +26,14 @@ export type YdbTracesPipelineOptions = {
 type SpanState = { span: Span }
 
 export class YdbTracesPipeline {
-	#tracer: Tracer
+	#getTracer: () => Tracer
 	#diag: DiagLogger
 	#opts: YdbTracesPipelineOptions
 	#subs: Disposable[] = []
 	#stateMap: WeakMap<object, SpanState> = new WeakMap()
 
-	constructor(tracer: Tracer, diag: DiagLogger, opts: YdbTracesPipelineOptions) {
-		this.#tracer = tracer
+	constructor(getTracer: () => Tracer, diag: DiagLogger, opts: YdbTracesPipelineOptions) {
+		this.#getTracer = getTracer
 		this.#diag = diag
 		this.#opts = opts
 	}
@@ -147,7 +147,7 @@ export class YdbTracesPipeline {
 			...(entry.attrs ? entry.attrs(ctx as never) : {}),
 		}
 
-		let span = this.#tracer.startSpan(
+		let span = this.#getTracer().startSpan(
 			entry.span,
 			{ kind: entry.kind, attributes: attrs as never },
 			activeTraceContext()

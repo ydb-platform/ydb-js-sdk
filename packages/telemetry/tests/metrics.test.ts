@@ -559,3 +559,42 @@ test('keeps another session creation in flight when an overlapping creation fail
 	})
 	expect(point.value).toBe(0)
 })
+
+test('rebinds existing pool gauges and in-flight durations to the assigned meter provider', async () => {
+	let nextExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE)
+	let nextReader = new PeriodicExportingMetricReader({
+		exporter: nextExporter,
+		exportIntervalMillis: 60_000,
+	})
+	let nextProvider = new MeterProvider({ readers: [nextReader] })
+	let create = tracingChannel('tracing:ydb:query.session.create')
+	let finish = Promise.withResolvers<void>()
+	let pending = create.tracePromise(() => finish.promise, { driver: driverIdentity })
+	try {
+		instrumentation.setMeterProvider(nextProvider)
+		await nextProvider.forceFlush()
+		let snapshot = nextExporter.getMetrics().at(-1)!
+		expect(
+			findPoint<number>(snapshot, 'ydb.query.session.count', {
+				'ydb.session.state': 'creating',
+			}).value
+		).toBe(1)
+		finish.resolve()
+		await pending
+		await nextProvider.forceFlush()
+		snapshot = nextExporter.getMetrics().at(-1)!
+		expect(
+			findPoint<number>(snapshot, 'ydb.query.session.count', {
+				'ydb.session.state': 'creating',
+			}).value
+		).toBe(0)
+		expect(
+			findPoint<HistogramData>(snapshot, 'ydb.query.session.create.duration', {}).value.count
+		).toBe(1)
+	} finally {
+		finish.resolve()
+		await pending
+		instrumentation.disable()
+		await nextProvider.shutdown()
+	}
+})
