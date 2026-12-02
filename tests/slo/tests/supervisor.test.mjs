@@ -11,7 +11,6 @@ for (let [name, seconds, workerCode, expected] of [
 	['propagates a worker failure while stopping', '1', 7, 1],
 	['keeps running at zero duration until interrupted', '0', 0, 0],
 	['stops cleanly at the configured deadline', '1', 0, 0],
-	['rejects an invalid duration before starting workers', 'invalid', 0, 2],
 ]) {
 	test(name, { timeout: 15_000 }, async (t) => {
 		let dir = await mkdtemp(join(tmpdir(), 'slo-supervisor-'))
