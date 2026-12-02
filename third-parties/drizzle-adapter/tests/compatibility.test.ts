@@ -2,7 +2,7 @@ import { Driver } from '@ydbjs/core'
 import { sql } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 
-import { drizzle, YdbDriver } from '../src/index.ts'
+import { YdbDriver, drizzle } from '../src/index.ts'
 import { dyNumber, integer, text, ydbTable } from '../src/schema.ts'
 
 test('returns exact DyNumber text and ordinary JavaScript objects through native Drizzle', async ({

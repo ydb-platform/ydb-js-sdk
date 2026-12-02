@@ -3,5 +3,5 @@ export function escapeName(name: string): string {
 }
 
 export function escapeString(value: string): string {
-	return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\0/g, '\\x00')}'`
+	return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replaceAll('\0', '\\x00')}'`
 }
