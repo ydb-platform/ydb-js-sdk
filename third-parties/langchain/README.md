@@ -12,7 +12,7 @@ npm install @ydbjs/langchain @langchain/core
 
 ### Using a connection string
 
-The store creates and owns the driver. Call `store.close()` when done.
+The store creates and owns the driver. Call `await store.close()` when done.
 
 ```typescript
 import { YDBVectorStore } from '@ydbjs/langchain'
@@ -27,7 +27,7 @@ await store.addDocuments([{ pageContent: 'LangChain supports YDB', metadata: { s
 const results = await store.similaritySearch('YDB vector search', 4)
 console.log(results)
 
-store.close()
+await store.close()
 ```
 
 ### Using a pre-built Driver
@@ -49,6 +49,7 @@ await store.addDocuments([{ pageContent: 'LangChain supports YDB', metadata: { s
 const results = await store.similaritySearch('YDB vector search', 4)
 console.log(results)
 
+await store.close()
 driver.close()
 ```
 
@@ -97,22 +98,20 @@ For precomputed embeddings, `addVectors` and `similaritySearchVectorWithScore` a
 
 ### Share a Query session pool
 
-Pass the SQL tag your application already uses to share its sessions. The store does not close a supplied tag or its underlying Driver. Wait for store operations to settle before disposing the application-owned resources.
+Use `@ydbjs/query` 6.4 or later in the v6 line to pass an application-owned `QueryClient`. The store uses its existing sessions. Closing the store leaves the client and Driver open for their owner.
 
 ```ts
 import { Driver } from '@ydbjs/core'
-import { query } from '@ydbjs/query'
+import { QueryClient } from '@ydbjs/query/client'
 import { YDBVectorStore } from '@ydbjs/langchain'
 
 using driver = new Driver('grpc://localhost:2136/local')
-await driver.ready()
-await using sql = query(driver)
-await using store = new YDBVectorStore(embeddings, { sql })
-
+await using queryClient = new QueryClient(driver)
+await using store = new YDBVectorStore(embeddings, { queryClient })
 await store.addDocuments([{ id: 'one', pageContent: 'YDB', metadata: {} }])
 ```
 
-With a v6 release that exports `@ydbjs/query/client`, an application can also construct its own `QueryClient` and pass `{ sql: query(client) }`. Use the `query` function from the same package installation as that client. The store uses the supplied tag to build fragments and execute queries.
+With `{ driver }`, the store creates and closes its own QueryClient. With `{ connectionString }`, it also owns the Driver.
 
 ## Search strategies
 

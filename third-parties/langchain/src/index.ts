@@ -7,7 +7,7 @@ export {
 	type YDBVectorStoreIndexOptions,
 	type YDBVectorStoreDriverOptions,
 	type YDBVectorStoreConfig,
-	type YDBVectorStoreSqlConfig,
+	type YDBVectorStoreQueryClientConfig,
 	type YDBVectorStoreExistingTableConfig,
 	type YDBVectorStoreDeleteParams,
 	type YDBVectorStoreAddOptions,

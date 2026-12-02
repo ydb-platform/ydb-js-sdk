@@ -18,13 +18,23 @@ test('stores a Float32Array view in the legacy KNN wire format and searches with
 	try {
 		await store.addVectors(
 			[coordinates],
-			[new Document({ id: 'one', pageContent: 'float view' })]
+			[
+				new Document({
+					id: 'one',
+					pageContent: 'float view',
+					metadata: { origin: 'initial' },
+				}),
+			]
 		)
 		let [rows] = await sql<
 			[{ embedding: Uint8Array }]
 		>`SELECT embedding FROM ${sql.identifier(table)}`.signal(signal)
 		expect(Array.from(rows[0]!.embedding)).toEqual([0, 0, 192, 63, 0, 0, 16, 192, 1])
-		let matches = await store.similaritySearchVectorWithScore(coordinates, 1)
+		let filter = { origin: 'initial' }
+		let search = store.similaritySearchVectorWithScore(coordinates, 1, filter)
+		filter.origin = 'changed'
+		coordinates.set([-1.5, 2.25])
+		let matches = await search
 		expect(matches.map(([doc]) => doc.id)).toEqual(['one'])
 		expect(matches[0]![1]).toBeCloseTo(1)
 	} finally {
