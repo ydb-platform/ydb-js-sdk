@@ -158,7 +158,7 @@ let dyNumberBase = customType<{ data: string; driverData: Primitive }>({
 		)
 	},
 	fromDriver(value) {
-		return String(value)
+		return String(value instanceof Primitive ? value.value : value)
 	},
 })
 
