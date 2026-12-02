@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { type Driver, kRegisterLibrary } from '@ydbjs/core'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 
@@ -129,3 +129,19 @@ test('every declared strategy is constructable', () => {
 		expect(store).toBeInstanceOf(YDBVectorStore)
 	}
 })
+
+test.for([[], ['one', 'two'], [''], [1], 'one'])(
+	'rejects invalid explicit IDs %j before embedding or schema setup',
+	async (ids) => {
+		let embedDocuments = vi.fn(embeddings.embedDocuments)
+		let ready = vi.fn()
+		let driver = { ...stubDriver, ready } as unknown as Driver
+		await using store = new YDBVectorStore({ ...embeddings, embedDocuments }, { driver })
+		let docs = [{ pageContent: 'one', metadata: {} }]
+		let options = { ids: ids as string[] }
+		await expect(store.addDocuments(docs, options)).rejects.toThrow(/ids/i)
+		await expect(store.addVectors([[1, 2]], docs, options)).rejects.toThrow(/ids/i)
+		expect(embedDocuments).not.toHaveBeenCalled()
+		expect(ready).not.toHaveBeenCalled()
+	}
+)
