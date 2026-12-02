@@ -121,16 +121,7 @@ function resolveWorker(name: string): URL {
 
 // ---- Global state ---------------------------------------------------------
 let cli = parseArgv(process.argv.slice(2))
-let durationText = process.env['WORKLOAD_DURATION'] ?? '60'
-let durationSeconds = Number(durationText)
-if (
-	!/^\d+$/.test(durationText) ||
-	!Number.isSafeInteger(durationSeconds) ||
-	durationSeconds > 2_147_483
-) {
-	console.error('[index] WORKLOAD_DURATION must be whole seconds from 0 to 2147483')
-	process.exit(2)
-}
+let DURATION = parseInt(process.env['WORKLOAD_DURATION'] || '60', 10)
 
 let ctrl = new AbortController()
 process.on('SIGINT', () => {
@@ -258,12 +249,12 @@ if (cli.setup) {
 
 // Phase: run
 if (!runFailed && cli.workers.length > 0) {
-	console.log(`[index] run: duration=${durationSeconds}s, workers=${cli.workers.join(',')}`)
-	let durationTimer = durationSeconds
+	console.log(`[index] run: duration=${DURATION}s, workers=${cli.workers.join(',')}`)
+	let durationTimer = DURATION
 		? setTimeout(() => {
 				console.log('[index] duration elapsed, stopping workers')
 				ctrl.abort()
-			}, durationSeconds * 1000)
+			}, DURATION * 1000)
 		: undefined
 	durationTimer?.unref()
 
