@@ -1,3 +1,4 @@
+import { escapeName, escapeString } from './escaping.js'
 /* oxlint-disable no-await-in-loop -- migrate() applies statements sequentially and polls the lock with backoff */
 import * as crypto from 'node:crypto'
 import {
@@ -442,7 +443,7 @@ export class YdbDialect {
 	}
 
 	escapeName(name: string): string {
-		return `\`${name.replace(/`/g, '``')}\``
+		return escapeName(name)
 	}
 
 	escapeParam(num: number): string {
@@ -450,7 +451,7 @@ export class YdbDialect {
 	}
 
 	escapeString(str: string): string {
-		return `'${str.replace(/'/g, "''")}'`
+		return escapeString(str)
 	}
 
 	prepareTyping(encoder?: DriverValueEncoder<unknown, unknown>): QueryTypingsValue {
