@@ -1,7 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { Driver, kRegisterLibrary } from '@ydbjs/core'
 import { QueryClient } from '@ydbjs/query/client'
-import { query } from '@ydbjs/query'
 import { YDBDebugLogger } from '@ydbjs/debug'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 import type { Document } from '@langchain/core/documents'
@@ -226,10 +225,10 @@ test('a cleanup failure does not replace the original population error', async (
 	expect(closeDriver).toHaveBeenCalledTimes(1)
 })
 
-test('preserves legacy driver and connection string precedence over unrelated sql fields', async () => {
+test('preserves legacy driver and connection string precedence over unrelated queryClient fields', async () => {
 	let extra = {
-		get sql() {
-			throw new Error('Legacy options must not read sql')
+		get queryClient() {
+			throw new Error('Legacy options must not read queryClient')
 		},
 	}
 	let byDriver = Object.assign(Object.create(extra), { driver: stubDriver })
@@ -243,23 +242,20 @@ test('preserves legacy driver and connection string precedence over unrelated sq
 	expect(second).toBeInstanceOf(YDBVectorStore)
 })
 
-test('rejects invalid SQL-only configurations', async () => {
-	await using sql = query(stubDriver)
+test('rejects a borrowed client with connection options', async () => {
+	await using client = new QueryClient(stubDriver)
 	expect(
 		() =>
 			new YDBVectorStore(embeddings, {
-				sql,
+				queryClient: client,
 				driverOptions: {},
 			} as unknown as YDBVectorStoreConfig)
 	).toThrow(YDBVectorStoreConfigError)
-	expect(
-		() => new YDBVectorStore(embeddings, { sql: () => {} } as unknown as YDBVectorStoreConfig)
-	).toThrow(YDBVectorStoreConfigError)
 })
 
-test('failed factory with a borrowed SQL tag leaves cleanup to its owner', async () => {
-	await using sql = query(stubDriver)
-	let dispose = vi.spyOn(sql, Symbol.asyncDispose)
+test('failed factory with a borrowed QueryClient leaves cleanup to its owner', async () => {
+	await using client = new QueryClient(stubDriver)
+	using close = vi.spyOn(client, 'close')
 	let failure = new Error('embedding not available')
 	await expect(
 		YDBVectorStore.fromTexts(
@@ -271,10 +267,10 @@ test('failed factory with a borrowed SQL tag leaves cleanup to its owner', async
 					throw failure
 				},
 			},
-			{ sql }
+			{ queryClient: client }
 		)
 	).rejects.toBe(failure)
-	expect(dispose).not.toHaveBeenCalled()
+	expect(close).not.toHaveBeenCalled()
 })
 
 test('addDocuments still embeds once and delegates ordinary arrays to an existing subclass', async () => {

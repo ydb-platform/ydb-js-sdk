@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, expect, inject, test } from 'vitest'
 import { Driver } from '@ydbjs/core'
-import { query } from '@ydbjs/query'
 import { QueryClient as ExecutionClient } from '@ydbjs/query/client'
 import { channel } from 'node:diagnostics_channel'
 import { Document } from '@langchain/core/documents'
@@ -668,9 +667,8 @@ test('uses the application query pool and leaves it usable after disposal', asyn
 	closed.subscribe(onClose)
 	try {
 		await using client = new ExecutionClient(driver)
-		let sql = query(client)
 		let table = TABLE + '_borrow'
-		let store = new YDBVectorStore(embeddings, { sql, table })
+		let store = new YDBVectorStore(embeddings, { queryClient: client, table })
 		try {
 			await store.addDocuments(
 				[new Document({ pageContent: 'shared tag', metadata: { origin: 'test' } })],
@@ -678,7 +676,10 @@ test('uses the application query pool and leaves it usable after disposal', asyn
 			)
 			let found = await store.similaritySearch('anything', 1, { origin: 'test' })
 			expect(found.map((doc) => doc.id)).toEqual(['shared-id'])
-			await using second = YDBVectorStore.fromExistingTable(embeddings, { sql, table })
+			await using second = YDBVectorStore.fromExistingTable(embeddings, {
+				queryClient: client,
+				table,
+			})
 			await second.delete({ ids: ['shared-id'] })
 			expect(await store.similaritySearch('anything', 1)).toEqual([])
 			await store.drop()
