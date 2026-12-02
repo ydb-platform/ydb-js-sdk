@@ -4,6 +4,7 @@ import { QueryClient } from '@ydbjs/query/client'
 import { query } from '@ydbjs/query'
 import { YDBDebugLogger } from '@ydbjs/debug'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
+import type { Document } from '@langchain/core/documents'
 
 import { YDBVectorStoreConfigError, YDBVectorStoreError } from './errors.ts'
 import { YDBSearchStrategy, YDBVectorStore, type YDBVectorStoreConfig } from './vectorstore.ts'
@@ -274,4 +275,33 @@ test('failed factory with a borrowed SQL tag leaves cleanup to its owner', async
 		)
 	).rejects.toBe(failure)
 	expect(dispose).not.toHaveBeenCalled()
+})
+
+test('addDocuments still embeds once and delegates ordinary arrays to an existing subclass', async () => {
+	let originalDocs = [
+		{ pageContent: 'first', metadata: {} },
+		{ pageContent: 'second', metadata: {} },
+	]
+	let vectors = [
+		[1, 2],
+		[3, 4],
+	]
+	let embedDocuments = vi.fn(async () => vectors)
+	let dispatches = 0
+	class LegacyStore extends YDBVectorStore {
+		override async addVectors(values: number[][], docs: Document[]): Promise<string[]> {
+			dispatches++
+			expect(values).toBe(vectors)
+			expect(docs).toBe(originalDocs)
+			return ['a', 'b']
+		}
+	}
+	await using store = new LegacyStore(
+		{ ...embeddings, embedDocuments },
+		{ driver: stubDriver, batchSize: 1 }
+	)
+	expect(await store.addDocuments(originalDocs)).toEqual(['a', 'b'])
+	expect(embedDocuments).toHaveBeenCalledTimes(1)
+	expect(embedDocuments).toHaveBeenCalledWith(['first', 'second'])
+	expect(dispatches).toBe(1)
 })
