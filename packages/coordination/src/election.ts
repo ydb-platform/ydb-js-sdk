@@ -1,3 +1,4 @@
+import { linkSignals } from '@ydbjs/abortable'
 import { loggers } from '@ydbjs/debug'
 
 import { LeaderChangedError, ObservationEndedError } from './errors.js'
@@ -24,7 +25,7 @@ export class Leadership implements AsyncDisposable {
 	#resigned = false
 
 	constructor(lease: Lease, semaphore: Semaphore) {
-		this.#signal = AbortSignal.any([lease.signal, semaphore.sessionSignal])
+		this.#signal = linkSignals(lease.signal, semaphore.sessionSignal).signal
 		this.#lease = lease
 		this.#semaphore = semaphore
 	}
