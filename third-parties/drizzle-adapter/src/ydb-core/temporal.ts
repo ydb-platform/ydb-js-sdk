@@ -1,24 +1,37 @@
+/// <reference lib="esnext.temporal" preserve="true" />
+
 import { Type_PrimitiveTypeId } from '@ydbjs/api/value'
-import { toJs } from '@ydbjs/value'
 import type { Primitive } from '@ydbjs/value/primitive'
 
-function project<T>(id: Type_PrimitiveTypeId, convert: (wrapper: Primitive) => T) {
-	return (value: T | Primitive): T => {
-		// A remote executor may use a separate installation of @ydbjs/value.
-		let wrapper = value as Primitive
-		return wrapper?.type?.id === id && typeof wrapper.encode === 'function'
-			? convert(wrapper)
-			: (value as T)
+// Remote executors may return wrappers from another installed copy of the value package.
+export function isDriverPrimitive(value: unknown): value is Primitive {
+	let wrapper = value as Partial<Primitive> | null | undefined
+	return typeof wrapper?.type?.id === 'number' && typeof wrapper.encode === 'function'
+}
+
+export function dateFromDriver(
+	value: Date | Primitive | Temporal.PlainDate | Temporal.Instant
+): Date {
+	if (value instanceof Date) return value
+	if (isDriverPrimitive(value)) {
+		switch (value.type.id) {
+			case Type_PrimitiveTypeId.DATE:
+			case Type_PrimitiveTypeId.DATE32:
+				return new Date(Number(value.value) * 86_400_000)
+			case Type_PrimitiveTypeId.DATETIME:
+			case Type_PrimitiveTypeId.DATETIME64:
+				return new Date(Number(value.value) * 1000)
+			case Type_PrimitiveTypeId.TIMESTAMP:
+			case Type_PrimitiveTypeId.TIMESTAMP64:
+				return new Date(Number((value.value as bigint) / 1000n))
+			default:
+				throw new TypeError('Expected a YDB date or timestamp value')
+		}
 	}
+	let instant =
+		Object.prototype.toString.call(value) === '[object Temporal.PlainDate]'
+			? (value as Temporal.PlainDate).toZonedDateTime('UTC')
+			: (value as Temporal.Instant)
+	// Preserve Date's truncation toward zero for instants before the epoch.
+	return new Date(Number(instant.epochNanoseconds / 1_000_000n))
 }
-
-function dateValue(wrapper: Primitive): Date {
-	return toJs(wrapper) as Date
-}
-
-export let dateFromDriver = project(Type_PrimitiveTypeId.DATE, dateValue)
-export let datetimeFromDriver = project(Type_PrimitiveTypeId.DATETIME, dateValue)
-export let timestampFromDriver = project(Type_PrimitiveTypeId.TIMESTAMP, dateValue)
-export let intervalFromDriver = project(Type_PrimitiveTypeId.INTERVAL, (wrapper) =>
-	Number(wrapper.value)
-)

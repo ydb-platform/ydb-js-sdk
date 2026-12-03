@@ -24,7 +24,6 @@ import { and, eq, inArray, or } from 'drizzle-orm/sql/expressions'
 import { type SQL, type SQLWrapper, sql as yql } from 'drizzle-orm/sql/sql'
 import { getTableUniqueName } from 'drizzle-orm/table'
 import type { KnownKeysOnly, ValueOrArray } from 'drizzle-orm/utils'
-import { assignRowField } from '../result-mapping.js'
 import type { YdbDialect } from '../../ydb/dialect.js'
 import type { YdbPreparedQueryConfig, YdbSession } from '../session.js'
 import type { YdbColumn } from '../columns/common.js'
@@ -566,14 +565,14 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 			)
 			.execute()
 		let values = rows.map((row) => {
-			let result: Record<string, unknown> = {}
+			let result: Record<string, unknown> = Object.create(null)
 
 			for (let entry of plan.columnEntries) {
-				assignRowField(result, entry.tsKey, row[entry.alias])
+				result[entry.tsKey] = row[entry.alias]
 			}
 
 			for (let entry of plan.extraEntries) {
-				assignRowField(result, entry.tsKey, row[entry.alias])
+				result[entry.tsKey] = row[entry.alias]
 			}
 
 			return result
@@ -604,11 +603,9 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 
 		if (parentTuples.length === 0) {
 			for (let parentValue of parentValues) {
-				assignRowField(
-					parentValue,
-					relationSelection.tsKey,
-					is(relationSelection.relation, One) ? null : []
-				)
+				parentValue[relationSelection.tsKey] = is(relationSelection.relation, One)
+					? null
+					: []
 			}
 			return
 		}
@@ -681,17 +678,15 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 			)
 
 			if (tuple.some((value) => value === null || value === undefined)) {
-				assignRowField(
-					parentValue,
-					relationSelection.tsKey,
-					is(relationSelection.relation, One) ? null : []
-				)
+				parentValue[relationSelection.tsKey] = is(relationSelection.relation, One)
+					? null
+					: []
 				continue
 			}
 
 			let relatedValues = groupedValues.get(getTupleKey(tuple)) ?? []
 			if (is(relationSelection.relation, One)) {
-				assignRowField(parentValue, relationSelection.tsKey, relatedValues[0] ?? null)
+				parentValue[relationSelection.tsKey] = relatedValues[0] ?? null
 				continue
 			}
 
@@ -699,7 +694,7 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 				relationLimit === undefined
 					? relatedValues.slice(relationOffset)
 					: relatedValues.slice(relationOffset, relationOffset + relationLimit)
-			assignRowField(parentValue, relationSelection.tsKey, sliced)
+			parentValue[relationSelection.tsKey] = sliced
 		}
 	}
 

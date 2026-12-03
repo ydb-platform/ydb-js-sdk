@@ -1,7 +1,6 @@
 import type { Value } from '@ydbjs/value'
 import { typeToString } from '@ydbjs/value/print'
 import type { StatementOptions } from './client.js'
-import { taggedRows } from './wire.js'
 
 export type TaggedResultTypes = any[]
 export type DefaultResultTypes = unknown[]
@@ -13,7 +12,7 @@ export function bindValue(value: Parameter): Value {
 }
 
 export function taggedOptions(options: StatementOptions): StatementOptions {
-	return Object.assign(options, { [taggedRows]: true })
+	return options
 }
 
 export function taggedText(text: string, parameters: Record<string, Value>): string {
