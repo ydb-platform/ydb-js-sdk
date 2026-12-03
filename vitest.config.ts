@@ -1,7 +1,6 @@
 import { configDefaults, defineConfig } from 'vitest/config'
-import { temporalExecArgv } from './vitest.temporal.ts'
 
-let execArgv = ['--expose-gc', ...temporalExecArgv]
+let execArgv = ['--expose-gc', '--harmony-temporal']
 
 let reporters = [...configDefaults.reporters]
 let junitFile = process.env['JUNIT_OUTPUT_FILE']
