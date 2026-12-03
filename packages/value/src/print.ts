@@ -65,6 +65,12 @@ function primitiveTypeToString(pTypeId: Ydb.Type_PrimitiveTypeId) {
 	}
 }
 
+function memberName(name: string): string {
+	return /^[A-Za-z_][A-Za-z_0-9]*$/.test(name)
+		? name
+		: '`' + name.replaceAll('\\', '\\\\').replaceAll('`', '``') + '`'
+}
+
 export function typeToString(type: Type): string {
 	switch (type.kind) {
 		case TypeKind.PRIMITIVE:
@@ -78,7 +84,7 @@ export function typeToString(type: Type): string {
 		case TypeKind.TUPLE:
 			return `Tuple<${(type as TupleType).elements.map((element) => typeToString(element)).join(',')}>`
 		case TypeKind.STRUCT:
-			return `Struct<${(type as StructType).names.map((name, index) => `${name}:${typeToString((type as StructType).types[index]!)}`).join(',')}>`
+			return `Struct<${(type as StructType).names.map((name, index) => `${memberName(name)}:${typeToString((type as StructType).types[index]!)}`).join(',')}>`
 		case TypeKind.OPTIONAL:
 			return `Optional<${typeToString((type as OptionalType).itemType)}>`
 		case TypeKind.NULL:

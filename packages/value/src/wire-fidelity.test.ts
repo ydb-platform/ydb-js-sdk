@@ -32,6 +32,19 @@ test('retains both UUID words after decoding and sending the value again', () =>
 	}
 })
 
+test('decoding snapshots the UUID words when a caller reuses the protobuf message', () => {
+	let id = new Uuid('01234567-89ab-cdef-8123-456789abcdef')
+	let wire = fromBinary(Ydb.ValueSchema, toBinary(Ydb.ValueSchema, id.encode()))
+	let decoded = fromYdb(wire, id.type.encode())
+	if (wire.value.case !== 'low128') throw new Error('Expected UUID low word')
+	wire.value.value = 0n
+	wire.high128 = 0n
+	expect(decoded.encode()).toEqual(id.encode())
+	expect(toJs(fromYdb(decoded.encode(), id.type.encode()))).toBe(
+		'01234567-89ab-cdef-8123-456789abcdef'
+	)
+})
+
 test('distinguishes present null-like values across nested optional levels', () => {
 	for (let depth of [1, 2, 3]) {
 		for (let absent of [-1, ...Array.from({ length: depth }, (_, i) => i)]) {

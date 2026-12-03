@@ -149,7 +149,9 @@ function decodeValue(value: Ydb.Value, type: Ydb.Type, declared?: Type): Value {
 	switch (type.type.case) {
 		case 'typeId':
 			let pValue: Value = new Primitive(
-				{ value: value.value, high128: value.high128 },
+				type.type.value === Ydb.Type_PrimitiveTypeId.UUID
+					? { ...value, value: { ...value.value } }
+					: { value: value.value, high128: value.high128 },
 				new PrimitiveType(type.type.value)
 			)
 			if (value.high128) pValue.high128 = value.high128
