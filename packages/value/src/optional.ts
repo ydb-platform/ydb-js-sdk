@@ -49,9 +49,14 @@ export class Optional<T extends Type> implements Value<OptionalType> {
 
 	encode(): Ydb.Value {
 		if (!this.#valueInstance) {
+			let encoded = this.item?.encode() ?? new Null().encode()
+			// A present null-like item needs a wrapper to distinguish it from an absent optional.
 			this.#valueInstance = create(
 				Ydb.ValueSchema,
-				this.item === null ? new Null().encode() : this.item.encode()
+				this.item !== null &&
+					(encoded.value.case === 'nullFlagValue' || encoded.value.case === 'nestedValue')
+					? { value: { case: 'nestedValue', value: encoded } }
+					: encoded
 			)
 		}
 
