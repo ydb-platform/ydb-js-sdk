@@ -29,13 +29,13 @@
 	"devDependencies": {
 		"@arethetypeswrong/cli": "0.18.5",
 		"@types/node": "^25.9.12",
-		"@vitest/coverage-v8": "~4.1.12",
-		"@vitest/ui": "~4.1.12",
+		"@vitest/coverage-v8": "^5.1.2",
+		"@vitest/ui": "^5.1.2",
 		"oxfmt": "^0.81.0",
 		"oxlint": "^1.96.0",
 		"turbo": "^2.11.13",
 		"typescript": "^6.0.3",
-		"vitest": "~4.1.12",
+		"vitest": "^5.1.2",
 		"zx": "^8.8.5"
 	},
 	"overrides": {

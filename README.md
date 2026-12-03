@@ -9,6 +9,8 @@ Modern, modular SDK for YDB in TypeScript/JavaScript. This branch carries compat
 - Rich value/type system with `@ydbjs/value`
 - Clear errors, retries, and diagnostics
 
+The v6 packages target ES2022. Compatibility with Node.js 20 (20.19 and later) is best effort. CI tests Node.js 22, 24 and 26.
+
 ## Other versions
 
 - [v5](https://github.com/ydb-platform/ydb-js-sdk/tree/v5)

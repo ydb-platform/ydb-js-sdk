@@ -4,7 +4,7 @@ Thanks for your interest in contributing! This monorepo contains multiple `@ydbj
 
 ## Prerequisites
 
-- Node >= 20.19, npm >= 10
+- Node.js 22.12 or newer on the 22, 24 or 26 release lines, npm >= 10
 - Docker (for integration/e2e tests using local YDB)
 
 ## Setup
