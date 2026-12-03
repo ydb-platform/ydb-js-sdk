@@ -169,10 +169,16 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 
 ```ts
 import { StatsMode } from '@ydbjs/api/query'
-// Несколько наборов результатов
-type Result = [{ id: number }, { count: number }]
-let [rows, [{ count }]] =
-  await sql<Result>`SELECT id FROM users; SELECT COUNT(*) as count FROM users;`
+// Несколько наборов результатов для таблицы с users.id типа Uint64
+type UserRow = { id: bigint }
+type CountRow = { count: bigint }
+
+let [users, counts] = await sql<[UserRow, CountRow]>`
+  SELECT id FROM users;
+  SELECT COUNT(*) AS count FROM users;
+`
+
+console.log(users[0]?.id, counts[0]?.count)
 
 // Подписка на статистику и ретраи
 const q = sql`SELECT * FROM users`.withStats(StatsMode.FULL)
