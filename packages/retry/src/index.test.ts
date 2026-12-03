@@ -79,7 +79,7 @@ test('stops waiting for an in-flight attempt when the caller cancels', async () 
 	let work = withResolvers<void>()
 	let controller = new AbortController()
 	let reason = new Error('caller cancelled')
-	let attempt = vi.fn(() => {
+	let attempt = vi.fn((_signal: AbortSignal) => {
 		entered.resolve()
 		return work.promise
 	})
@@ -89,6 +89,7 @@ test('stops waiting for an in-flight attempt when the caller cancels', async () 
 		controller.abort(reason)
 		await expect(result).rejects.toBe(reason)
 		expect(attempt).toHaveBeenCalledTimes(1)
+		expect(attempt.mock.calls[0]![0].reason).toBe(reason)
 	} finally {
 		work.resolve()
 	}
