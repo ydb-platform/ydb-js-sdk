@@ -83,7 +83,8 @@ function encodeTuplePart(value: unknown): string {
 }
 
 function getTupleKey(values: unknown[]): string {
-	return values.map((value) => encodeTuplePart(value)).join('|')
+	if (values.length === 1) return encodeTuplePart(values[0])
+	return JSON.stringify(values.map(encodeTuplePart))
 }
 
 type YdbRelationalManyConfig<

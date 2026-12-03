@@ -1,4 +1,10 @@
-import { expect, test } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { Driver } from '@ydbjs/core'
+import { relations } from 'drizzle-orm'
+import { expect, inject, test } from 'vitest'
+
+import { YdbDriver, drizzle } from '../src/index.ts'
+import { integer, text, ydbTable } from '../src/schema.ts'
 import { createLiveContext } from './helpers/context.ts'
 import { posts, postsTableName, users, usersTableName } from './helpers/schema.ts'
 
@@ -192,5 +198,58 @@ test('hydrates one relations on live YDB', async (t) => {
 	} finally {
 		await live.deletePostRows([postId])
 		await live.deleteUserRows([userId])
+	}
+})
+
+test('keeps both sides of a composite relation distinct when a key contains separators', async (tc) => {
+	using driver = new Driver(inject('connectionString'))
+	let adapter = new YdbDriver(driver)
+	await using sql = adapter.client
+	let name = 'relation_keys_' + randomUUID().replaceAll('-', '')
+	let nodes = ydbTable(name, {
+		id: integer().notNull(),
+		area: text().notNull(),
+		code: text().notNull(),
+		parentArea: text('parent_area'),
+		parentCode: text('parent_code'),
+	})
+	let nodeRelations = relations(nodes, ({ one, many }) => ({
+		parent: one(nodes, {
+			fields: [nodes.parentArea, nodes.parentCode],
+			references: [nodes.area, nodes.code],
+			relationName: 'tree',
+		}),
+		children: many(nodes, { relationName: 'tree' }),
+	}))
+	let db = drizzle(adapter, { schema: { nodes, nodeRelations } })
+	let path = sql.identifier(name)
+	try {
+		await sql`CREATE TABLE ${path} (
+			id Int32 NOT NULL, area Utf8 NOT NULL, code Utf8 NOT NULL,
+			parent_area Utf8, parent_code Utf8, PRIMARY KEY (area, code)
+		)`.signal(tc.signal)
+		await sql`UPSERT INTO ${path} (id, area, code, parent_area, parent_code) VALUES
+			(1, 'east', 'north|string:west', NULL, NULL),
+			(2, 'east|string:north', 'west', NULL, NULL),
+			(3, 'leaf', 'a', 'east', 'north|string:west'),
+			(4, 'leaf', 'b', 'east|string:north', 'west')`.signal(tc.signal)
+		let rows = await sql.do({ signal: tc.signal }, () =>
+			db.query.nodes.findMany({
+				columns: { id: true },
+				orderBy: (fields, { asc }) => asc(fields.id),
+				with: {
+					parent: { columns: { id: true } },
+					children: { columns: { id: true } },
+				},
+			})
+		)
+		expect(rows).toEqual([
+			{ id: 1, parent: null, children: [{ id: 3 }] },
+			{ id: 2, parent: null, children: [{ id: 4 }] },
+			{ id: 3, parent: { id: 1 }, children: [] },
+			{ id: 4, parent: { id: 2 }, children: [] },
+		])
+	} finally {
+		await sql`DROP TABLE IF EXISTS ${path}`.signal(AbortSignal.timeout(5000))
 	}
 })
