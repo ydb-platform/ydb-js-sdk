@@ -2,6 +2,8 @@ import { expect, inject, test } from 'vitest'
 import { StatsMode } from '@ydbjs/api/query'
 import { Type_PrimitiveTypeId, type Value } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
+import { Optional } from '@ydbjs/value/optional'
+import { Int32Type } from '@ydbjs/value/primitive'
 import type { TopicClient } from '@ydbjs/topic'
 import { QueryClient, TransactionCompletionError } from '@ydbjs/query/client'
 import { Uint64 } from '@ydbjs/value/primitive'
@@ -52,6 +54,51 @@ test('a postcommit error cannot repeat a real update through an outer SDK retrie
 			session.execute(`DROP TABLE IF EXISTS \`${table}\`;`)
 		)
 	}
+})
+
+test('nested optional nulls decode correctly and retain their wire presence', async (tc) => {
+	using driver = createDriver()
+	await using client = new QueryClient(driver)
+	let text =
+		'SELECT CAST(NULL AS Int32) AS outer_null, Just(CAST(NULL AS Int32)) AS inner_null, Just(Just(42)) AS some_value;'
+
+	let result = await client.retrySession(
+		{
+			signal: tc.signal,
+		},
+		(session) => session.execute(text)
+	)
+
+	expect(result.resultSets[0]!.rows).toEqual([
+		{ outer_null: null, inner_null: null, some_value: 42 },
+	])
+
+	let raw = await client.retrySession(
+		{
+			signal: tc.signal,
+		},
+		(session) => session.execute(text, {}, { raw: true })
+	)
+
+	expect(raw.resultSets[0]!.rows[0]).toMatchObject({
+		inner_null: {
+			value: { case: 'nestedValue', value: { value: { case: 'nullFlagValue' } } },
+		},
+	})
+	let parameter = new Optional(new Optional(null, new Int32Type()))
+	let echoed = await client.retrySession({ signal: tc.signal }, (session) =>
+		session.execute(
+			'DECLARE $value AS Optional<Optional<Int32>>; SELECT $value AS value;',
+			{ value: parameter },
+			{ raw: true }
+		)
+	)
+
+	expect(echoed.resultSets[0]!.rows[0]).toMatchObject({
+		value: {
+			value: { case: 'nestedValue', value: { value: { case: 'nullFlagValue' } } },
+		},
+	})
 })
 
 test('ordinary query text binds explicitly declared native and typed parameters', async (tc) => {

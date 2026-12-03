@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'vitest'
+import { expect, test } from 'vitest'
+import { setImmediate } from 'node:timers/promises'
 import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
 import { createServer } from 'nice-grpc'
 import { create } from '@bufbuild/protobuf'
@@ -64,7 +65,7 @@ async function startServer() {
 		breakSession(id: string) {
 			attachCtrls.get(id)?.abort()
 		},
-		async close() {
+		async [Symbol.asyncDispose]() {
 			driver.close()
 			await server.shutdown()
 		},
@@ -77,11 +78,12 @@ async function startServer() {
 function collect(name: string): { payloads: unknown[] } & Disposable {
 	let payloads: unknown[] = []
 	let fn = (msg: unknown) => payloads.push(structuredClone(msg))
-	dc(name).subscribe(fn)
+	let channel = dc(name)
+	channel.subscribe(fn)
 	return {
 		payloads,
 		[Symbol.dispose]() {
-			dc(name).unsubscribe(fn)
+			channel.unsubscribe(fn)
 		},
 	}
 }
@@ -112,22 +114,39 @@ function collectTrace(name: string): {
 	}
 }
 
-type Server = Awaited<ReturnType<typeof startServer>>
-let srv: Server | undefined
-let pool: SessionPool | undefined
-
-afterEach(async () => {
-	await pool?.close().catch(() => {})
-	pool = undefined
-	await srv?.close()
-	srv = undefined
-})
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+test('acquisition and queue diagnostics survive collection between subscriptions', async (tc) => {
+	await using srv = await startServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
+
+	let first = await pool.acquire(tc.signal)
+	let queued = pool.acquire(tc.signal)
+	first[Symbol.dispose]()
+	let second = await queued
+	second[Symbol.dispose]()
+
+	await setImmediate()
+	globalThis.gc!()
+
+	// Subscribe before the collected channels' finalizers get their next turn.
+	using acquired = collect('ydb:query.session.acquired')
+	using enqueued = collect('ydb:query.session.waiter.enqueued')
+	await setImmediate()
+
+	let lease = await pool.acquire(tc.signal)
+	let waiting = pool.acquire(tc.signal)
+	lease[Symbol.dispose]()
+	let successor = await waiting
+	successor[Symbol.dispose]()
+
+	expect(acquired.payloads).toHaveLength(2)
+	expect(enqueued.payloads).toHaveLength(1)
+})
+
 test('publishes ydb:query.session.created with sessionId and nodeId after pool.acquire()', async () => {
-	srv = await startServer()
-	pool = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	using created = collect('ydb:query.session.created')
 
@@ -142,8 +161,8 @@ test('publishes ydb:query.session.created with sessionId and nodeId after pool.a
 })
 
 test('publishes ydb:query.session.closed with reason=stream_closed when the server kills the attach stream', async () => {
-	srv = await startServer()
-	pool = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	let lease = await pool.acquire()
 	let sessionId = lease.id
@@ -163,8 +182,8 @@ test('publishes ydb:query.session.closed with reason=stream_closed when the serv
 })
 
 test('publishes ydb:query.session.closed with reason=pool_close once per session on pool.close()', async () => {
-	srv = await startServer()
-	pool = new SessionPool(srv.driver, { maxSize: 2 })
+	await using srv = await startServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 2 })
 
 	// Two sessions in the pool (idle after release).
 	let a = await pool.acquire()
@@ -175,7 +194,6 @@ test('publishes ydb:query.session.closed with reason=pool_close once per session
 	using closed = collect('ydb:query.session.closed')
 
 	await pool.close()
-	pool = undefined
 
 	// Exactly two events — one per session — and never doubled by the
 	// eviction listener (the pool detaches it before tearing down).
@@ -191,8 +209,8 @@ test('publishes ydb:query.session.closed with reason=pool_close once per session
 })
 
 test('release of a checked-out session after pool.close() fires ydb:query.session.closed exactly once', async () => {
-	srv = await startServer()
-	pool = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	// Hold the session — do not release it before close().
 	let lease = await pool.acquire()
@@ -206,15 +224,14 @@ test('release of a checked-out session after pool.close() fires ydb:query.sessio
 	let closing = pool.close()
 	lease[Symbol.dispose]()
 	await closing
-	pool = undefined
 
 	expect(closed.payloads).toHaveLength(1)
 	expect(closed.payloads[0]).toMatchObject({ reason: 'pool_close' })
 })
 
 test('traces tracing:ydb:query.session.create with driver identity', async () => {
-	srv = await startServer()
-	pool = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	using trace = collectTrace('tracing:ydb:query.session.create')
 
@@ -227,11 +244,12 @@ test('traces tracing:ydb:query.session.create with driver identity', async () =>
 })
 
 test('publishes ydb:query.session.pool.opened once with config snapshot', async () => {
-	srv = await startServer()
+	await using srv = await startServer()
 
 	using opened = collect('ydb:query.session.pool.opened')
 
-	pool = new SessionPool(srv.driver, { maxSize: 7, minSize: 2 })
+	await using pool = new SessionPool(srv.driver, { maxSize: 7, minSize: 2 })
+	expect(pool.closed).toBe(false)
 
 	expect(opened.payloads).toHaveLength(1)
 	expect(opened.payloads[0]).toMatchObject({
@@ -242,8 +260,8 @@ test('publishes ydb:query.session.pool.opened once with config snapshot', async 
 })
 
 test('traces tracing:ydb:query.session.delete with reason=pool_close on pool.close()', async () => {
-	srv = await startServer()
-	let p = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startServer()
+	await using p = new SessionPool(srv.driver, { maxSize: 1 })
 
 	let lease = await p.acquire()
 	let sessionId = lease.id
@@ -253,17 +271,10 @@ test('traces tracing:ydb:query.session.delete with reason=pool_close on pool.clo
 
 	await p.close()
 
-	// pool.close() does not await the per-session DeleteSession RPC — its
-	// promise resolves on a later microtask. Wait until the asyncEnd hook
-	// fires so the test exercises the full tracingChannel lifecycle, not
-	// just the start hook.
-	for (let i = 0; i < 50 && trace.asyncEnd.length === 0; i++) {
-		// oxlint-disable-next-line no-await-in-loop -- polling, sequential by design
-		await new Promise((r) => setImmediate(r))
-	}
+	let completedDeletes = () => trace.asyncEnd.length
+	await expect.poll(completedDeletes).toBe(1)
 
 	expect(trace.start.length).toBe(1)
-	expect(trace.asyncEnd.length).toBe(1)
 	expect(trace.start[0]).toMatchObject({
 		driver: { database: '/local' },
 		sessionId,
@@ -273,8 +284,8 @@ test('traces tracing:ydb:query.session.delete with reason=pool_close on pool.clo
 })
 
 test('publishes ydb:query.session.pool.closed on close', async () => {
-	srv = await startServer()
-	let p = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startServer()
+	await using p = new SessionPool(srv.driver, { maxSize: 1 })
 
 	using closed = collect('ydb:query.session.pool.closed')
 
@@ -285,8 +296,8 @@ test('publishes ydb:query.session.pool.closed on close', async () => {
 })
 
 test('traces tracing:ydb:query.session.acquire with driver identity', async () => {
-	srv = await startServer()
-	pool = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	// Pre-warm so acquire goes through fast path; tracePromise still wraps.
 	let warm = await pool.acquire()
@@ -295,7 +306,7 @@ test('traces tracing:ydb:query.session.acquire with driver identity', async () =
 	using trace = collectTrace('tracing:ydb:query.session.acquire')
 
 	let { sessionAcquireCh } = await import('./session-pool.ts')
-	let lease = await sessionAcquireCh.tracePromise(() => pool!.acquire(), {
+	let lease = await sessionAcquireCh.tracePromise(() => pool.acquire(), {
 		driver: srv.driver.identity,
 	})
 	lease[Symbol.dispose]()
