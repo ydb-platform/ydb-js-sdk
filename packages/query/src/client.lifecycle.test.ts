@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { tracingChannel } from 'node:diagnostics_channel'
 import { create } from '@bufbuild/protobuf'
-import { abortable, linkSignals, withResolvers } from '@ydbjs/abortable'
+import { abortable, linkSignals } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import {
 	BeginTransactionResponseSchema,
@@ -14,13 +14,12 @@ import {
 	SessionStateSchema,
 } from '@ydbjs/api/query'
 import { type TX, query } from './index.ts'
-import { QueryClient } from './client.ts'
 import { startClientServer } from './client.fixtures.ts'
 import { SessionPool, SessionPoolClosedError } from './session-pool.ts'
 
 test('close drains active and queued queries and leaves the shared driver usable', async (tc) => {
-	let entered = withResolvers<void>()
-	let finish = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let finish = Promise.withResolvers<void>()
 	let executions = 0
 	using srv = await startClientServer({
 		async *executeQuery(_request, context) {
@@ -30,13 +29,12 @@ test('close drains active and queued queries and leaves the shared driver usable
 			yield create(ExecuteQueryResponsePartSchema, { status: StatusIds_StatusCode.SUCCESS })
 		},
 	})
-	using client = new QueryClient(srv.driver, { poolOptions: { maxSize: 1 } })
-	let sql = query(client)
+	using sql = query(srv.driver, { poolOptions: { maxSize: 1 } })
 	let first = sql`SELECT 1`.signal(tc.signal).then((result) => result)
 	await entered.promise
 	let second = sql`SELECT 2`.signal(tc.signal).then((result) => result)
 	let closed = false
-	let closing = client.close().then(() => {
+	let closing = sql.close().then(() => {
 		closed = true
 		return undefined
 	})
@@ -58,9 +56,9 @@ test('close drains active and queued queries and leaves the shared driver usable
 })
 
 test('destroy cancels active and queued queries without deleting sessions or emitting callbacks', async (tc) => {
-	let entered = withResolvers<void>()
-	let finish = withResolvers<void>()
-	let cancelled = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let finish = Promise.withResolvers<void>()
+	let cancelled = Promise.withResolvers<void>()
 	using srv = await startClientServer({
 		async *executeQuery(_request, context) {
 			entered.resolve()
@@ -69,8 +67,7 @@ test('destroy cancels active and queued queries without deleting sessions or emi
 			yield create(ExecuteQueryResponsePartSchema, { status: StatusIds_StatusCode.SUCCESS })
 		},
 	})
-	using client = new QueryClient(srv.driver, { poolOptions: { maxSize: 1 } })
-	let sql = query(client)
+	using sql = query(srv.driver, { poolOptions: { maxSize: 1 } })
 	let callbacks: string[] = []
 	let statement = sql`SELECT ${'retained-parameter'}`.signal(tc.signal)
 	statement.on('done', () => callbacks.push('done'))
@@ -84,8 +81,8 @@ test('destroy cancels active and queued queries without deleting sessions or emi
 		() => undefined,
 		(error) => error
 	)
-	let closing = client.close()
-	client.destroy()
+	let closing = sql.close()
+	sql.destroy()
 
 	expect(statement.active).toBe(false)
 	expect(statement.parameters).toEqual({})
@@ -103,8 +100,8 @@ test('destroy cancels active and queued queries without deleting sessions or emi
 })
 
 test('close lets an accepted transaction finish its body, nested queries and commit', async (tc) => {
-	let entered = withResolvers<void>()
-	let finish = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let finish = Promise.withResolvers<void>()
 	let calls: string[] = []
 	using srv = await startClientServer({
 		async beginTransaction() {
@@ -122,8 +119,7 @@ test('close lets an accepted transaction finish its body, nested queries and com
 			return create(CommitTransactionResponseSchema, { status: StatusIds_StatusCode.SUCCESS })
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let transaction = sql.begin({ signal: tc.signal }, async (tx, signal) => {
 		await tx`SELECT 1`
 		entered.resolve()
@@ -132,7 +128,7 @@ test('close lets an accepted transaction finish its body, nested queries and com
 		return 'completed'
 	})
 	await entered.promise
-	let closing = client.close()
+	let closing = sql.close()
 	let rejected = sql.begin({ signal: tc.signal }, async () => 'unexpected')
 	await expect(rejected).rejects.toBeInstanceOf(SessionPoolClosedError)
 	expect(calls).toEqual(['query'])
@@ -144,8 +140,8 @@ test('close lets an accepted transaction finish its body, nested queries and com
 })
 
 test('destroy aborts a transaction without starting rollback or session deletion', async (tc) => {
-	let entered = withResolvers<void>()
-	let finish = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let finish = Promise.withResolvers<void>()
 	let rollbacks = 0
 	using srv = await startClientServer({
 		async beginTransaction() {
@@ -161,28 +157,27 @@ test('destroy aborts a transaction without starting rollback or session deletion
 			})
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let transaction = sql.begin({ signal: tc.signal }, async (_tx, signal) => {
 		entered.resolve()
 		await abortable(signal, finish.promise)
 	})
 	let failure = transaction.catch((error: unknown) => error)
 	await entered.promise
-	client.destroy()
+	sql.destroy()
 	expect(await failure).toBeInstanceOf(Error)
-	await client.close()
+	await sql.close()
 	expect(rollbacks).toBe(0)
 	expect(srv.deleted).toEqual([])
 })
 
 test('ordinary transaction cancellation still rolls back and close waits for cleanup', async (tc) => {
-	let entered = withResolvers<void>()
-	let finish = withResolvers<void>()
-	let rollbackEntered = withResolvers<void>()
-	let finishRollback = withResolvers<void>()
-	let closeHookEntered = withResolvers<void>()
-	let finishCloseHook = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let finish = Promise.withResolvers<void>()
+	let rollbackEntered = Promise.withResolvers<void>()
+	let finishRollback = Promise.withResolvers<void>()
+	let closeHookEntered = Promise.withResolvers<void>()
+	let finishCloseHook = Promise.withResolvers<void>()
 	let rollbackSignal: AbortSignal | undefined
 	let closedTransactions: boolean[] = []
 	using srv = await startClientServer({
@@ -201,8 +196,7 @@ test('ordinary transaction cancellation still rolls back and close waits for cle
 			})
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let cancellation = new AbortController()
 	using caller = linkSignals(cancellation.signal, tc.signal)
 	let transaction = sql.begin({ signal: caller.signal }, async (tx, signal) => {
@@ -220,7 +214,7 @@ test('ordinary transaction cancellation still rolls back and close waits for cle
 	await rollbackEntered.promise
 	expect(await failure).toBeInstanceOf(Error)
 	let closed = false
-	let closing = client.close().then(() => {
+	let closing = sql.close().then(() => {
 		closed = true
 		return undefined
 	})
@@ -240,8 +234,7 @@ test('ordinary transaction cancellation still rolls back and close waits for cle
 
 test('failed driver readiness releases the query operation and allows close to finish', async (tc) => {
 	using srv = await startClientServer()
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	srv.driver.close()
 	let statement = sql`SELECT 1`.signal(tc.signal)
 	statement.on('error', () => {})
@@ -252,13 +245,13 @@ test('failed driver readiness releases the query operation and allows close to f
 
 	expect(await failure).toBeInstanceOf(Error)
 	expect(statement.active).toBe(false)
-	await client.close()
+	await sql.close()
 	expect(srv.createCount).toBe(0)
 })
 
 test('disposing one query clears its retained state without destroying the client', async (tc) => {
-	let entered = withResolvers<void>()
-	let finish = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let finish = Promise.withResolvers<void>()
 	using srv = await startClientServer({
 		async *executeQuery(_request, context) {
 			entered.resolve()
@@ -302,8 +295,7 @@ test('invalid query setup does not leave an operation blocking close', async (tc
 	if (!(nativeError instanceof Error)) throw new Error('Runtime accepted a negative timeout')
 
 	using srv = await startClientServer()
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let statement = sql`SELECT 1`.timeout(-1).signal(tc.signal)
 	let failure = statement.then(
 		() => undefined,
@@ -314,21 +306,20 @@ test('invalid query setup does not leave an operation blocking close', async (tc
 	expect(error).toBeInstanceOf(nativeError.constructor)
 	expect(error).toMatchObject({ message: nativeError.message })
 	expect(statement.active).toBe(false)
-	await client.close()
+	await sql.close()
 	expect(srv.createCount).toBe(0)
 })
 
 test('destroying a query started with execute does not leave an unhandled rejection', async (tc) => {
 	using srv = await startClientServer()
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let statement = sql`SELECT 1`.signal(tc.signal)
 	statement.execute()
 	let failure = statement.then(
 		() => undefined,
 		(error) => error
 	)
-	client.destroy()
+	sql.destroy()
 
 	expect(await failure).toBeInstanceOf(SessionPoolClosedError)
 	await nextTurn()
@@ -365,8 +356,8 @@ test('reentrant close shares one shutdown operation', async () => {
 })
 
 test('destroy stops waiting for a transaction body that ignores cancellation', async (tc) => {
-	let entered = withResolvers<void>()
-	let body = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let body = Promise.withResolvers<void>()
 	let callbacks: string[] = []
 	using srv = await startClientServer({
 		async beginTransaction() {
@@ -376,8 +367,7 @@ test('destroy stops waiting for a transaction body that ignores cancellation', a
 			})
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let transaction = sql.begin({ signal: tc.signal }, async (tx) => {
 		tx.onCommit(() => {
 			callbacks.push('commit')
@@ -393,10 +383,10 @@ test('destroy stops waiting for a transaction body that ignores cancellation', a
 	})
 	let failure = transaction.catch((error: unknown) => error)
 	await entered.promise
-	client.destroy()
+	sql.destroy()
 
 	expect(await failure).toBeInstanceOf(Error)
-	await client.close()
+	await sql.close()
 	body.reject(new Error('late body rejection'))
 	await nextTurn()
 	expect(callbacks).toEqual([])
@@ -404,8 +394,8 @@ test('destroy stops waiting for a transaction body that ignores cancellation', a
 })
 
 test('destroy cancels a pending attach without starting session deletion', async (tc) => {
-	let attached = withResolvers<void>()
-	let never = withResolvers<void>()
+	let attached = Promise.withResolvers<void>()
+	let never = Promise.withResolvers<void>()
 	let deleteCalls = 0
 	using srv = await startClientServer({
 		async *attachSession(_request, context) {
@@ -418,26 +408,25 @@ test('destroy cancels a pending attach without starting session deletion', async
 			return create(DeleteSessionResponseSchema, { status: StatusIds_StatusCode.SUCCESS })
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let statement = sql`SELECT 1`.signal(tc.signal)
 	let failure = statement.then(
 		() => undefined,
 		(error) => error
 	)
 	await attached.promise
-	client.destroy()
+	sql.destroy()
 
 	expect(await failure).toBeInstanceOf(Error)
-	await client.close()
+	await sql.close()
 	await nextTurn()
 	expect(deleteCalls).toBe(0)
 })
 
 test('destroy aborts session deletion already started by close', async (tc) => {
-	let deleting = withResolvers<void>()
-	let cancelled = withResolvers<void>()
-	let never = withResolvers<void>()
+	let deleting = Promise.withResolvers<void>()
+	let cancelled = Promise.withResolvers<void>()
+	let never = Promise.withResolvers<void>()
 	using srv = await startClientServer({
 		async *attachSession(_request, context) {
 			yield create(SessionStateSchema, { status: StatusIds_StatusCode.SUCCESS })
@@ -453,12 +442,11 @@ test('destroy aborts session deletion already started by close', async (tc) => {
 			return create(DeleteSessionResponseSchema, { status: StatusIds_StatusCode.SUCCESS })
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	await sql`SELECT 1`.signal(tc.signal)
-	let closing = client.close()
+	let closing = sql.close()
 	await deleting.promise
-	client.destroy()
+	sql.destroy()
 
 	await expect(closing).resolves.toBeUndefined()
 	await cancelled.promise
@@ -470,10 +458,9 @@ test('close drains a query accepted before driver readiness and preserves its re
 			yield create(ExecuteQueryResponsePartSchema, { status: StatusIds_StatusCode.SUCCESS })
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let statement = sql`SELECT 1`.signal(tc.signal).execute()
-	await client.close()
+	await sql.close()
 	let result = await statement
 
 	expect(result).toEqual([])
@@ -481,10 +468,10 @@ test('close drains a query accepted before driver readiness and preserves its re
 })
 
 test('close permits retries of a query already in progress', async (tc) => {
-	let firstEntered = withResolvers<void>()
-	let failFirst = withResolvers<void>()
-	let secondEntered = withResolvers<void>()
-	let finishSecond = withResolvers<void>()
+	let firstEntered = Promise.withResolvers<void>()
+	let failFirst = Promise.withResolvers<void>()
+	let secondEntered = Promise.withResolvers<void>()
+	let finishSecond = Promise.withResolvers<void>()
 	let attempts = 0
 	using srv = await startClientServer({
 		async *executeQuery(_request, context) {
@@ -502,8 +489,7 @@ test('close permits retries of a query already in progress', async (tc) => {
 			yield create(ExecuteQueryResponsePartSchema, { status: StatusIds_StatusCode.SUCCESS })
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let statement = sql`SELECT 1`.idempotent().signal(tc.signal)
 	let result = statement.then(
 		(rows) => rows,
@@ -511,7 +497,7 @@ test('close permits retries of a query already in progress', async (tc) => {
 	)
 	await abortable(tc.signal, firstEntered.promise)
 	let closed = false
-	let closing = client.close().then(() => {
+	let closing = sql.close().then(() => {
 		closed = true
 		return undefined
 	})
@@ -545,8 +531,7 @@ test('releases transaction hook captures even when a close hook throws', async (
 			return create(CommitTransactionResponseSchema, { status: StatusIds_StatusCode.SUCCESS })
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let transaction = sql.begin({ signal: tc.signal }, async (tx) => {
 		transactionClient = tx
 		let onCommit = () => {}
@@ -581,10 +566,9 @@ test('destroy after the begin response prevents the transaction body from starti
 			})
 		},
 	})
-	using client = new QueryClient(srv.driver)
-	let sql = query(client)
+	using sql = query(srv.driver)
 	let trace = tracingChannel('tracing:ydb:query.begin')
-	let destroy = () => client.destroy()
+	let destroy = () => sql.destroy()
 	trace.asyncEnd.subscribe(destroy)
 	tc.onTestFinished(() => {
 		trace.asyncEnd.unsubscribe(destroy)
@@ -610,17 +594,16 @@ for (let destroyFrom of ['stats', 'done'] as const) {
 				})
 			},
 		})
-		using client = new QueryClient(srv.driver)
-		let sql = query(client)
+		using sql = query(srv.driver)
 		let events: string[] = []
 		let statement = sql`SELECT 1`.signal(tc.signal)
 		statement.on('stats', () => {
 			events.push('stats')
-			if (destroyFrom === 'stats') client.destroy()
+			if (destroyFrom === 'stats') sql.destroy()
 		})
 		statement.on('done', () => {
 			events.push('done')
-			if (destroyFrom === 'done') client.destroy()
+			if (destroyFrom === 'done') sql.destroy()
 		})
 		statement.on('error', () => {
 			events.push('error')

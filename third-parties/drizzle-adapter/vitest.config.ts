@@ -11,6 +11,7 @@ export default defineProject({
 					},
 					include: ['src/**/*.test.ts'],
 					environment: 'node',
+					execArgv: ['--harmony-temporal'],
 				},
 			},
 			{
@@ -21,6 +22,7 @@ export default defineProject({
 					},
 					include: ['tests/**/*.test.ts'],
 					environment: 'node',
+					execArgv: ['--harmony-temporal'],
 					globalSetup: '../../vitest.setup.ydb.ts',
 					testTimeout: 60000,
 					hookTimeout: 30000,

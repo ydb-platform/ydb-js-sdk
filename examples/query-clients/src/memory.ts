@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
 
 import { Driver } from '@ydbjs/core'
-import { QueryClient, type QueryPart } from '@ydbjs/query/client'
+import { QueryClient, type QueryPart } from '@ydbjs/query'
 import { Uint64 } from '@ydbjs/value/primitive'
 
 type Row = { id: bigint; payload: string }

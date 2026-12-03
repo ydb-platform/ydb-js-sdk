@@ -8,10 +8,10 @@ import {
 } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
 import { AsyncQueue } from '@ydbjs/fsm/queue'
-import { createTopicTestServer } from './test-server.fixtures.ts'
+import { Server } from '@ydbjs/grpc'
 import { expect, test } from 'vitest'
 
-import { createTopicReader } from './reader.ts'
+import { createTopicReader } from './index.ts'
 import {
 	commitOffsetResponse,
 	initResponse,
@@ -59,18 +59,15 @@ function messageResponse(offset: bigint, size: number): StreamReadMessage_FromSe
 
 test('keeps retained responses within one credit window across repeated reconnects', async (tc) => {
 	let streams = new AsyncQueue<ReadStream>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(input, { signal }) {
-				using responses = new AsyncQueue<StreamReadMessage_FromServer>()
-				streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
-				signal.addEventListener('abort', () => responses.close(), { once: true })
-				yield* responses
-			},
-		}
-	)
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(input, { signal }) {
+			using responses = new AsyncQueue<StreamReadMessage_FromServer>()
+			streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
+			signal.addEventListener('abort', () => responses.close(), { once: true })
+			yield* responses
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -125,18 +122,15 @@ test('keeps retained responses within one credit window across repeated reconnec
 
 test('accounts releases while the next stream is waiting for init', async (tc) => {
 	let streams = new AsyncQueue<ReadStream>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(input, { signal }) {
-				using responses = new AsyncQueue<StreamReadMessage_FromServer>()
-				streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
-				signal.addEventListener('abort', () => responses.close(), { once: true })
-				yield* responses
-			},
-		}
-	)
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(input, { signal }) {
+			using responses = new AsyncQueue<StreamReadMessage_FromServer>()
+			streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
+			signal.addEventListener('abort', () => responses.close(), { once: true })
+			yield* responses
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -177,18 +171,15 @@ test('accounts releases while the next stream is waiting for init', async (tc) =
 
 test('withholds new credit until inherited oversized responses fit the buffer window', async (tc) => {
 	let streams = new AsyncQueue<ReadStream>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(input, { signal }) {
-				using responses = new AsyncQueue<StreamReadMessage_FromServer>()
-				streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
-				signal.addEventListener('abort', () => responses.close(), { once: true })
-				yield* responses
-			},
-		}
-	)
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(input, { signal }) {
+			using responses = new AsyncQueue<StreamReadMessage_FromServer>()
+			streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
+			signal.addEventListener('abort', () => responses.close(), { once: true })
+			yield* responses
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -233,18 +224,15 @@ test('withholds new credit until inherited oversized responses fit the buffer wi
 
 test('shares reconnect credit between old responses and newly received data', async (tc) => {
 	let streams = new AsyncQueue<ReadStream>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(input, { signal }) {
-				using responses = new AsyncQueue<StreamReadMessage_FromServer>()
-				streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
-				signal.addEventListener('abort', () => responses.close(), { once: true })
-				yield* responses
-			},
-		}
-	)
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(input, { signal }) {
+			using responses = new AsyncQueue<StreamReadMessage_FromServer>()
+			streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
+			signal.addEventListener('abort', () => responses.close(), { once: true })
+			yield* responses
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -307,18 +295,15 @@ test('shares reconnect credit between old responses and newly received data', as
 
 test('confirms a pending commit while retained messages withhold new stream read credit', async (tc) => {
 	let streams = new AsyncQueue<ReadStream>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(input, { signal }) {
-				using responses = new AsyncQueue<StreamReadMessage_FromServer>()
-				streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
-				signal.addEventListener('abort', () => responses.close(), { once: true })
-				yield* responses
-			},
-		}
-	)
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(input, { signal }) {
+			using responses = new AsyncQueue<StreamReadMessage_FromServer>()
+			streams.push({ requests: input[Symbol.asyncIterator](), responses, credits: [] })
+			signal.addEventListener('abort', () => responses.close(), { once: true })
+			yield* responses
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,

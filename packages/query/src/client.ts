@@ -17,15 +17,7 @@ import type { Column } from '@ydbjs/api/value'
 import type { Driver, DriverIdentity } from '@ydbjs/core'
 import { CommitError, YDBError } from '@ydbjs/error'
 import { TransactionCompletionError } from './transaction-completion.js'
-import {
-	type Metadata,
-	type ResultOptions,
-	createObjectRow,
-	decodeCell,
-	encodedQueryService,
-	queryResultOptions,
-} from './wire.js'
-import { withResolvers as deferred } from '@ydbjs/abortable'
+import { type Metadata, createObjectRow, decodeCell, encodedQueryService } from './wire.js'
 import {
 	type RetryConfig,
 	type RetryContext,
@@ -84,7 +76,7 @@ export interface TransactionOptions extends OperationOptions {
 	isolation?: 'serializableReadWrite' | 'snapshotReadOnly' | 'snapshotReadWrite' | undefined
 }
 
-export interface QueryClientOptions extends ResultOptions {
+export interface QueryClientOptions {
 	poolOptions?: SessionPoolOptions | undefined
 }
 
@@ -287,7 +279,6 @@ function validateOperation(options: OperationOptions): void {
 		throw new TypeError('Operation options must be an object.')
 	}
 	if (options.signal?.aborted) throw cancellationError(options.signal.reason)
-	if ('temporal' in options) throw new TypeError('temporal belongs to QueryClient options.')
 	if (options.idempotent !== undefined && typeof options.idempotent !== 'boolean')
 		throw new TypeError('idempotent must be a boolean.')
 	if (options.onRetry !== undefined && typeof options.onRetry !== 'function')
@@ -335,7 +326,6 @@ class Attempt implements Transaction {
 	readonly sessionId: string
 	readonly nodeId: bigint
 	readonly idempotent: boolean
-	readonly temporal: boolean
 	transactionId = ''
 	committed = false
 	#driver: Driver
@@ -354,15 +344,13 @@ class Attempt implements Transaction {
 		session: Session,
 		signal: AbortSignal,
 		cancellationSignal: AbortSignal,
-		idempotent: boolean,
-		temporal: boolean
+		idempotent: boolean
 	) {
 		this.#driver = driver
 		this.#session = session
 		this.signal = signal
 		this.cancellationSignal = cancellationSignal
 		this.idempotent = idempotent
-		this.temporal = temporal
 		this.sessionId = session.id
 		this.nodeId = session.nodeId
 	}
@@ -468,8 +456,7 @@ class Attempt implements Transaction {
 				prepared,
 				signal,
 				complete,
-				this.idempotent,
-				this.temporal
+				this.idempotent
 			)
 			finished = true
 		} catch (error) {
@@ -557,7 +544,6 @@ function transactionScope(attempt: Attempt): Transaction {
 }
 
 export class QueryClient implements AsyncDisposable, Disposable {
-	#temporal: boolean
 	#driver: Driver
 	#pool: SessionPool
 	#destroyed = new AbortController()
@@ -565,7 +551,6 @@ export class QueryClient implements AsyncDisposable, Disposable {
 	constructor(driver: Driver, options: QueryClientOptions = {}) {
 		if (options === null || typeof options !== 'object' || Array.isArray(options))
 			throw new TypeError('QueryClient options must be an object')
-		this.#temporal = queryResultOptions(options)
 		this.#driver = driver
 		this.#pool = new SessionPool(driver, options.poolOptions)
 	}
@@ -851,8 +836,7 @@ export class QueryClient implements AsyncDisposable, Disposable {
 							lease.session,
 							linked.signal,
 							signal,
-							options.idempotent ?? false,
-							this.#temporal
+							options.idempotent ?? false
 						)
 						currentAttempt = attempt
 						try {
@@ -919,13 +903,11 @@ async function* readQuery<Row>(
 	prepared: PreparedQuery,
 	signal: AbortSignal,
 	complete: (summary: QuerySummary) => void,
-	idempotent: boolean,
-	temporal: boolean
+	idempotent: boolean
 ): AsyncGenerator<QueryPart<Row>> {
 	// oxlint-disable-next-line no-underscore-dangle
 	using _claim = session.claim()
 	let { text, bytes, options } = prepared
-	let valueOptions = temporal ? { temporal } : undefined
 	let rpc = driver.createClient(encodedQueryService, session.nodeId)
 	let summary: QuerySummary = {}
 	let columns = new Map<number, readonly Column[]>()
@@ -952,7 +934,7 @@ async function* readQuery<Row>(
 		executeCh.asyncEnd.hasSubscribers ||
 		executeCh.error.hasSubscribers
 	) {
-		done = deferred<void>()
+		done = Promise.withResolvers<void>()
 		let promise = done.promise
 		traced = executeCh.tracePromise(() => {
 			enter = AsyncLocalStorage.snapshot()
@@ -997,7 +979,7 @@ async function* readQuery<Row>(
 				for (let i = 0; i < schema.length; i++) {
 					let column = schema[i]!
 					let wire = values.items[i]!
-					let value = options.raw ? wire : decodeCell(wire, column.type!, valueOptions)
+					let value = options.raw ? wire : decodeCell(wire, column.type!)
 					if (options.rowMode === 'array') row.push(value)
 					else if (column.name === '__proto__') {
 						Object.defineProperty(row, column.name, {

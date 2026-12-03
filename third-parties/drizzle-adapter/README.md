@@ -1,6 +1,6 @@
 # @ydbjs/drizzle-adapter
 
-[![drizzle-adapter coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=drizzle-adapter)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/third-parties/drizzle-adapter)
+[![drizzle-adapter coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/main/graph/badge.svg?component=drizzle-adapter)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/main/third-parties/drizzle-adapter)
 
 The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.team/) to YDB. It ships typed schema declarations with YDB-native column types, query builders that emit valid YQL, a relational `db.query.*` API, a migration runner with history and optional distributed locking, and ergonomic wrappers around YDB built-in functions and UDFs (Digest hashes, `CurrentUtc*`, `Knn::*`, set operators, pragmas, scripts).
 
@@ -22,7 +22,7 @@ The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.tea
 npm install @ydbjs/drizzle-adapter drizzle-orm
 ```
 
-Requires Node.js 20.19+ and `drizzle-orm@^0.45.2`.
+Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1` and `drizzle-orm@^0.45.2`.
 
 ## How It Works
 
@@ -37,7 +37,7 @@ Requires Node.js 20.19+ and `drizzle-orm@^0.45.2`.
 
 - **Driver ownership**: `createDrizzle({ connectionString })` owns the driver and closes it with `db.$client.close?.()`. Pass `{ driver }` to share an existing `YdbDriver` with other YDB clients.
 - **Query execution**: all builders go through `YdbSession`, which uses the same driver/pool as `@ydbjs/query` under the hood.
-- **Result records**: mapped rows and nested selection groups are ordinary JavaScript objects. Selected names such as `__proto__` and `constructor` are own properties. Use `Object.hasOwn(row, name)` to check field presence.
+- **Result records**: mapped rows and nested selection groups use `Object.create(null)`. Selected names such as `__proto__` and `constructor` are ordinary own properties. Use `Object.hasOwn(row, name)` to check field presence; records do not inherit object methods. Custom executor input rows still accept ordinary objects.
 - **Migrations**: `migrate()` records every applied migration in a YDB table; with `migrationLock` enabled, parallel deploy jobs coordinate through a lock table instead of racing.
 
 ## Usage
@@ -231,7 +231,7 @@ await migrate(db, {
 
 Use `bytes()` for binary `String`, `text()` for `Utf8`.
 
-`date()`, `datetime()`, `timestamp()` and the `currentUtc*` helpers return JavaScript `Date` values. Date-only columns use UTC midnight. Timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`. A remote executor can supply these values as SDK wrappers or native JavaScript values.
+Date and time columns and `currentUtc*` helpers return JavaScript `Date` values, including when the underlying Query client returns Temporal objects. Date-only columns use UTC midnight; timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`, and `interval64()` reads SDK results as a `bigint`. A remote executor can also return an `interval64()` as a `number`, which is passed through. When writing `Interval64` microseconds outside the safe integer range, pass a `bigint`.
 
 ## Error Handling
 
@@ -249,7 +249,7 @@ Mapped errors carry non-enumerable `kind`, `retryable`, `statusCode`, and the or
 
 ## Limitations
 
-- ESM-only; Node.js 20.19+; no CommonJS build
+- ESM-only; Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`; no CommonJS build
 - Transactions are not nestable through the adapter — use one boundary per unit of work
 - `references()` is metadata for Drizzle relations; YDB does not enforce foreign keys
 - Unique indexes must be created with `CREATE TABLE`; adding one to an existing table is rejected by the DDL builder
@@ -262,7 +262,7 @@ Mapped errors carry non-enumerable `kind`, `retryable`, `statusCode`, and the or
 npm run build --workspace=@ydbjs/drizzle-adapter
 npm run test:unit --workspace=@ydbjs/drizzle-adapter
 npm run test:int --workspace=@ydbjs/drizzle-adapter   # requires Docker for ydbplatform/local-ydb
-npm run attw --workspace=@ydbjs/drizzle-adapter
+npx --yes -w @ydbjs/drizzle-adapter @arethetypeswrong/cli@0.18.5 --pack --profile esm-only
 npm run check:surface --workspace=@ydbjs/drizzle-adapter
 ```
 

@@ -55,6 +55,6 @@
 		"@ydbjs/abortable": "^6.2.0"
 	},
 	"devDependencies": {
-		"@bufbuild/protobuf": "2.13.0"
+		"@bufbuild/protobuf": "2.17.0"
 	}
 }

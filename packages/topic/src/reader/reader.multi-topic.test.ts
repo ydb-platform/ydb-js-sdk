@@ -1,4 +1,3 @@
-import { withResolvers } from '@ydbjs/abortable'
 import { create } from '@bufbuild/protobuf'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import {
@@ -8,11 +7,11 @@ import {
 	UpdateOffsetsInTransactionResponseSchema,
 } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
-import { createTopicTestServer } from './test-server.fixtures.ts'
+import { Server } from '@ydbjs/grpc'
 import { expect, test } from 'vitest'
 
 import type { TopicMessage } from '../message.ts'
-import { TopicReader, createTopicReader } from './reader.ts'
+import { TopicReader, createTopicReader } from './index.ts'
 import {
 	commitOffsetResponse,
 	initResponse,
@@ -38,42 +37,39 @@ async function collect(
 }
 
 test('delivers messages from both topics when their partition ids collide', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({
-							partitionSessionId: 1n,
-							partitionId: 0n,
-							path: '/a',
-						})
-						yield startPartitionSession({
-							partitionSessionId: 2n,
-							partitionId: 0n,
-							path: '/b',
-						})
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						let partitionSessionId = clientMessage.value.partitionSessionId
-						yield readResponse({
-							partitionSessionId,
-							messages: [
-								{
-									offset: 0n,
-									seqNo: 1n,
-									data: bytes(partitionSessionId === 1n ? 'from-a' : 'from-b'),
-								},
-							],
-						})
-					}
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({
+						partitionSessionId: 1n,
+						partitionId: 0n,
+						path: '/a',
+					})
+					yield startPartitionSession({
+						partitionSessionId: 2n,
+						partitionId: 0n,
+						path: '/b',
+					})
 				}
-			},
-		}
-	)
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					let partitionSessionId = clientMessage.value.partitionSessionId
+					yield readResponse({
+						partitionSessionId,
+						messages: [
+							{
+								offset: 0n,
+								seqNo: 1n,
+								data: bytes(partitionSessionId === 1n ? 'from-a' : 'from-b'),
+							},
+						],
+					})
+				}
+			}
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -91,46 +87,41 @@ test('delivers messages from both topics when their partition ids collide', asyn
 
 test('commits a first-topic message under its own partition session', async (tc) => {
 	let commits: StreamReadMessage_CommitOffsetRequest[] = []
-	let secondStarted = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({
+	let secondStarted = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({
+						partitionSessionId: 1n,
+						partitionId: 0n,
+						path: '/a',
+					})
+				}
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					if (clientMessage.value.partitionSessionId === 1n) {
+						yield readResponse({
 							partitionSessionId: 1n,
-							partitionId: 0n,
-							path: '/a',
+							messages: [{ offset: 0n, seqNo: 1n, data: bytes('from-a') }],
 						})
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						if (clientMessage.value.partitionSessionId === 1n) {
-							yield readResponse({
-								partitionSessionId: 1n,
-								messages: [{ offset: 0n, seqNo: 1n, data: bytes('from-a') }],
-							})
-							yield startPartitionSession({
-								partitionSessionId: 2n,
-								partitionId: 0n,
-								path: '/b',
-							})
-						} else {
-							secondStarted.resolve()
-						}
-					}
-					if (clientMessage.case === 'commitOffsetRequest') {
-						commits.push(clientMessage.value)
-						yield commitOffsetResponse([
-							{ partitionSessionId: 1n, committedOffset: 1n },
-						])
+						yield startPartitionSession({
+							partitionSessionId: 2n,
+							partitionId: 0n,
+							path: '/b',
+						})
+					} else {
+						secondStarted.resolve()
 					}
 				}
-			},
-		}
-	)
+				if (clientMessage.case === 'commitOffsetRequest') {
+					commits.push(clientMessage.value)
+					yield commitOffsetResponse([{ partitionSessionId: 1n, committedOffset: 1n }])
+				}
+			}
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -150,50 +141,44 @@ test('commits a first-topic message under its own partition session', async (tc)
 
 test('attributes tx offset ranges to each topic when partition ids collide', async (tc) => {
 	let txOffsetRequests: UpdateOffsetsInTransactionRequest[] = []
-	using server = createTopicTestServer()
-	server.add(
-		{
-			streamRead: TopicServiceDefinition.streamRead,
-			updateOffsetsInTransaction: TopicServiceDefinition.updateOffsetsInTransaction,
-		},
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({
-							partitionSessionId: 1n,
-							partitionId: 0n,
-							path: '/a',
-							committedOffset: 5n,
-						})
-						yield startPartitionSession({
-							partitionSessionId: 2n,
-							partitionId: 0n,
-							path: '/b',
-							committedOffset: 100n,
-						})
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						let partitionSessionId = clientMessage.value.partitionSessionId
-						let offsets = partitionSessionId === 1n ? [5n, 6n] : [100n]
-						let messages = offsets.map((offset, index) => ({
-							offset,
-							seqNo: BigInt(index + 1),
-							data: bytes(String(offset)),
-						}))
-						yield readResponse({ partitionSessionId, messages })
-					}
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({
+						partitionSessionId: 1n,
+						partitionId: 0n,
+						path: '/a',
+						committedOffset: 5n,
+					})
+					yield startPartitionSession({
+						partitionSessionId: 2n,
+						partitionId: 0n,
+						path: '/b',
+						committedOffset: 100n,
+					})
 				}
-			},
-			async updateOffsetsInTransaction(request) {
-				txOffsetRequests.push(request)
-				return create(UpdateOffsetsInTransactionResponseSchema, {
-					operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
-				})
-			},
-		}
-	)
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					let partitionSessionId = clientMessage.value.partitionSessionId
+					let offsets = partitionSessionId === 1n ? [5n, 6n] : [100n]
+					let messages = offsets.map((offset, index) => ({
+						offset,
+						seqNo: BigInt(index + 1),
+						data: bytes(String(offset)),
+					}))
+					yield readResponse({ partitionSessionId, messages })
+				}
+			}
+		},
+		async updateOffsetsInTransaction(request) {
+			txOffsetRequests.push(request)
+			return create(UpdateOffsetsInTransactionResponseSchema, {
+				operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
+			})
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,

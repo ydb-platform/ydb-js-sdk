@@ -1,4 +1,4 @@
-import { TopicWriter } from '@ydbjs/topic'
+import { MessageSizeError, type RpcError, Status } from '@ydbjs/grpc'
 import {
 	Codec,
 	CreateTopicRequestSchema,
@@ -19,6 +19,9 @@ import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
 import { AsyncPriorityQueue } from '@ydbjs/fsm/queue'
+
+import { createTopicWriter } from '../src/writer/index.js'
+import { isRetryableTopicError } from '../src/retry.js'
 
 // Real-YDB protocol truth for the writer FSM migration. The reconnect dedup design
 // (drop in-flight messages the server already persisted, walk acks as an ordered
@@ -144,7 +147,7 @@ let collectAcks = async function collectAcks(
 test('reports the persisted last seqNo on init without requesting it', async (tc) => {
 	// Persist seqNos 1..3 under producer 'p' through the real writer, then close.
 	{
-		await using writer = new TopicWriter(driver, { topic: topicName, producer: 'p' })
+		await using writer = createTopicWriter(driver, { topic: topicName, producer: 'p' })
 		writer.write(new Uint8Array([1]))
 		writer.write(new Uint8Array([2]))
 		writer.write(new Uint8Array([3]))
@@ -170,7 +173,7 @@ test('reports the persisted last seqNo on init without requesting it', async (tc
 test('acknowledges duplicate seqNos per message as already written', async (tc) => {
 	// Persist seqNos 1..3 (manual mode) and close the session.
 	{
-		await using writer = new TopicWriter(driver, { topic: topicName, producer: 'p' })
+		await using writer = createTopicWriter(driver, { topic: topicName, producer: 'p' })
 		writer.write(new Uint8Array([1]), { seqNo: 1n })
 		writer.write(new Uint8Array([2]), { seqNo: 2n })
 		writer.write(new Uint8Array([3]), { seqNo: 3n })
@@ -199,5 +202,51 @@ test('acknowledges duplicate seqNos per message as already written', async (tc) 
 		expect(acks[2]!.messageWriteStatus.case).toBe('written')
 	} finally {
 		stream.close()
+	}
+})
+
+test('rejects an oversized payload with a permanent error', async (tc) => {
+	// Size-limit failures must be terminal even though RESOURCE_EXHAUSTED also
+	// represents retryable throttling. Exercise both client and server limits.
+
+	// Server-side rejection: over the server's frame cap, under the client's.
+	{
+		let stream = openWriteStream('p', false, tc.signal)
+		let error: unknown
+		try {
+			await stream.until('initResponse')
+			stream.send(writeRequest([1n], new Uint8Array(63 * 1024 * 1024)))
+			await stream.until('writeResponse')
+		} catch (caught) {
+			error = caught
+		} finally {
+			stream.close()
+		}
+
+		expect(error).toBeInstanceOf(Error)
+		expect((error as RpcError).code).toBe(Status.RESOURCE_EXHAUSTED)
+		expect((error as RpcError).details).toMatch(/Received message larger than max/)
+		expect(isRetryableTopicError(error)).toBe(false)
+	}
+
+	// Client-side rejection: over the 64MiB client gRPC send cap.
+	{
+		let stream = openWriteStream('p', false, tc.signal)
+		let error: unknown
+		try {
+			await stream.until('initResponse')
+			stream.send(writeRequest([1n], new Uint8Array(64 * 1024 * 1024 + 1)))
+			await stream.until('writeResponse')
+		} catch (caught) {
+			error = caught
+		} finally {
+			stream.close()
+		}
+
+		expect(error).toBeInstanceOf(Error)
+		expect((error as RpcError).code).toBe(Status.RESOURCE_EXHAUSTED)
+		expect(error).toBeInstanceOf(MessageSizeError)
+		expect(error).toMatchObject({ direction: 'request', limit: 64 * 1024 * 1024 })
+		expect(isRetryableTopicError(error)).toBe(false)
 	}
 })

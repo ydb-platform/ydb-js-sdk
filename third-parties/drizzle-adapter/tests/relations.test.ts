@@ -33,7 +33,7 @@ test('runs schema queries against live YDB', async (t) => {
 		})
 
 		expect(inserted).toEqual({ id, name: 'twilight sparkle' })
-		expect(Object.getPrototypeOf(inserted)).toBe(Object.prototype)
+		expect(Object.getPrototypeOf(inserted)).toBe(null)
 		expect((live.db as any)._.schema?.users).toBeTruthy()
 		expect(
 			live.liveQueryLog.some(({ query }) =>
@@ -76,7 +76,7 @@ test('decodes relational SQL extras once and preserves SQL NULL', async (tc) => 
 		)
 		expect(rows).toEqual([{ id, code: 7, empty: null, label: '07' }])
 		expect(seen).toEqual(['07'])
-		expect(Object.getPrototypeOf(rows[0])).toBe(Object.prototype)
+		expect(Object.getPrototypeOf(rows[0])).toBe(null)
 	} finally {
 		await sql.do({ signal: AbortSignal.timeout(5000) }, () =>
 			db.delete(users).where(eq(users.id, id))
@@ -117,7 +117,7 @@ test('returns hydrated rows from findMany on live YDB', async (t) => {
 			{ id: secondId, name: 'sweetie belle' },
 			{ id: firstId, name: 'apple bloom' },
 		])
-		for (let row of rows) expect(Object.getPrototypeOf(row)).toBe(Object.prototype)
+		for (let row of rows) expect(Object.getPrototypeOf(row)).toBe(null)
 	} finally {
 		await live.deleteUserRows([firstId, secondId])
 	}
@@ -170,8 +170,8 @@ test('hydrates many relations on live YDB', async (t) => {
 				{ id: secondPostId, title: 'party cannon' },
 			],
 		})
-		expect(Object.getPrototypeOf(row)).toBe(Object.prototype)
-		for (let post of row.posts) expect(Object.getPrototypeOf(post)).toBe(Object.prototype)
+		expect(Object.getPrototypeOf(row)).toBe(null)
+		for (let post of row.posts) expect(Object.getPrototypeOf(post)).toBe(null)
 		expect(
 			live.liveQueryLog.some(({ query }) => query.includes(`from \`${usersTableName}\``))
 		).toBe(true)
@@ -223,8 +223,8 @@ test('hydrates one relations on live YDB', async (t) => {
 				name: 'fluttershy',
 			},
 		})
-		expect(Object.getPrototypeOf(row)).toBe(Object.prototype)
-		expect(Object.getPrototypeOf(row.author)).toBe(Object.prototype)
+		expect(Object.getPrototypeOf(row)).toBe(null)
+		expect(Object.getPrototypeOf(row.author)).toBe(null)
 		expect(
 			live.liveQueryLog.some(({ query }) => query.includes(`from \`${postsTableName}\``))
 		).toBe(true)

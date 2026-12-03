@@ -1,6 +1,6 @@
 # @ydbjs/fsm
 
-[![fsm coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=fsm)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/fsm)
+[![fsm coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/main/graph/badge.svg?component=fsm)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/main/packages/fsm)
 
 `@ydbjs/fsm` is a lightweight async-first finite state machine runtime for YDB JavaScript SDK packages.
 
@@ -22,7 +22,7 @@ It is designed for long-lived async workflows where predictable state transition
 npm install @ydbjs/fsm
 ```
 
-Requires Node.js `>= 20.19.0`.
+Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 
 ## Quick Start
 
@@ -99,8 +99,8 @@ It can:
 `effects` is a typed map keyed by `effect.type`.
 Each effect handler receives `(ctx, effect, runtime)`. Use `runtime.signal` to cancel work, `runtime.emit()` for output and `runtime.dispatch()` to report completion to the machine.
 For graceful shutdown, return `final` from the transition that handles completion. The runtime finishes its terminal effects before sealing the output. Throw from an effect on an unrecoverable error.
-A TypeScript effect handler shared with v7 can declare its runtime parameter as `TransitionRuntime<S, E, O>`. The compiler then limits the handler to `state`, `signal`, `emit()` and `dispatch()`.
-The owner starts ingestion and controls shutdown through the `MachineRuntime` returned by `createMachineRuntime()`. The `close()`, `destroy()` and `ingest()` methods on the v6 **effect handler's** runtime are deprecated. Awaiting `close()` inside an effect would wait for that same effect to finish.
+A TypeScript effect handler shared with v6 can declare its runtime parameter as `TransitionRuntime<S, E, O>`. The compiler then limits the handler to `state`, `signal`, `emit()` and `dispatch()`.
+The owner starts ingestion and controls shutdown through the `MachineRuntime` returned by `createMachineRuntime()`.
 
 This map-based approach keeps handlers exhaustive and explicit.
 
@@ -203,6 +203,7 @@ npm run bench -- packages/fsm/src
 
 The benchmarks measure complete bursts, including creation and cleanup, at 128, 4000 and 64000 items.
 Vitest reports wall time for each complete burst.
+The generic CI Bench job runs the workspace benchmarks on Node 22, 24 and 26 after the Test matrix succeeds, without rebuilding sources. Vitest prints results in the job log and saves a JSON artifact.
 
 ## License
 

@@ -1,3 +1,4 @@
+import type { RpcError } from '@ydbjs/grpc'
 import { type MessageJsonType, toJson } from '@bufbuild/protobuf'
 import { type IssueMessage, IssueMessageSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
 
@@ -116,4 +117,26 @@ export class CommitError extends Error {
 				idempotent)
 		)
 	}
+}
+
+export class TransactionCompletionError extends Error {
+	readonly committed = true
+
+	constructor(cause: unknown) {
+		super('Transaction committed, but its completion hook failed.', { cause })
+		this.name = 'TransactionCompletionError'
+	}
+}
+
+export function isServiceError(error: unknown): error is RpcError {
+	return (
+		error instanceof Error &&
+		'code' in error &&
+		typeof error.code === 'number' &&
+		'details' in error &&
+		typeof error.details === 'string' &&
+		'metadata' in error &&
+		error.metadata !== null &&
+		typeof error.metadata === 'object'
+	)
 }

@@ -6,9 +6,8 @@ import {
 	DiscoveryServiceDefinition,
 	ListEndpointsResponseSchema,
 	ListEndpointsResultSchema,
+	WhoAmIResponseSchema,
 } from '@ydbjs/api/discovery'
-import { Driver } from '@ydbjs/core'
-import { createServer } from 'nice-grpc'
 import { context, propagation, trace } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import {
@@ -16,12 +15,9 @@ import {
 	W3CBaggagePropagator,
 	W3CTraceContextPropagator,
 } from '@opentelemetry/core'
-import {
-	BasicTracerProvider,
-	InMemorySpanExporter,
-	SimpleSpanProcessor,
-} from '@opentelemetry/sdk-trace-base'
-import type { ClientMiddleware, MethodDescriptor } from 'nice-grpc'
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
+import { Driver, addMetadataHook } from '@ydbjs/core'
+import { type Metadata, Server } from '@ydbjs/grpc'
 import { afterEach, beforeAll, expect, test } from 'vitest'
 
 import { propagator } from '../src/propagation.ts'
@@ -29,8 +25,8 @@ import { propagator } from '../src/propagation.ts'
 let exporter = new InMemorySpanExporter()
 
 beforeAll(() => {
-	let provider = new BasicTracerProvider({
-		spanProcessors: [new SimpleSpanProcessor(exporter)],
+	let provider = new TracerProvider({
+		spanProcessors: [new SimpleSpanProcessor({ exporter })],
 	})
 	trace.setGlobalTracerProvider(provider)
 	propagation.setGlobalPropagator(
@@ -43,40 +39,45 @@ beforeAll(() => {
 
 afterEach(() => exporter.reset())
 
-// Drive a middleware like nice-grpc does at runtime: pump the generator,
-// ignore yields, capture the options handed to call.next.
-async function drive(
-	mw: ClientMiddleware,
-	options: Record<string, unknown>
-): Promise<Record<string, unknown>> {
-	let seen: Record<string, unknown> | undefined
-	let call = {
-		method: { path: '/test/method' } as unknown as MethodDescriptor,
-		request: undefined,
-		async *next(_req: unknown, opts: Record<string, unknown>) {
-			seen = opts
-			yield undefined
+// A loopback server records the actual headers sent by Driver without requiring tracing support in YDB.
+async function driveThroughRealDriver(signal: AbortSignal): Promise<Metadata> {
+	using _ = addMetadataHook(propagator)
+
+	using server = new Server()
+	let received: Metadata | undefined
+
+	server.add(DiscoveryServiceDefinition, {
+		async listEndpoints(_request, callContext) {
+			received = callContext.metadata
+			return create(ListEndpointsResponseSchema, {})
 		},
+		async whoAmI() {
+			return create(WhoAmIResponseSchema, {})
+		},
+	})
+
+	let port = await server.listen('127.0.0.1:0')
+	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
+		'ydb.sdk.enable_discovery': false,
+	})
+
+	let client = driver.createClient(DiscoveryServiceDefinition)
+	await client.listEndpoints({ database: driver.database }, { signal })
+
+	if (!received) {
+		throw new Error('listEndpoints was not invoked')
 	}
 
-	let gen = (mw as any)(call, options) as AsyncGenerator
-	for await (let chunk of gen) void chunk
-
-	if (!seen) {
-		throw new Error('call.next was not invoked')
-	}
-
-	return seen
+	return received
 }
 
-test('injects traceparent into metadata when a span is active', async () => {
+test('injects traceparent into metadata when a span is active', async (tc) => {
 	let tracer = trace.getTracer('test')
 	let span = tracer.startSpan('outer')
 	let traceparent: string | undefined
 	await context.with(trace.setSpan(context.active(), span), async () => {
-		let opts = await drive(propagator, {})
-		let m = opts.metadata as { get(k: string): string | undefined }
-		traceparent = m.get('traceparent')
+		let received = await driveThroughRealDriver(tc.signal)
+		traceparent = String(received['traceparent'])
 	})
 	span.end()
 
@@ -84,54 +85,93 @@ test('injects traceparent into metadata when a span is active', async () => {
 	expect(traceparent).toContain(span.spanContext().traceId)
 })
 
-test('skips traceparent when no span is active', async () => {
-	let opts = await drive(propagator, {})
-	let m = opts.metadata as { get(k: string): string | undefined }
-	expect(m.get('traceparent')).toBeUndefined()
+test('propagates trace context and baggage together', async (tc) => {
+	let span = trace.getTracer('test').startSpan('outer')
+	let baggage = propagation.createBaggage({ tenant: { value: 'example' } })
+	let parent = propagation.setBaggage(trace.setSpan(context.active(), span), baggage)
+
+	try {
+		let received = await context.with(parent, () => driveThroughRealDriver(tc.signal))
+
+		expect(received['traceparent']).toContain(span.spanContext().traceId)
+		expect(received['baggage']).toBe('tenant=example')
+	} finally {
+		span.end()
+	}
 })
 
-test('preserves existing metadata entries alongside traceparent', async () => {
+test('skips traceparent when no span is active', async (tc) => {
+	let received = await driveThroughRealDriver(tc.signal)
+	expect(received['traceparent']).toBeUndefined()
+})
+
+test('preserves existing metadata entries alongside traceparent', async (tc) => {
 	let tracer = trace.getTracer('test')
 	let span = tracer.startSpan('outer')
-	let pre = new Map<string, string>([['x-ydb-database', '/local']])
-	let m: { get(k: string): string | undefined } | undefined
+	let received: Metadata | undefined
 	await context.with(trace.setSpan(context.active(), span), async () => {
-		let opts = await drive(propagator, { metadata: pre })
-		m = opts.metadata as { get(k: string): string | undefined }
+		received = await driveThroughRealDriver(tc.signal)
 	})
 	span.end()
 
-	expect(m!.get('x-ydb-database')).toBe('/local')
-	expect(m!.get('traceparent')).toBeDefined()
+	expect(received!['x-ydb-database']).toBe('/local')
+	expect(received!['traceparent']).toBeDefined()
+})
+
+test('metadata hook leaves caller metadata unchanged', async (tc) => {
+	using server = new Server()
+	let receivedTrace: Metadata[string] | undefined
+	server.add(DiscoveryServiceDefinition, {
+		async whoAmI(_request, callContext) {
+			receivedTrace = callContext.metadata['traceparent']
+			return create(WhoAmIResponseSchema, {})
+		},
+	})
+	let port = await server.listen('127.0.0.1:0')
+	using _ = addMetadataHook(propagator)
+	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
+		'ydb.sdk.enable_discovery': false,
+	})
+	let client = driver.createClient(DiscoveryServiceDefinition)
+	let metadata = { 'x-existing': 'caller-value' }
+	let span = trace.getTracer('test').startSpan('outer')
+
+	try {
+		await context.with(trace.setSpan(context.active(), span), () =>
+			client.whoAmI({}, { metadata, signal: tc.signal })
+		)
+	} finally {
+		span.end()
+		client.close()
+	}
+
+	expect(receivedTrace).toContain(span.spanContext().traceId)
+	expect(metadata).toEqual({ 'x-existing': 'caller-value' })
 })
 
 test.for([false, true])(
 	'propagates the active SDK span during discovery with outer span=%s',
 	async (withParent, tc) => {
-		let server = createServer()
-		tc.onTestFinished(() => server.forceShutdown())
+		using server = new Server()
 		let traceparent: string | undefined
 		let baggage: string | undefined
 		let port = 0
-		server.add(
-			{ listEndpoints: DiscoveryServiceDefinition.listEndpoints },
-			{
-				async listEndpoints(_request, call) {
-					traceparent = call.metadata.get('traceparent') as string | undefined
-					baggage = call.metadata.get('baggage') as string | undefined
-					let result = create(ListEndpointsResultSchema, {
-						endpoints: [{ nodeId: 1, address: '127.0.0.1', port }],
-					})
-					return create(ListEndpointsResponseSchema, {
-						operation: {
-							ready: true,
-							status: StatusIds_StatusCode.SUCCESS,
-							result: anyPack(ListEndpointsResultSchema, result),
-						},
-					})
-				},
-			}
-		)
+		server.add(DiscoveryServiceDefinition, {
+			async listEndpoints(_request, call) {
+				traceparent = call.metadata.traceparent as string | undefined
+				baggage = call.metadata.baggage as string | undefined
+				let result = create(ListEndpointsResultSchema, {
+					endpoints: [{ nodeId: 1, address: '127.0.0.1', port }],
+				})
+				return create(ListEndpointsResponseSchema, {
+					operation: {
+						ready: true,
+						status: StatusIds_StatusCode.SUCCESS,
+						result: anyPack(ListEndpointsResultSchema, result),
+					},
+				})
+			},
+		})
 		port = await server.listen('127.0.0.1:0')
 		let outer = withParent ? trace.getTracer('test').startSpan('outer') : undefined
 		let base = outer ? trace.setSpan(context.active(), outer) : context.active()
@@ -159,19 +199,3 @@ test.for([false, true])(
 		expect(baggage).toBe('region=west')
 	}
 )
-
-test('leaves readonly caller options and metadata untouched', async () => {
-	let metadata = new Map([['x-fixture', 'original']])
-	let options = Object.freeze({ metadata })
-	let span = trace.getTracer('test').startSpan('outer')
-	try {
-		let forwarded = await context.with(trace.setSpan(context.active(), span), () =>
-			drive(propagator, options)
-		)
-		expect(forwarded).not.toBe(options)
-		expect(options.metadata).toBe(metadata)
-		expect([...metadata.entries()]).toEqual([['x-fixture', 'original']])
-	} finally {
-		span.end()
-	}
-})

@@ -2,7 +2,7 @@ import { EventEmitter, once } from 'node:events'
 import { FakeEmbeddings } from '@langchain/core/utils/testing'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
-import type { QueryClient } from '@ydbjs/query/client'
+import type { QueryClient } from '@ydbjs/query'
 import { expect, test, vi } from 'vitest'
 
 import { YDBVectorStore } from './index.ts'
@@ -45,7 +45,7 @@ test('a closing store stops new embedding requests before table initialization',
 	await expect(store.similaritySearch('text')).rejects.toThrow('Store is closed.')
 	await expect(store.similaritySearchWithScore('text')).rejects.toThrow('Store is closed.')
 	await closing
-	await expect(store.addDocuments([])).resolves.toEqual([])
+	await expect(store.addDocuments([])).rejects.toThrow('Store is closed.')
 	expect(documents).not.toHaveBeenCalled()
 	expect(query).not.toHaveBeenCalled()
 	expect(calls).toEqual([])

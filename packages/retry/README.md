@@ -1,6 +1,6 @@
 # @ydbjs/retry
 
-[![retry coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=retry)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/retry)
+[![retry coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/main/graph/badge.svg?component=retry)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/main/packages/retry)
 
 The `@ydbjs/retry` package provides utilities for implementing retry logic in your applications. It is designed to work seamlessly with YDB services, allowing you to handle transient errors and ensure reliable operations.
 
@@ -80,7 +80,7 @@ const options: RetryConfig = {
 - `onRetry` ((ctx) => void): Hook called before each retry attempt.
 - `signal` (AbortSignal): Optional signal to support cancellation.
 
-Server gRPC `ABORTED` and `RESOURCE_EXHAUSTED` statuses are retryable. The default policy retries gRPC `INTERNAL` and `UNAVAILABLE` only for idempotent operations. Either status can arrive after the server applied the request.
+The default policy does not retry `ProtocolError`, including `MessageSizeError`, because replay does not repair an invalid message or its size limit. Server gRPC `ABORTED` and `RESOURCE_EXHAUSTED` statuses remain retryable. gRPC `INTERNAL`, `UNAVAILABLE`, and HTTP/2 overload resets require `idempotent: true`: these failures do not establish whether the server applied the request.
 
 Aborting `signal` always stops the retry loop without consulting the retry predicate, even when its reason looks retryable. The rejection preserves `signal.reason`, including cancellation during backoff. `onRetry` runs before every subsequent attempt, including attempts with zero backoff.
 

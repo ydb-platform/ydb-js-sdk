@@ -1,6 +1,11 @@
 import type { Driver } from '@ydbjs/core'
-import { type QueryClient as SQLClient, query } from '@ydbjs/query'
-import { QueryClient, type QueryResult, type QueryStream } from '@ydbjs/query/client'
+import {
+	QueryClient,
+	type QueryResult,
+	type QueryStream,
+	type SQLClient,
+	query,
+} from '@ydbjs/query'
 
 type Row = { id: bigint }
 type CountRow = { count: bigint }
@@ -168,8 +173,8 @@ void tagged.do(async (signal) => {
 	// @ts-expect-error SQL tags take a tuple of row types.
 	await tagged<Row>`SELECT id`
 
-	let unbounded: Row[][] = await tagged<Row[]>`SELECT id`
-	void unbounded
+	// @ts-expect-error An unbounded row array does not declare the result-set tuple.
+	await tagged<Row[]>`SELECT id`
 })
 
 void tagged.do(async (signal) => {
@@ -179,6 +184,9 @@ void tagged.do(async (signal) => {
 		.values()
 		.signal(signal)
 
-	let firstRow: unknown[] | undefined = values[0]?.[0]
-	void firstRow
+	let length: 2 = values.length
+	void length
+
+	// @ts-expect-error A two-result tuple has no third result set.
+	void values[2]
 })

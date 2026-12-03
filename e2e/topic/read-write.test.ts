@@ -93,6 +93,7 @@ test('writes and reads concurrently', { timeout: 60_000 }, async (tc) => {
 	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: testProducerName,
+		maxBufferBytes: BigInt(TOTAL_TRAFFIC) + 16n * 1024n * 1024n,
 		maxInflightCount: TOTAL_BATCHES * BATCH_SIZE,
 	})
 
@@ -116,7 +117,7 @@ test('writes and reads concurrently', { timeout: 60_000 }, async (tc) => {
 			}
 			wb += MESSAGE_SIZE * BATCH_SIZE
 		}
-		await writer.flush()
+		await writer.flush(signal)
 	}
 	let read = async () => {
 		let commits: Promise<void>[] = []
@@ -139,7 +140,7 @@ test('writes and reads concurrently', { timeout: 60_000 }, async (tc) => {
 	signal.addEventListener('abort', stop, { once: true })
 	try {
 		await Promise.all([write(), read()])
-		await writer.close()
+		await writer.close(signal)
 		await reader.close()
 		signal.throwIfAborted()
 	} catch (error) {

@@ -1,21 +1,19 @@
-import { createTopicTestServer, writeService } from '../reader/test-server.fixtures.ts'
-import { withResolvers } from '@ydbjs/abortable'
 import type {
 	StreamWriteMessage_InitRequest,
 	StreamWriteMessage_WriteRequest,
 } from '@ydbjs/api/topic'
 import { subscribe, tracingChannel, unsubscribe } from 'node:diagnostics_channel'
 
-import { Codec, type StreamWriteMessage_FromServer } from '@ydbjs/api/topic'
+import { Codec, type StreamWriteMessage_FromServer, TopicServiceDefinition } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
 import { AsyncQueue } from '@ydbjs/fsm/queue'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
 import { expect, test, vi } from 'vitest'
-import { ServerError, Status } from 'nice-grpc'
+import { RpcError, Server, Status } from '@ydbjs/grpc'
 
 import { GZIP_CODEC } from '../codec.ts'
-import { makeFakeTx } from '../reader/reader.fixtures.ts'
+import type { TX } from '../tx.ts'
 import {
 	type WriteStream,
 	failureResponse,
@@ -31,7 +29,26 @@ import type { AckStatus } from './types.ts'
 let bytes = function bytes(...values: number[]): Uint8Array {
 	return new Uint8Array(values)
 }
-
+let makeFakeTx = function makeFakeTx() {
+	let onCommit: ((signal?: AbortSignal) => Promise<void> | void) | undefined
+	let onRollback: ((error: unknown, signal?: AbortSignal) => Promise<void> | void) | undefined
+	let onClose: ((committed: boolean, signal?: AbortSignal) => Promise<void> | void) | undefined
+	let tx = {
+		sessionId: 'tx-session',
+		transactionId: 'tx-1',
+		onCommit: (fn: (signal?: AbortSignal) => Promise<void> | void) => (onCommit = fn),
+		onRollback: (fn: (error: unknown, signal?: AbortSignal) => Promise<void> | void) =>
+			(onRollback = fn),
+		onClose: (fn: (committed: boolean, signal?: AbortSignal) => Promise<void> | void) =>
+			(onClose = fn),
+	} as unknown as TX
+	return {
+		tx,
+		commit: (signal?: AbortSignal): Promise<void> | void => onCommit?.(signal),
+		rollback: (error: unknown): Promise<void> | void => onRollback?.(error),
+		close: (committed: boolean): Promise<void> | void => onClose?.(committed),
+	}
+}
 let collect = function collect<T = unknown>(name: string): { payloads: T[] } & Disposable {
 	let payloads: T[] = []
 	let fn = (message: unknown) => payloads.push(message as T)
@@ -67,10 +84,10 @@ let collectTrace = function collectTrace(
 }
 
 test('assigns auto seqNos at send time and acknowledges a flush', async (tc) => {
-	let initialized = withResolvers<StreamWriteMessage_InitRequest>()
-	let received = withResolvers<StreamWriteMessage_WriteRequest>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let initialized = Promise.withResolvers<StreamWriteMessage_InitRequest>()
+	let received = Promise.withResolvers<StreamWriteMessage_WriteRequest>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -105,8 +122,8 @@ test('assigns auto seqNos at send time and acknowledges a flush', async (tc) => 
 
 test('uses distinct producer identities for independently created default writers', async (tc) => {
 	let producers: string[] = []
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -134,9 +151,9 @@ test('uses distinct producer identities for independently created default writer
 })
 
 test('continues auto seqNo from the recovered server high-water mark', async (tc) => {
-	let received = withResolvers<StreamWriteMessage_WriteRequest>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let received = Promise.withResolvers<StreamWriteMessage_WriteRequest>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -163,8 +180,8 @@ test('continues auto seqNo from the recovered server high-water mark', async (tc
 
 test('buffers writes received before the session is initialized', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -190,8 +207,8 @@ test('buffers writes received before the session is initialized', async (tc) => 
 
 test('resends unacked messages after a transparent reconnect', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -229,15 +246,19 @@ test.for([
 	{ name: 'clean end', error: undefined },
 	{
 		name: 'server deadline',
-		error: new ServerError(Status.DEADLINE_EXCEEDED, 'deadline'),
+		error: Object.assign(new Error('deadline'), {
+			code: Status.DEADLINE_EXCEEDED,
+			details: 'deadline',
+			metadata: {},
+		}),
 	},
 	{ name: 'server timeout', error: new YDBError(StatusIds_StatusCode.TIMEOUT, []) },
 	{ name: 'expired session', error: new YDBError(StatusIds_StatusCode.SESSION_EXPIRED, []) },
 	{ name: 'indeterminate result', error: new YDBError(StatusIds_StatusCode.UNDETERMINED, []) },
 ])('preserves the pending flush across $name', async ({ error }, tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -284,8 +305,8 @@ test.for([
 
 test('resolves a pending flush when a reconnect deduplicates all inflight messages', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -344,8 +365,8 @@ test('resolves a pending flush when a reconnect deduplicates all inflight messag
 
 test('does not replay an acknowledged write after the stream disconnects', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -414,8 +435,8 @@ test('rejects a non-positive maxBufferBytes', async () => {
 
 test('fails terminally and rejects the flush on a non-retryable error', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -445,8 +466,8 @@ test('fails terminally and rejects the flush on a non-retryable error', async (t
 
 test('drains buffered messages before a graceful close resolves', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -479,8 +500,8 @@ test('drains buffered messages before a graceful close resolves', async (tc) => 
 
 test('rejects pending flush when destroyed', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -525,8 +546,8 @@ test('rejects a non-increasing manual seqNo', async () => {
 
 test('throws synchronously when a write would exceed maxBufferBytes', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -554,8 +575,8 @@ test('throws synchronously when a write would exceed maxBufferBytes', async (tc)
 
 test('reclaims buffer budget once acknowledgments free bytes', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -588,8 +609,8 @@ test('reclaims buffer budget once acknowledgments free bytes', async (tc) => {
 
 test('publishes opened, session, and acknowledgment diagnostics events', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -655,8 +676,8 @@ test('counts acknowledgment statuses only when diagnostics have subscribers', ()
 
 test('emits a flush tracing span', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -687,8 +708,8 @@ test('emits a flush tracing span', async (tc) => {
 
 test('invokes the onAck callback for every acknowledged message', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -728,8 +749,8 @@ test('invokes the onAck callback for every acknowledged message', async (tc) => 
 
 test('surfaces a non-retryable failure during connect as a terminal error', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -756,8 +777,8 @@ test('surfaces a non-retryable failure during connect as a terminal error', asyn
 
 test('keeps draining a graceful close across a mid-close reconnect', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -796,8 +817,8 @@ test('keeps draining a graceful close across a mid-close reconnect', async (tc) 
 
 test('publishes a reconnecting diagnostics event on a retryable disconnect', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -829,8 +850,8 @@ test('publishes a reconnecting diagnostics event on a retryable disconnect', asy
 
 test('closes gracefully via async disposal', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -870,9 +891,9 @@ test('closes gracefully via async disposal', async (tc) => {
 })
 
 test('tags writes with the transaction identity', async (tc) => {
-	let received = withResolvers<StreamWriteMessage_WriteRequest>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let received = Promise.withResolvers<StreamWriteMessage_WriteRequest>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -901,8 +922,8 @@ test('tags writes with the transaction identity', async (tc) => {
 
 test('reconnects after a mid-stream network error', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -922,7 +943,7 @@ test('reconnects after a mid-stream network error', async (tc) => {
 
 	writer.write(bytes(1))
 	await nextRequest(first.requests, 'writeRequest')
-	first.responses.fail(new ServerError(Status.UNAVAILABLE, 'Connection lost'))
+	first.responses.fail(new RpcError(Status.UNAVAILABLE, 'Connection lost'))
 
 	let second: WriteStream = (await streams.take(tc.signal)).value
 	await nextRequest(second.requests, 'initRequest')
@@ -938,8 +959,8 @@ test('reconnects after a mid-stream network error', async (tc) => {
 
 test('tears down the underlying stream on destroy', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -964,8 +985,8 @@ test('tears down the underlying stream on destroy', async (tc) => {
 
 test('tears down the underlying stream after a graceful close', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -995,8 +1016,8 @@ test('tears down the underlying stream after a graceful close', async (tc) => {
 
 test('rejects writes and flushes after close, and a second close is a no-op', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1021,9 +1042,9 @@ test('rejects writes and flushes after close, and a second close is a no-op', as
 	await writer.close()
 })
 test('compresses the payload with a non-RAW codec and reports the uncompressed size', async (tc) => {
-	let received = withResolvers<StreamWriteMessage_WriteRequest>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let received = Promise.withResolvers<StreamWriteMessage_WriteRequest>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -1054,8 +1075,8 @@ test('compresses the payload with a non-RAW codec and reports the uncompressed s
 
 test('throws on write() issued during a graceful close', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1085,8 +1106,8 @@ test('throws on write() issued during a graceful close', async (tc) => {
 
 test('rejects close() when the drain fails terminally (no silent data loss)', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1127,8 +1148,8 @@ test('rejects mixing partitionId and messageGroupId', async () => {
 
 test('resends unacked manual-seqNo messages after a reconnect', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1162,8 +1183,8 @@ test('resends unacked manual-seqNo messages after a reconnect', async (tc) => {
 
 test('holds the closing drain until init recovers the seqNo high-water mark', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1205,8 +1226,8 @@ test('holds the closing drain until init recovers the seqNo high-water mark', as
 
 test('rejects close and flush when the gated drain times out before any init', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1242,8 +1263,8 @@ test('rejects close and flush when the gated drain times out before any init', a
 
 test('invokes onAck for messages acknowledged during graceful close', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1284,8 +1305,8 @@ test('invokes onAck for messages acknowledged during graceful close', async (tc)
 
 test('invokes onAck exactly once per message across a mid-close reconnect drain', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1335,8 +1356,8 @@ test('invokes onAck exactly once per message across a mid-close reconnect drain'
 
 test('resolves a pending flush when close drains the buffer successfully', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1370,8 +1391,8 @@ test('resolves a pending flush when close drains the buffer successfully', async
 
 test('resolves a flush issued after close() once the closing drain completes', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1415,8 +1436,8 @@ test('renders the tx distinction in the inspect tag', () => {
 
 test('flushes and closes when the transaction commits', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1447,8 +1468,8 @@ test('flushes and closes when the transaction commits', async (tc) => {
 
 test('destroys the writer when the transaction rolls back', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1477,8 +1498,8 @@ test('destroys the writer when the transaction rolls back', async (tc) => {
 
 test('destroys the writer when the transaction closes without commit', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1506,8 +1527,8 @@ test('destroys the writer when the transaction closes without commit', async (tc
 
 test('keeps running when the transaction closes after commit', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1532,8 +1553,8 @@ test('keeps running when the transaction closes after commit', async (tc) => {
 
 test('rejects a pending flush when the caller aborts the signal', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1562,8 +1583,8 @@ test('rejects a pending flush when the caller aborts the signal', async (tc) => 
 
 test('rejects a flush immediately when the signal is already aborted', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1590,8 +1611,8 @@ test('rejects a flush immediately when the signal is already aborted', async (tc
 
 test('rejects a close when the caller aborts the signal', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1620,8 +1641,8 @@ test('rejects a close when the caller aborts the signal', async (tc) => {
 
 test('ignores destroy after a graceful close', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1646,8 +1667,8 @@ test('ignores destroy after a graceful close', async (tc) => {
 
 test('rejects writes and flushes after destroy', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1674,8 +1695,8 @@ test('rejects writes and flushes after destroy', async (tc) => {
 
 test('rethrows and destroys on async disposal when the drain fails', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1703,9 +1724,9 @@ test('rethrows and destroys on async disposal when the drain fails', async (tc) 
 })
 test('coalesces update-token requests until one is acknowledged', async (tc) => {
 	let tokens: string[] = []
-	let firstToken = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let firstToken = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -1734,8 +1755,8 @@ test('coalesces update-token requests until one is acknowledged', async (tc) => 
 
 test('keeps a later flush pending until its preceding write is acknowledged', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1769,9 +1790,9 @@ test('keeps a later flush pending until its preceding write is acknowledged', as
 })
 
 test('rejects an invalid date before accepting the write and remains usable', async (tc) => {
-	let received = withResolvers<StreamWriteMessage_WriteRequest>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let received = Promise.withResolvers<StreamWriteMessage_WriteRequest>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -1801,8 +1822,8 @@ test('rejects an invalid date before accepting the write and remains usable', as
 
 test('charges payload and metadata bytes and restores capacity after acknowledgment', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1832,9 +1853,9 @@ test('charges payload and metadata bytes and restores capacity after acknowledgm
 })
 
 test('reserves compressed payload bytes together with metadata', async (tc) => {
-	let received = withResolvers<StreamWriteMessage_WriteRequest>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let received = Promise.withResolvers<StreamWriteMessage_WriteRequest>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -1872,8 +1893,8 @@ test('reserves compressed payload bytes together with metadata', async (tc) => {
 
 test('restores payload and metadata budget when reconnect initialization acknowledges a message', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1914,8 +1935,8 @@ test.for([
 	'validates the 4096-byte metadata limit with $name keys before admission',
 	async ({ sizes }, tc) => {
 		let streams = new AsyncQueue<WriteStream>()
-		using server = createTopicTestServer()
-		server.add(writeService, {
+		using server = new Server()
+		server.add(TopicServiceDefinition, {
 			async *streamWrite(input, { signal }) {
 				using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 				streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1961,8 +1982,8 @@ test.for([
 
 test('keeps auto numbering available after rejecting a metadata reservation', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -1994,8 +2015,8 @@ test.for([0n, -1n, 1n << 63n])(
 	'keeps auto numbering available after rejecting seqNo %s',
 	async (seqNo, tc) => {
 		let streams = new AsyncQueue<WriteStream>()
-		using server = createTopicTestServer()
-		server.add(writeService, {
+		using server = new Server()
+		server.add(TopicServiceDefinition, {
 			async *streamWrite(input, { signal }) {
 				using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 				streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -2034,8 +2055,8 @@ test('retains falsy destruction reasons on close and flush', async () => {
 
 test('sends full in-flight windows without waiting for the flush interval', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -2073,8 +2094,8 @@ test.for(['before', 'after'])(
 	'preserves manual flush results when the first write arrives %s init',
 	async (timing, tc) => {
 		let streams = new AsyncQueue<WriteStream>()
-		using server = createTopicTestServer()
-		server.add(writeService, {
+		using server = new Server()
+		server.add(TopicServiceDefinition, {
 			async *streamWrite(input, { signal }) {
 				using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 				streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -2123,8 +2144,8 @@ test.for(['before', 'after'])(
 
 test('waits for every reconnect init before sending a closing drain', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -2167,8 +2188,8 @@ test('waits for every reconnect init before sending a closing drain', async (tc)
 
 test('sends a count-full batch before the interval expires', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -2206,8 +2227,8 @@ test('sends a count-full batch before the interval expires', async (tc) => {
 
 test('sends a byte-full batch when the next message cannot fit', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer({ 'grpc.max_receive_message_length': 32 * 1024 * 1024 })
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -2255,8 +2276,8 @@ test('sends a byte-full batch when the next message cannot fit', async (tc) => {
 
 test('flush and close send a partial batch without waiting for its interval', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -2292,8 +2313,8 @@ test('flush and close send a partial batch without waiting for its interval', as
 
 test('handles a rejected async onAck without delaying flush', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -2305,7 +2326,7 @@ test('handles a rejected async onAck without delaying flush', async (tc) => {
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
-	let observer = withResolvers<void>()
+	let observer = Promise.withResolvers<void>()
 	using writer = createTopicWriter(driver, {
 		topic: '/t',
 		producer: 'p',
@@ -2336,8 +2357,8 @@ test.for([
 	'settles each flush at its captured write boundary ($mode, $recovery)',
 	async ({ mode, recovery }, tc) => {
 		let streams = new AsyncQueue<WriteStream>()
-		using server = createTopicTestServer()
-		server.add(writeService, {
+		using server = new Server()
+		server.add(TopicServiceDefinition, {
 			async *streamWrite(input, { signal }) {
 				using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 				streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })

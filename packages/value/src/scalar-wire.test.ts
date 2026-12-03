@@ -1,5 +1,4 @@
 import { fromBinary, toBinary } from '@bufbuild/protobuf'
-import { TZDate } from '@date-fns/tz'
 import * as Ydb from '@ydbjs/api/value'
 import { test } from 'vitest'
 
@@ -25,7 +24,9 @@ test('encodes Interval microseconds as signed 64-bit values', (t) => {
 			value: Ydb.Type_PrimitiveTypeId.INTERVAL,
 		})
 		t.expect(wire.value).toEqual({ case: 'int64Value', value: BigInt(microseconds) })
-		t.expect(toJs(fromYdb(wire, value.type.encode()))).toBe(microseconds)
+		let duration = toJs(fromYdb(wire, value.type.encode())) as Temporal.Duration
+		t.expect(duration).toBeInstanceOf(Temporal.Duration)
+		t.expect(new Interval(duration).value).toBe(microseconds)
 	}
 })
 
@@ -45,7 +46,16 @@ test('rejects Interval inputs that cannot represent exact microseconds', (t) => 
 
 test('encodes TzTimestamp fractions with their original millisecond precision', (t) => {
 	for (let milliseconds of [0, 1, 10, 99, 100, 999]) {
-		let date = TZDate.tz('UTC', 2025, 0, 1, 12, 34, 56, milliseconds)
+		let date = Temporal.ZonedDateTime.from({
+			timeZone: 'UTC',
+			year: 2025,
+			month: 1,
+			day: 1,
+			hour: 12,
+			minute: 34,
+			second: 56,
+			millisecond: milliseconds,
+		})
 		let value = new TzTimestamp(date)
 		let wire = fromBinary(Ydb.ValueSchema, toBinary(Ydb.ValueSchema, value.encode()))
 
@@ -57,7 +67,7 @@ test('encodes TzTimestamp fractions with their original millisecond precision', 
 })
 
 test('encodes TzTimestamp using the value timezone', (t) => {
-	let date = TZDate.tz('Asia/Tokyo', 2025, 0, 1, 0, 0, 0, 1)
+	let date = Temporal.ZonedDateTime.from('2025-01-01T00:00:00.001[Asia/Tokyo]')
 	let wire = new TzTimestamp(date).encode()
 
 	t.expect(wire.value).toEqual({

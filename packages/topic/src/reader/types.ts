@@ -52,7 +52,7 @@ export type TopicReaderOptions = {
 	codecMap?: CodecMap
 
 	// Initial server read-credit window. The server may exceed it for an oversized
-	// message; consumed response bytes are granted back exactly. The v6 reader factories default to 4 MiB.
+	// message; consumed response bytes are granted back exactly. Default 8MiB.
 	maxBufferBytes?: bigint
 
 	// How often to refresh the auth token on the stream. Default 60s.

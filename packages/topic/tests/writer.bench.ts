@@ -6,7 +6,6 @@ import {
 import { afterAll, beforeAll, expect, inject, test } from 'vitest'
 
 import { create } from '@bufbuild/protobuf'
-import { abortable } from '@ydbjs/abortable'
 import { Driver } from '@ydbjs/core'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { type TopicWriter, createTopicWriter } from '../src/writer/index.ts'
@@ -80,7 +79,7 @@ async function teardown() {
 }
 
 test('16KiB', async ({ bench, signal }) => {
-	let acknowledged: bigint | undefined
+	let acknowledged = 0n
 	await bench('write 128MiB', async () => {
 		let MESSAGE_SIZE = 16 * 1024
 		let payload = new Uint8Array(MESSAGE_SIZE)
@@ -89,14 +88,14 @@ test('16KiB', async ({ bench, signal }) => {
 			writer.write(payload)
 		}
 
-		acknowledged = await abortable(signal, writer.flush())
+		acknowledged = await writer.flush(signal)
 	}).run({ ...timing, setup: () => setup(signal) })
 
 	expect(acknowledged).toBeGreaterThan(0n)
 })
 
 test('64KiB', async ({ bench, signal }) => {
-	let acknowledged: bigint | undefined
+	let acknowledged = 0n
 	await bench('write 128MiB', async () => {
 		let MESSAGE_SIZE = 64 * 1024
 		let payload = new Uint8Array(MESSAGE_SIZE)
@@ -105,14 +104,14 @@ test('64KiB', async ({ bench, signal }) => {
 			writer.write(payload)
 		}
 
-		acknowledged = await abortable(signal, writer.flush())
+		acknowledged = await writer.flush(signal)
 	}).run({ ...timing, setup: () => setup(signal) })
 
 	expect(acknowledged).toBeGreaterThan(0n)
 })
 
 test('256KiB', async ({ bench, signal }) => {
-	let acknowledged: bigint | undefined
+	let acknowledged = 0n
 	await bench('write 128MiB', async () => {
 		let MESSAGE_SIZE = 256 * 1024
 		let payload = new Uint8Array(MESSAGE_SIZE)
@@ -121,14 +120,14 @@ test('256KiB', async ({ bench, signal }) => {
 			writer.write(payload)
 		}
 
-		acknowledged = await abortable(signal, writer.flush())
+		acknowledged = await writer.flush(signal)
 	}).run({ ...timing, setup: () => setup(signal) })
 
 	expect(acknowledged).toBeGreaterThan(0n)
 })
 
 test('1MiB', async ({ bench, signal }) => {
-	let acknowledged: bigint | undefined
+	let acknowledged = 0n
 	await bench('write 128MiB', async () => {
 		let MESSAGE_SIZE = 1 * 1024 * 1024
 		let payload = new Uint8Array(MESSAGE_SIZE)
@@ -137,7 +136,7 @@ test('1MiB', async ({ bench, signal }) => {
 			writer.write(payload)
 		}
 
-		acknowledged = await abortable(signal, writer.flush())
+		acknowledged = await writer.flush(signal)
 	}).run({ ...timing, setup: () => setup(signal) })
 
 	expect(acknowledged).toBeGreaterThan(0n)

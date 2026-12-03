@@ -7,9 +7,9 @@ title: Topic — Semantics
 ## Reader
 
 - Streaming model: the server sends message batches over active partition sessions.
-- `read({ limit, waitMs, signal })` — async iterator of batches;
-  - `limit` caps the total messages returned by this `read()` iterator.
-  - `waitMs` sets the idle window. Each empty window yields `[]` and reading continues.
+- `read({ limit, batchWindowMs, signal })` — async iterator of batches;
+  - `limit` — max messages per iteration (no limit by default).
+  - `batchWindowMs` — max time to accumulate a batch before yielding; empty batch on an idle topic.
   - `signal` — cancel waiting/reading.
 - Commits: `commit(batch|msg)` — acknowledge processing on the server.
 - Hooks:
@@ -29,14 +29,14 @@ Resilience:
 
 ## Writer
 
-- `write(payload)` — buffer a message; returns `seqNo`.
-- `flush()` — send the buffer to the server; returns last `seqNo`.
+- `write(payload)` — buffer a message; returns `void`. The final `seqNo` arrives via `flush()` or `onAck`.
+- `flush()` — send the buffer to the server; returns the last acknowledged `seqNo`.
 - `onAck(seqNo, status)` — write acknowledgement notifications.
 - Limits: `maxBufferBytes`, `maxInflightCount`, `flushIntervalMs`.
-- Stream‑level retries with configurable strategy (`retryConfig`).
+- Stream‑level transparent reconnect (exponential backoff + jitter); unbounded by default (retries forever, waiting for the server/topic), bounded by `recoveryWindowMs` when set.
 
 ## Transactions
 
 - TxReader: tracks read offsets and sends `updateOffsetsInTransaction` on tx commit.
 - TxWriter: awaits `flush` before commit (via `tx.onCommit`).
-- No `using`; lifecycle managed by transaction hooks.
+- `using` is optional (both implement `AsyncDisposable`/`Disposable`); lifecycle is managed by transaction hooks.

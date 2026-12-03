@@ -57,7 +57,6 @@
 		"test": "vitest --run",
 		"test:unit": "vitest --run --project uni",
 		"test:int": "vitest --run --project int",
-		"attw": "attw --pack --profile esm-only",
 		"check:surface": "node scripts/check-package-surface.mjs"
 	},
 	"dependencies": {
@@ -73,7 +72,7 @@
 		"drizzle-orm": "^0.45.4"
 	},
 	"engines": {
-		"node": ">=20.19.0",
+		"node": "^22.23.5 || ^24.22.3 || >=26.13.1",
 		"npm": ">=10"
 	},
 	"engineStrict": true

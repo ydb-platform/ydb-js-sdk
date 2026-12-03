@@ -1,5 +1,5 @@
 import { SQL, type SQLWrapper, sql as yql } from 'drizzle-orm/sql/sql'
-import { dateFromDriver, datetimeFromDriver, timestampFromDriver } from '../temporal.js'
+import { dateFromDriver } from '../temporal.js'
 
 // Current UTC clock readings. These are constant within a query — every call
 // site receives the same value — so they're safe to use multiple times in one
@@ -9,11 +9,11 @@ export function currentUtcDate(): SQL<Date> {
 }
 
 export function currentUtcDatetime(): SQL<Date> {
-	return yql`CurrentUtcDatetime()`.mapWith(datetimeFromDriver)
+	return yql`CurrentUtcDatetime()`.mapWith(dateFromDriver)
 }
 
 export function currentUtcTimestamp(): SQL<Date> {
-	return yql`CurrentUtcTimestamp()`.mapWith(timestampFromDriver)
+	return yql`CurrentUtcTimestamp()`.mapWith(dateFromDriver)
 }
 
 function joinKeys(keys: readonly SQLWrapper[]): SQL {

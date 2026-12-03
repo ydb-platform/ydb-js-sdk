@@ -1,4 +1,4 @@
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { getEventListeners } from 'node:events'
 import type { StreamReadMessage_FromClient } from '@ydbjs/api/topic'
@@ -6,7 +6,7 @@ import { Driver } from '@ydbjs/core'
 
 import { expect, test, vi } from 'vitest'
 
-import { createTopicReader } from './reader.ts'
+import { createTopicReader } from './index.ts'
 import {
 	initResponse,
 	makeFakeTopicDriver,
@@ -319,8 +319,8 @@ async function primeStream(
 // The fake isolates a hook completion after synchronous teardown from network cancellation.
 test('ignores a hook that resolves after the reader is destroyed', async (tc) => {
 	let { driver, waitForNextStream } = makeFakeTopicDriver()
-	let hookGate = withResolvers<void>()
-	let hookStarted = withResolvers<void>()
+	let hookGate = Promise.withResolvers<void>()
+	let hookStarted = Promise.withResolvers<void>()
 	let unhandled: unknown[] = []
 	let onUnhandled = (reason: unknown) => {
 		unhandled.push(reason)
@@ -367,7 +367,7 @@ test('answers a re-granted partition exactly once when the previous stream hook 
 		topic: '/t',
 		consumer: 'c',
 		onPartitionSessionStart: () => {
-			let d = withResolvers<void>()
+			let d = Promise.withResolvers<void>()
 			calls.push(d)
 			return d.promise.then(() => undefined)
 		},

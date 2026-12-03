@@ -29,29 +29,15 @@ export interface TransitionRuntime<S, E extends MachineEvent, O> {
 	dispatch(event: E): void
 }
 
-/** Runtime handle passed to an effect handler. */
-export interface EffectRuntime<S, E extends MachineEvent, O> extends TransitionRuntime<S, E, O> {
-	/**
-	 * Gracefully drains pending events. Awaiting close here waits for the current effect.
-	 * @deprecated Dispatch an event and return `final` from its transition.
-	 */
-	close(reason?: unknown): Promise<void>
-	/**
-	 * Immediately halts the machine and drops pending events.
-	 * @deprecated Throw on an unrecoverable error or call destroy on the owning MachineRuntime.
-	 */
-	destroy(reason?: unknown): Promise<void>
-	/**
-	 * Ingestion stops when the machine closes or the returned handle is disposed.
-	 * @throws If the machine is already closed or destroyed.
-	 * @deprecated Start ingestion on the MachineRuntime returned by createMachineRuntime.
-	 */
-	ingest<T>(
-		source: AsyncIterable<T>,
-		map: (input: T) => E | null,
-		signal?: AbortSignal
-	): IngestHandle
-}
+/**
+ * Runtime handle passed to {@link EffectHandler}.
+ *
+ * Identical to {@link TransitionRuntime}: hooks have no lifecycle access by design.
+ * A machine terminates by returning {@link TransitionResult.final} from a transition;
+ * an effect that hits an unrecoverable error `throw`s, which destroys the machine and
+ * fails the output iterator with that error.
+ */
+export interface EffectRuntime<S, E extends MachineEvent, O> extends TransitionRuntime<S, E, O> {}
 
 /**
  * Value returned by a {@link TransitionFn} to describe what should happen next.
@@ -67,6 +53,10 @@ export type TransitionResult<S, FX extends MachineEffect> = {
 	 * machine seals its output stream right after this transition's effects complete
 	 * (events already queued still drain first — a terminal state ignores them).
 	 * `reason` lands on {@link MachineRuntime.signal}'s abort reason.
+	 *
+	 * Termination is a property of the state machine, so it is declared here — hooks
+	 * have no lifecycle access; an effect that hits an unrecoverable error `throw`s,
+	 * which destroys the machine and fails the output iterator with that error.
 	 */
 	final?: { reason?: unknown }
 	/** List of effects to execute after the state is updated. */
@@ -105,7 +95,7 @@ export type TransitionFn<
  *
  * @param ctx - Merged context: logical flags (`LC`) and runtime resources (`RC`) combined.
  * @param effect - The effect descriptor returned by the transition.
- * @param runtime - Full runtime handle, including lifecycle operations.
+ * @param runtime - Restricted handle for reading state, emitting outputs, and dispatching events.
  */
 export type EffectHandler<
 	S,
@@ -186,7 +176,7 @@ export type RuntimeOptions<
 	effects: EffectHandlers<S, LC, RC, E, FX, O>
 }
 
-/** Handle returned by {@link MachineRuntime.ingest} and {@link EffectRuntime.ingest} — dispose to stop ingestion. */
+/** Handle returned by {@link MachineRuntime.ingest} — dispose to stop ingestion. */
 export interface IngestHandle extends AsyncDisposable {}
 
 /**

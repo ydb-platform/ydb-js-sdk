@@ -1,6 +1,6 @@
 # @ydbjs/coordination
 
-[![coordination coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=coordination)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/coordination)
+[![coordination coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/main/graph/badge.svg?component=coordination)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/main/packages/coordination)
 
 Distributed coordination client for [YDB](https://ydb.tech): semaphores, mutexes, and leader elections built on top of YDB coordination nodes.
 
@@ -20,7 +20,7 @@ Distributed coordination client for [YDB](https://ydb.tech): semaphores, mutexes
 npm install @ydbjs/coordination
 ```
 
-Requires Node.js >= 20.19.
+Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 
 ## Overview
 
