@@ -317,9 +317,7 @@ class YDBVectorIndexConfig {
 /**
  * LangChain vector store backed by YDB. See the package README for usage examples.
  *
- * Uses `@ydbjs/core` (Driver) and `@ydbjs/query/client` (QueryClient) —
- * both are bundled as regular dependencies of this package. Embeddings are
- * stored as packed little-endian `Float32` bytes in a `String` column and
+ * Embeddings are stored as packed little-endian `Float32` bytes in a `String` column and
  * searched with the built-in `Knn::*` UDFs.
  */
 export class YDBVectorStore extends VectorStore {
@@ -498,7 +496,8 @@ export class YDBVectorStore extends VectorStore {
 	 * Embed and store documents.
 	 *
 	 * Embeds each document's `pageContent` with the configured embeddings model,
-	 * then delegates to {@link addVectors}.  Uses `UPSERT` semantics.
+	 * then delegates to {@link addVectors}. Each YDB write batch commits separately.
+	 * Supply stable IDs when retrying a call after a partial write.
 	 *
 	 * @param documents - Documents to embed and store.
 	 * @param options - Optional IDs in document order, taking precedence over Document.id.

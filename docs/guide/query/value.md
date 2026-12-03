@@ -24,22 +24,14 @@ Interpolations inside sql`...` call fromJs automatically; explicit usage is rare
 
 ## Optional (nullable)
 
-In YDB, nullable fields are represented by `Optional<T>`. In JS this is `null`.
+An `Optional<T>` can hold a value of type `T` or be absent. Supply the item type when constructing an absent Optional.
 
 ```ts
-import { Optional } from '@ydbjs/value'
-
-// DON'T: pass bare null — YDB can't infer Optional<T> from JS null
-// await sql`SELECT * FROM users WHERE middle_name = ${null}` // avoid this
-
-// DO: wrap value with Optional carrying the explicit element type
-// Example: middle_name has type Optional<Text>
-import { Optional } from '@ydbjs/value'
+import { Optional } from '@ydbjs/value/optional'
 import { TextType } from '@ydbjs/value/primitive'
-await sql`SELECT * FROM users WHERE middle_name = ${new Optional(null, new TextType())}`
 
-// Explicit Optional when you need to control field type:
-await sql`SELECT * FROM users WHERE age = ${Optional.int32(null)}`
+let middleName = new Optional(null, new TextType())
+await sql`SELECT ${middleName} AS middle_name`
 ```
 
 When generating table parameters from an array of objects, missing fields automatically become Optional in the resulting Struct.
@@ -66,22 +58,18 @@ await sql`INSERT INTO events SELECT * FROM AS_TABLE(${[
 Explicit type construction (when strict control is required):
 
 ```ts
-import { List, Struct, Optional } from '@ydbjs/value'
-import { Int32Type, TextType } from '@ydbjs/value/primitive'
+import { List } from '@ydbjs/value/list'
+import { Optional, OptionalType } from '@ydbjs/value/optional'
+import { Int32, Int32Type, Text, TextType } from '@ydbjs/value/primitive'
+import { Struct, StructType } from '@ydbjs/value/struct'
 
-// Struct<{ id: Int32; name: Optional<Text> }>
-const userType = new Struct({
-  id: new Int32Type(),
-  name: new Optional(null, new TextType()).type, // type only; set value separately
-})
-
-// List<Struct<...>> with values
-const users = new List(
-  new Struct({ id: 1, name: new Optional(null, new TextType()) }, userType.type),
-  new Struct({ id: 2, name: new Optional('Bob', new TextType()) }, userType.type)
+let userType = new StructType(['id', 'name'], [new Int32Type(), new OptionalType(new TextType())])
+let users = new List(
+  new Struct({ id: new Int32(1) }, userType),
+  new Struct({ id: new Int32(2), name: new Optional(new Text('Bob')) }, userType)
 )
 
-await sql`INSERT INTO users SELECT * FROM AS_TABLE(${users})`
+await sql`SELECT * FROM AS_TABLE(${users}) ORDER BY id`
 ```
 
 ## Primitives and special types
@@ -93,6 +81,8 @@ await sql`INSERT INTO t(id, ts, meta) VALUES (${new Uint64(1n)}, ${new Timestamp
 ```
 
 Native JS types (number, string, boolean, Date) with fromJs are typically enough; special classes help enforce format/range.
+
+Use raw mode for `Variant` results, including Variant values inside containers. Call `session.execute(text, parameters, { raw: true })` or `.raw()` on a tagged query. Raw cells preserve the protobuf `Ydb.Value`, and `QueryClient` result-set `columns[].type` preserves the schema.
 
 ## fromJs and toJs
 

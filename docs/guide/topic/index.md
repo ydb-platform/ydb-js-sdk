@@ -41,9 +41,9 @@ await using reader = t.createReader({
 })
 
 for await (const batch of reader.read({ limit: 100, waitMs: 1000 })) {
-  if (!batch.length) continue // periodic tick without blocking the loop
+  if (!batch.length) continue
   // process batch
-  void reader.commit(batch) // fire-and-forget with onCommittedOffset hook
+  await reader.commit(batch)
 }
 ```
 
@@ -80,7 +80,9 @@ await sql.begin(async (tx, signal) => {
   })
 
   for await (const batch of reader.read({ signal })) {
-    // inside tx
+    if (!batch.length) continue
+    // Process one batch inside the transaction.
+    break
   }
 
   const writer = createTopicTxWriter(tx, driver, {
@@ -95,8 +97,11 @@ await sql.begin(async (tx, signal) => {
 ### Writer acks and seqNo {#examples-acks}
 
 ```ts
-await using writer = t.createWriter({ topic: '/Root/my-topic', producer: 'p1' })
-writer.onAck = (seqNo, status) => console.log('ack', seqNo, status)
+await using writer = t.createWriter({
+  topic: '/Root/my-topic',
+  producer: 'p1',
+  onAck: (seqNo, status) => console.log('ack', seqNo, status),
+})
 writer.write(new TextEncoder().encode('hello'))
 await writer.flush()
 ```
@@ -135,7 +140,7 @@ await using reader = t.createReader({
     console.log('partition closed', session.partitionSessionId, 'committed', committed)
   },
   onCommittedOffset: (session, committed) => {
-    // observe commits (useful with fire-and-forget commit())
+    // observe the server-confirmed offset
     console.log('committed', session.partitionSessionId, committed)
   },
 })

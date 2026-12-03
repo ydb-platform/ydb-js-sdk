@@ -4,7 +4,7 @@ import type { Primitive } from '@ydbjs/value/primitive'
 
 function project<T>(id: Type_PrimitiveTypeId, convert: (wrapper: Primitive) => T) {
 	return (value: T | Primitive): T => {
-		// A remote executor may use a separate installation of @ydbjs/value.
+		// Remote executors may return wrappers from another installed copy of the value package.
 		let wrapper = value as Primitive
 		return wrapper?.type?.id === id && typeof wrapper.encode === 'function'
 			? convert(wrapper)

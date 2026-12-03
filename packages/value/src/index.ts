@@ -326,8 +326,7 @@ function fromArray(inputs: JSValue[]): List {
  * the input structure.
  *
  * Note: when converting an array of plain objects (`[{}, ...]`), every struct
- * field is wrapped in `Optional`. This keeps the conversion single-pass and
- * lets heterogeneous arrays (objects with different key sets) produce a single
+ * field is wrapped in `Optional`. This lets heterogeneous arrays (objects with different key sets) produce a single
  * unified struct type. As a consequence, the resulting type never matches
  * `NOT NULL` columns on the YDB side.
  *

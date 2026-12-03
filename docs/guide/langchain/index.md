@@ -117,7 +117,11 @@ let ids = await store.addDocuments([
 // ids[1] → 'my-id'
 ```
 
-`addDocuments(documents, { ids })` and `addVectors(vectors, documents, { ids })` accept explicit IDs. `options.ids` takes precedence over `Document.id`. If neither is supplied, the store generates a UUID. The `ids` array must contain one non-empty string per document. The store checks `options.ids` before embedding or schema initialization.
+`addDocuments(documents, { ids })` and `addVectors(vectors, documents, { ids })` accept explicit IDs.
+`options.ids` takes precedence over `Document.id`. If neither is supplied, the store generates a UUID.
+The `ids` array must contain one non-empty string per document.
+For example, `store.addDocuments([doc], { ids: [''] })` rejects before embedding or schema initialization.
+`addVectors` also checks `options.ids` before schema initialization.
 
 ```typescript
 await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
@@ -126,9 +130,12 @@ await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
 
 Inserting the same ID replaces the document (`UPSERT`). This also applies to IDs supplied by LangChain `index()` with a `RecordManager`.
 
-`addDocuments` calls the embedding model once with all input texts. `batchSize` limits the number of documents in each YDB write and defaults to 32. Batches run sequentially and commit separately. If a later batch fails, earlier writes remain. Supply stable IDs to reuse them when retrying a failed call.
+`addDocuments` calls the embedding model once with all input texts. `batchSize` limits the number of documents in each YDB write and defaults to 32.
+Batches run sequentially and commit separately.
+If a later batch fails, earlier writes remain.
+Generated UUIDs stay fixed across internal write retries. Supply stable IDs when retrying a failed call, since a new call generates new UUIDs.
 
-For precomputed embeddings, `addVectors` and `similaritySearchVectorWithScore` accept `number[]` and `Float32Array` vectors. Set `indexVectorDimension` to the dimension produced by your model when enabling a vector index.
+For precomputed embeddings, `addVectors` and `similaritySearchVectorWithScore` accept `number[]` and `Float32Array` vectors. Set `indexVectorDimension` to the dimension produced by your model when enabling a vector index. Use a table with compatible embeddings when changing models.
 
 ## Similarity Search
 
@@ -219,7 +226,8 @@ await store.delete({ deleteAll: true })
 await store.drop()
 ```
 
-`deleteAll` must be a boolean. With `deleteAll: true`, the store deletes all rows. An empty `ids` array without `deleteAll: true` issues no queries.
+`deleteAll` must be a boolean. With `deleteAll: true`, the store deletes all rows.
+An empty `ids` array without `deleteAll: true` issues no queries.
 
 ## Column Name Overrides
 

@@ -24,22 +24,14 @@ await sql`SELECT * FROM users WHERE meta = ${fromJs({ enabled: true })}`
 
 ## Optional (nullable)
 
-В YDB nullable поля представлены типом `Optional<T>`. В JS это `null`.
+`Optional<T>` хранит значение типа `T` или обозначает его отсутствие. Передайте тип элемента при создании пустого `Optional`.
 
 ```ts
-import { Optional } from '@ydbjs/value'
-
-// НЕЛЬЗЯ: передавать null без явного типа — из JS null невозможно понять YDB‑тип Optional над каким именно T
-// await sql`SELECT * FROM users WHERE middle_name = ${null}` // так делать не нужно
-
-// Делайте так: указывайте тип явно, оборачивая значение в Optional с явным типом
-// Пример: middle_name имеет тип Optional<Text>
-import { Optional } from '@ydbjs/value'
+import { Optional } from '@ydbjs/value/optional'
 import { TextType } from '@ydbjs/value/primitive'
-await sql`SELECT * FROM users WHERE middle_name = ${new Optional(null, new TextType())}`
 
-// Явный Optional, если нужно управлять типом поля:
-await sql`SELECT * FROM users WHERE age = ${Optional.int32(null)}`
+let middleName = new Optional(null, new TextType())
+await sql`SELECT ${middleName} AS middle_name`
 ```
 
 При генерации табличных параметров из массива объектов отсутствующие поля автоматически становятся Optional в результирующем Struct.
@@ -66,22 +58,18 @@ await sql`INSERT INTO events SELECT * FROM AS_TABLE(${[
 Явное построение типов (когда нужен точный контроль):
 
 ```ts
-import { List, Struct, Optional } from '@ydbjs/value'
-import { Int32Type, TextType } from '@ydbjs/value/primitive'
+import { List } from '@ydbjs/value/list'
+import { Optional, OptionalType } from '@ydbjs/value/optional'
+import { Int32, Int32Type, Text, TextType } from '@ydbjs/value/primitive'
+import { Struct, StructType } from '@ydbjs/value/struct'
 
-// Struct<{ id: Int32; name: Optional<Text> }>
-const userType = new Struct({
-  id: new Int32Type(),
-  name: new Optional(null, new TextType()).type, // только тип, значение зададим отдельно
-})
-
-// List<Struct<...>> со значениями
-const users = new List(
-  new Struct({ id: 1, name: new Optional(null, new TextType()) }, userType.type),
-  new Struct({ id: 2, name: new Optional('Bob', new TextType()) }, userType.type)
+let userType = new StructType(['id', 'name'], [new Int32Type(), new OptionalType(new TextType())])
+let users = new List(
+  new Struct({ id: new Int32(1) }, userType),
+  new Struct({ id: new Int32(2), name: new Optional(new Text('Bob')) }, userType)
 )
 
-await sql`INSERT INTO users SELECT * FROM AS_TABLE(${users})`
+await sql`SELECT * FROM AS_TABLE(${users}) ORDER BY id`
 ```
 
 ## Примитивы и специальные типы
@@ -93,6 +81,8 @@ await sql`INSERT INTO t(id, ts, meta) VALUES (${new Uint64(1n)}, ${new Timestamp
 ```
 
 Обычно достаточно нативных JS типов (number, string, boolean, Date) и fromJs — он корректно выведет типы. Специальные классы пригодятся для явного контроля формата/диапазона.
+
+Значения `Variant`, в том числе внутри контейнеров, читайте в режиме `raw`. Передайте `{ raw: true }` в `session.execute(text, parameters, { raw: true })` или вызовите `.raw()` для запроса с тегом `sql`. Ячейка содержит protobuf-сообщение `Ydb.Value`, а тип колонки доступен в `result.resultSets[0].columns`.
 
 ## fromJs и toJs
 

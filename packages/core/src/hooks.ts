@@ -10,7 +10,7 @@ export interface EndpointInfo {
 }
 
 /**
- * Fired synchronously inside BalancedChannel.createCall(), in the caller's
+ * Fired synchronously in the caller's async context when an RPC is dispatched to a selected endpoint.
  */
 export interface CallStartEvent {
 	/** Full gRPC method path, e.g. '/Ydb.Query.V1.QueryService/ExecuteQuery' */
@@ -34,7 +34,7 @@ export interface CallCompleteEvent {
 	/** gRPC status code: 0 = OK, 14 = UNAVAILABLE, etc. */
 	grpcStatusCode: number
 	/**
-	 * Wall-clock time from createCall() to onReceiveStatus, in milliseconds.
+	 * Elapsed time from endpoint selection to the terminal status, in milliseconds.
 	 *
 	 * For unary RPCs this is the round-trip latency. For streaming RPCs
 	 * (server-streaming, bidi) this includes the entire stream lifetime —

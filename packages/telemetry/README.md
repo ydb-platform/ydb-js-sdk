@@ -110,12 +110,7 @@ debugging but noise on a high-RPS service. A small custom sampler
 combined with `ParentBasedSampler` keeps the rest of the tree intact:
 
 ```ts
-import {
-  ParentBasedSampler,
-  type Sampler,
-  SamplingDecision,
-  TraceIdRatioBasedSampler,
-} from '@opentelemetry/sdk-trace-base'
+import { ParentBasedSampler, type Sampler, SamplingDecision } from '@opentelemetry/sdk-trace-base'
 
 let DROPPED = new Set(['ydb.Try', 'ydb.Transaction'])
 
@@ -347,10 +342,10 @@ new NodeSDK({ views: [view] })
 
 ### Cardinality budget
 
-All tag values are bounded and safe to ingest at high request rates:
+Metric attributes describe operations, outcomes and deployment identity. Each distinct combination of attribute values creates a time series.
 
 - `db.operation.name` — 10 fixed strings (Query.\*, Discovery.ListEndpoints, Auth.TokenFetch)
-- `ydb.session.close.reason` — 4 strings (`pool_close`, `attach_failed`, `stream_closed`, `stream_error`)
+- `ydb.session.close.reason` — `pool_close`, `stream_closed`, `stream_error`, or `invalidated`; `attach_failed` belongs to the initial session deletion trace before a working session exists.
 - `ydb.retry.outcome` — 4 strings
 - `ydb.connection.state` — 2 strings
 - `ydb.auth.provider` — bounded by the credential providers configured in the process
@@ -386,16 +381,9 @@ state.
 
 ## Propagation to YDB
 
-`register()` installs a gRPC client middleware into `@ydbjs/core` (via
-`addClientMiddleware` — a small public hook exported from `@ydbjs/core`).
-On every outgoing RPC it calls
-`propagation.inject(context.active(), metadata, …)`, serialising the active
-OTel context into gRPC metadata using whichever propagator is globally
-registered. With no SDK registered the global propagator is a no-op.
+`register()` installs a gRPC client middleware through `addClientMiddleware` from `@ydbjs/core`. Before each RPC the instrumentation injects the active OpenTelemetry context, including baggage. An active SDK subscriber span supplies the parent span. The globally registered propagator controls the outgoing headers.
 
-**Order of operations matters.** Drivers compose the middleware chain
-**once** at construction time, so `register()` must run **before**
-`new Driver(...)`. Matches OTel's `NodeSDK.start()` pattern.
+Register telemetry before constructing the driver. Each driver captures its registrations at construction.
 
 ```ts
 sdk.start()                 // 1. OTel SDK

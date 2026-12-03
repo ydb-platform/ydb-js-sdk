@@ -25,6 +25,10 @@ npm install @ydbjs/core
 - **Authentication**: Pass a credentials provider from `@ydbjs/auth` to the driver for static, token, anonymous, or cloud metadata authentication.
 - **Middleware**: Internal middleware handles metadata, authentication, and debugging.
 
+`Driver.createClient()` returns a typed asynchronous client. Unary methods return a `Promise`, response streams return an `AsyncIterable`, and request streams accept an `AsyncIterable`. Pass `{ signal }` to cancel a call. The driver owns the connections used by these clients.
+
+Register application middleware with `addClientMiddleware()` before constructing the driver. Each driver snapshots the middleware registrations at construction. Disposing a registration affects future drivers.
+
 ## Usage
 
 ### Basic Example
@@ -33,15 +37,33 @@ npm install @ydbjs/core
 import { Driver } from '@ydbjs/core'
 import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
 
-let driver = new Driver('grpc://localhost:2136/local')
+using driver = new Driver('grpc://localhost:2136/local')
 await driver.ready()
 
 let discovery = driver.createClient(DiscoveryServiceDefinition)
 let endpoints = await discovery.listEndpoints({ database: '/local' })
 console.log(endpoints)
-
-driver.close()
 ```
+
+### Closing the driver
+
+Declare the driver before the resources that borrow it. At scope exit, their `await using` cleanup runs before the driver's synchronous `close()`.
+
+```ts
+import { Driver } from '@ydbjs/core'
+import { createTopicWriter } from '@ydbjs/topic/writer'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using writer = createTopicWriter(driver, {
+  topic: '/local/events',
+  producer: 'example',
+})
+
+writer.write(new TextEncoder().encode('hello'))
+await writer.flush()
+```
+
+Closing the driver releases its connections. A request already received by YDB can still complete after local cancellation.
 
 ### Using Authentication Providers
 
@@ -49,11 +71,11 @@ driver.close()
 import { Driver } from '@ydbjs/core'
 import { StaticCredentialsProvider } from '@ydbjs/auth/static'
 
-const driver = new Driver('grpc://localhost:2136/local', {
-  credentialsProvider: new StaticCredentialsProvider({
-    username: 'user',
-    password: 'pass',
-  }),
+using driver = new Driver('grpc://localhost:2136/local', {
+  credentialsProvider: new StaticCredentialsProvider(
+    { username: 'user', password: 'pass' },
+    'grpc://localhost:2136'
+  ),
 })
 await driver.ready()
 // ...
@@ -61,13 +83,9 @@ await driver.ready()
 
 You can also use `AccessTokenCredentialsProvider`, `AnonymousCredentialsProvider`, or `MetadataCredentialsProvider` from `@ydbjs/auth`.
 
-### Closing the Driver
+### Token acquisition timeout
 
-Always close the driver when done to release resources:
-
-```ts
-driver.close()
-```
+`ydb.sdk.token_timeout_ms` limits token acquisition before each RPC (default 10000 ms). The credentials middleware receives a signal bounded by this timeout and by caller cancellation. A cooperative provider can reject its wait on expiry with `TimeoutError`. A provider that ignores the signal can keep its own Promise pending, but a token returned after expiry cannot dispatch the RPC.
 
 ## Observability via `node:diagnostics_channel`
 
@@ -157,9 +175,7 @@ tracingChannel('tracing:ydb:driver.discovery').subscribe({
 
 ### ⚠️ Subscribers must be safe
 
-**`node:diagnostics_channel` invokes subscribers synchronously, on the publishing thread.** Any exception thrown inside a subscriber propagates up the call stack and **will** disrupt the SDK — a buggy subscriber can break a `Driver.ready()`, abort a discovery round, or leak a gRPC channel.
-
-`@ydbjs/core` does **not** wrap your subscribers. It is your responsibility to keep them safe:
+Node.js runs diagnostics subscribers synchronously. An exception thrown by a subscriber triggers an `uncaughtException` and can terminate the process. Catch errors inside the subscriber. [Node.js diagnostics_channel](https://nodejs.org/api/diagnostics_channel.html#channelsubscribeonmessage)
 
 ```ts
 channel('ydb:driver.ready').subscribe((msg) => {

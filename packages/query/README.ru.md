@@ -105,6 +105,8 @@ let result = await client.retryTransaction(
 
 Одна FSM на пул управляет приёмом операций, созданием и выдачей сессий, очередью и закрытием. Во временных объектах запросов FSM нет; контроллер отмены создаётся при запуске или явной отмене. Исход транзакции и границы повтора callback остаются в executor.
 
+Буферизованный результат и поток принадлежат конкретной попытке. Если после выдачи части строк ретраер повторяет callback, следующая попытка начинает запрос заново. Внешние записи должны допускать повтор или выполняться за пределами callback. Подробнее — [о границах повтора](README.md#ownership-and-retry-boundaries).
+
 ### Быстрый старт
 
 ```ts
@@ -168,7 +170,7 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 ```ts
 import { StatsMode } from '@ydbjs/api/query'
 // Несколько наборов результатов
-type Result = [{ id: number }, { count: bigint }]
+type Result = [{ id: number }, { count: number }]
 let [rows, [{ count }]] =
   await sql<Result>`SELECT id FROM users; SELECT COUNT(*) as count FROM users;`
 
@@ -203,15 +205,16 @@ await sql`SELECT * FROM users`
   .withStats(StatsMode.FULL)
 ```
 
-В `sql.begin()` и `sql.transaction()` задавайте изоляцию и идемпотентность на транзакции. Для отдельного запроса можно сократить таймаут и запросить статистику.
+Внутри `sql.begin()` / `sql.transaction()` методы `isolation()` и `idempotent()` не переопределяют настройки транзакции. `timeout()` отдельного запроса продолжает действовать в пределах оставшегося общего времени, а `withStats()` запрашивает статистику этого запроса.
 
 ### Конвертация значений и безопасность типов
 
-Все значения конвертируются с помощью `@ydbjs/value`. См. документацию `@ydbjs/value` по типам и правилам конвертации. Можно передавать нативные типы JS или использовать классы YDB для полного контроля.
+SDK преобразует значения JavaScript в параметры YDB. Например, обычный объект становится структурой `Struct`. [Соответствие типов](../value/README.md#infer-types-from-javascript)
 
 ```ts
-import { fromJs } from '@ydbjs/value'
-await sql`SELECT * FROM users WHERE meta = ${fromJs({ foo: 'bar' })}`
+let meta = { foo: 'bar' }
+
+await sql`SELECT * FROM users WHERE meta = ${meta}`
 ```
 
 ## Статистика запросов
@@ -244,6 +247,8 @@ await sql`SELECT * FROM users ${unsafe('ORDER BY created_at DESC')}`
 ```
 
 Заметка по безопасности: identifier() лишь экранирует обратные кавычки и оборачивает имя в обратные кавычки. Не передавайте туда непроверенный ввод — используйте валидацию/allow‑list.
+
+При интерполяции и привязке по имени SDK передаёт значения отдельно от текста запроса. В JSON-объекте поля `type` и `encode` остаются обычными полями данных. Текст SQL, фрагменты для `unsafe()` и строковый разделитель для `join()` должны поступать из доверенного кода. Геттеры, прокси и пользовательские реализации `Value` могут выполнять код при преобразовании.
 
 ## Завершение клиента
 

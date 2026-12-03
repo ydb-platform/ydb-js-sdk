@@ -45,6 +45,8 @@ console.log(response)
 
 ### Using the standalone transport
 
+A standalone client connects to one authority. A `Driver` handles YDB endpoint discovery, authentication, database metadata, and node selection.
+
 ```ts
 import { createClientFactory, createChannel } from 'nice-grpc'
 import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'

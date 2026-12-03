@@ -412,9 +412,8 @@ export class TopicReader implements AsyncDisposable, Disposable {
 							// oxlint-disable-next-line no-await-in-loop
 							result = await this.#chunks.take(waitSignal)
 						} catch (error) {
-							// A user cancel propagates; the batch window elapsing just ends
-							// accumulation so an idle topic yields an empty batch. Anything
-							// else (a failed queue) is a real fault — rethrow it.
+							// An idle window yields an empty batch. The v6 facade ends a cancelled
+							// wait cleanly; queue failures still propagate to the reader.
 							if (signal?.aborted) {
 								if (idleWindow) return
 								throw signal.reason

@@ -9,7 +9,6 @@ import {
 import { Driver } from '@ydbjs/core'
 import { type TopicWriter, createTopicWriter } from '../src/writer/index.js'
 
-// Total traffic to send in bytes (128 MiB - reduced to avoid rate limits)
 const TOTAL_TRAFFIC_BYTES = 128 * 1024 * 1024
 
 // @ts-ignore

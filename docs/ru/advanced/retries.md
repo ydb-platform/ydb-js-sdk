@@ -49,7 +49,7 @@ await retry(
 
 ## Topic streaming
 
-Topic reader/writer переподнимают соединение при сбоях и пересоздают очередь команд. Для writer можно настраивать `retryConfig`; обеспечивайте идемпотентность продюсера через `producerId + seqNo`.
+Читатель и писатель переподключаются после временных ошибок. Пара `producer` и `seqNo` позволяет YDB распознать повторную запись сообщения. У читателя из `@ydbjs/topic/reader` и класса `TopicWriter` из `@ydbjs/topic` параметр `recoveryWindowMs` ограничивает время восстановления, а `retryOnSchemeError` включает ожидание ещё не созданного топика. Фабрика `createTopicWriter()` из `@ydbjs/topic/writer` принимает `retryConfig`.
 
 ## Рекомендации
 

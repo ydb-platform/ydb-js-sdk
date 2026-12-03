@@ -1,193 +1,209 @@
 # @ydbjs/value
 
-The `@ydbjs/value` package provides utilities for working with YDB values and types in JavaScript/TypeScript. It includes classes and functions for encoding, decoding, and converting YDB values to and from native JavaScript types.
-
-## Features
-
-- Support for all YDB primitive types (e.g., BOOL, INT32, STRING, etc.)
-- Support for complex types like List, Tuple, Struct, Dict, and Optional
-- Conversion between YDB values and native JavaScript types
-- Type-safe handling of YDB values with TypeScript
+Create typed YDB parameters and read YDB results in JavaScript and TypeScript.
+`Type` describes the schema. `Value` holds data with that schema.
+Treat these objects and the protobuf returned by `encode()` as read-only. Reuse an existing Value when the schema and data stay the same.
 
 ## Installation
-
-Install the package using npm:
 
 ```sh
 npm install @ydbjs/value
 ```
 
-## Usage
+## Create parameters
 
-### Encoding JavaScript Values to YDB Values
+Use `fromJs` when the type can be inferred from the input:
 
 ```ts
 import { fromJs } from '@ydbjs/value'
-const ydbValue = fromJs({ key: 'value' })
+
+let parameter = fromJs({ id: 42, name: 'Alice' })
+let wireType = parameter.type.encode()
+let wireValue = parameter.encode()
 ```
 
-### Decoding YDB Values to JavaScript
+The two encoded objects form the parameter's schema and value. Send them together.
+Use explicit constructors when the query requires a particular schema:
 
 ```ts
-import { toJs } from '@ydbjs/value'
-const jsValue = toJs(ydbValue)
+import { Int64, Int32Type } from '@ydbjs/value/primitive'
+import { Optional } from '@ydbjs/value/optional'
+
+let id = new Int64(42n)
+let absentCount = new Optional(null, new Int32Type())
 ```
 
-### Working with YDB Types
+Import the classes from `@ydbjs/value/primitive`, `/optional`, `/list`, `/dict`, `/tuple`, `/struct`, or `/null`.
+The package root exports the conversion functions and the `Type` and `Value` interfaces.
 
-```ts
-import { Int32Type } from '@ydbjs/value/primitive'
-const intType = new Int32Type()
-```
+### Explicit container types
 
-## Conversion Stages
-
-Conversion from JavaScript values to YDB server values occurs in three stages:
-
-1. **JavaScript value → Value (from @ydbjs/value)**
-   Use the `fromJs` function to convert a native JavaScript value into a `Value` instance from the `@ydbjs/value` package. This step infers the YDB type and wraps the value in a type-safe class.
-
-2. **Value → Ydb.Value (protobuf)**
-   Call the `.encode()` method on the `Value` instance to produce a protobuf-compatible `Ydb.Value` object. This object can be sent to the YDB server via gRPC or other supported protocols.
-
-3. **Ydb.Value → YDB server**
-   The encoded `Ydb.Value` is transmitted to the YDB server as part of your request payload.
-
-This multi-stage process ensures type safety, correct serialization, and compatibility with the YDB protocol.
-
-# Type Conversion Details
-
-The conversion between JavaScript and YDB types in `@ydbjs/value` is automatic and based on the structure and type of the input value. Below is a summary of how different JavaScript values are converted:
-
-| JavaScript Value   | YDB Type/Class | Notes                                                                             |
-| ------------------ | -------------- | --------------------------------------------------------------------------------- |
-| `boolean`          | Bool           |                                                                                   |
-| `number` (integer) | Int32          | Uses Int32 for integers                                                           |
-| `number` (float)   | Double         | Uses Double for non-integers                                                      |
-| `bigint`           | Int64          |                                                                                   |
-| `string`           | Text           |                                                                                   |
-| `Date`             | Datetime       |                                                                                   |
-| `Uint8Array`       | Bytes          |                                                                                   |
-| `null`             | Null           |                                                                                   |
-| `Array`            | List           | Elements converted recursively. Special handling for arrays of objects, see below |
-| `Set`              | Tuple          | Elements converted recursively                                                    |
-| `Map`              | Dict           | Keys and values converted recursively                                             |
-| Plain object       | Struct         | Each property converted recursively                                               |
-
-### Special Handling for Arrays of Objects
-
-If you pass an array of objects, the converter creates a unified Struct type containing the union of fields from all objects and wraps **every** field in `Optional`. Missing fields become `null`. This allows heterogeneous arrays of objects to be represented as a single List of Structs in YDB.
-
-#### Example
-
-```js
-fromJs([
-  { id: 1, name: 'Alice' },
-  { id: 2, age: 30 },
-])
-```
-
-This will produce a YDB List where each element is a Struct with fields: `id`, `name`, and `age`. Fields not present in an object will be set to null (Optional).
-
-#### `NOT NULL` columns
-
-Because `fromJs` always wraps struct fields in `Optional`, the resulting type does not match `NOT NULL` columns on the server side — the query will fail with `Can't set NULL or optional value to not null column`. `fromJs` cannot know the target schema, so if you need pinned non-nullable types, construct values explicitly:
+Use one element type in a List and consistent key and value types in a Dict.
 
 ```ts
 import { List } from '@ydbjs/value/list'
-import { Struct } from '@ydbjs/value/struct'
-import { Text, Uint8, Bytes } from '@ydbjs/value/primitive'
+import { Int32 } from '@ydbjs/value/primitive'
 
-const rows = new List(
-  new Struct({ key: new Text('a'), partNumber: new Uint8(0), data: new Bytes(buf) })
-)
+let numbers = new List(new Int32(1), new Int32(2))
 ```
 
-Or build a `StructType` once and pass it to `new Struct(obj, type)` to pin field types across rows.
+`new List()` uses `List<Null>` and `new Dict()` uses `Dict<Null,Null>`.
+For structs, `new Struct(fields, structType)` uses the supplied field schema and fills missing Optional fields with absent values.
 
-### Utility Exports
+## Infer types from JavaScript
 
-- All type and value classes (e.g., `Struct`, `List`, `Dict`, `Tuple`, `Null`, `Optional`, `Primitive`) are exported for advanced use.
-- Conversion is two-way: use `fromJs` for JS → YDB and `toJs` for YDB → JS.
+| JavaScript input                   | Inferred YDB type              | Notes                                                         |
+| ---------------------------------- | ------------------------------ | ------------------------------------------------------------- |
+| `boolean`                          | Bool                           |                                                               |
+| Integer `number`                   | Int32                          | Use an explicit integer type when the required schema differs |
+| Non-integer `number`               | Double                         |                                                               |
+| `bigint`                           | Int64                          |                                                               |
+| `string`                           | Utf8                           |                                                               |
+| `Date`                             | Datetime                       | Second precision. Use `Timestamp` explicitly for milliseconds |
+| `Uint8Array`                       | String                         | Binary data                                                   |
+| `Float32Array` / `Float64Array`    | `List<Float>` / `List<Double>` |                                                               |
+| `BigInt64Array` / `BigUint64Array` | `List<Int64>` / `List<Uint64>` |                                                               |
+| `null`                             | Null                           | Does not infer an Optional item type                          |
+| `Array`                            | List                           | Use a common element type                                     |
+| `Set`                              | Tuple                          | Elements may have different types                             |
+| `Map`                              | Dict                           | Keys and values are converted recursively                     |
+| Plain object                       | Struct                         | Own enumerable fields are converted recursively               |
 
----
+Use an explicit constructor when a parameter needs a specific YDB type.
 
-## Additional Utility Functions
-
-- `printYdbValue(value: YdbValue): string` — Returns a human-readable string representation of a YDB value.
-
----
-
-## More Examples
-
-### Primitives
+`Float32Array`, `BigInt64Array` and `BigUint64Array` are recognized at runtime. The v6 `JSValue` declaration includes `Float64Array` and `Uint8Array`.
 
 ```ts
 import { fromJs, toJs } from '@ydbjs/value'
-
-const intValue = fromJs(42)
-const boolValue = fromJs(true)
-const stringValue = fromJs('hello')
-
-console.log(toJs(intValue)) // 42
-console.log(toJs(boolValue)) // true
-console.log(toJs(stringValue)) // 'hello'
-```
-
-### Container Types (List, Dict, Tuple, Optional)
-
-```ts
-import { fromJs, toJs } from '@ydbjs/value'
-import { Optional } from '@ydbjs/value/optional'
-import { Int32Type, Int32, Text } from '@ydbjs/value/primitive'
-import { Tuple } from '@ydbjs/value/tuple'
 
 let list = fromJs([1, 2, 3])
+let tuple = fromJs(new Set([42, 'foo']))
 let dict = fromJs(
   new Map([
     ['a', 1],
     ['b', 2],
   ])
 )
-let absent = new Optional(null, new Int32Type())
-let tuple = new Tuple(new Int32(42), new Text('foo'))
-let record = fromJs({ id: 123, name: 'Alice' })
+let struct = fromJs({ id: 123, name: 'Alice' })
 
-console.log(toJs(list)) // [1, 2, 3]
-console.log(toJs(dict)) // Map { 'a' => 1, 'b' => 2 }
-console.log(toJs(absent)) // null
-console.log(toJs(tuple)) // [42, 'foo']
-console.log(toJs(record)) // { id: 123, name: 'Alice' }
+toJs(list) // [1, 2, 3]
+toJs(tuple) // [42, 'foo']
+toJs(dict) // Map { 'a' => 1, 'b' => 2 }
+toJs(struct) // { id: 123, name: 'Alice' }
 ```
 
----
+### Arrays of records
 
-## Conversion Mechanism
+For an array of plain objects, `fromJs` builds a shared Struct schema from the union of fields and wraps every field in Optional.
+Missing fields become absent Optionals:
 
-The conversion between JavaScript and YDB values is handled by the `fromJs` and `toJs` functions:
+```ts
+import { fromJs, toJs } from '@ydbjs/value'
 
-- `fromJs(jsValue)` encodes a native JavaScript value into a YDB value. The type is inferred automatically from the value structure.
-- `toJs(ydbValue)` decodes a YDB value back to a native JavaScript value, preserving structure and types.
+let rows = fromJs([
+  { id: 1, name: 'Alice' },
+  { id: 2, age: 30 },
+])
 
-YDB types are represented internally and are inferred automatically based on the structure of the provided value. For complex or nested structures, conversion is also performed automatically.
+toJs(rows)
+// [{ age: null, id: 1, name: 'Alice' }, { age: 30, id: 2, name: null }]
+```
+
+Use typed Optionals to express nullable integers.
+
+```ts
+import { List } from '@ydbjs/value/list'
+import { Optional } from '@ydbjs/value/optional'
+import { Int32, Int32Type } from '@ydbjs/value/primitive'
+import { Struct } from '@ydbjs/value/struct'
+
+let rows = new List(
+  new Struct({ x: new Optional(null, new Int32Type()) }),
+  new Struct({ x: new Optional(new Int32(1)) })
+)
+```
+
+Because inferred record arrays use Optional fields, their schema does not match `NOT NULL` columns.
+Construct non-nullable rows explicitly, or reuse a `StructType` with `new Struct(fields, type)`:
+
+```ts
+import { List } from '@ydbjs/value/list'
+import { Bytes, Text, Uint8 } from '@ydbjs/value/primitive'
+import { Struct } from '@ydbjs/value/struct'
+
+let rows = new List(
+  new Struct({
+    key: new Text('a'),
+    partNumber: new Uint8(0),
+    data: new Bytes(new Uint8Array([1, 2])),
+  })
+)
+```
+
+## Read results
+
+`fromYdb(wireValue, wireType)` reconstructs a typed Value from a protobuf value and its schema.
+It preserves supported List and Dict schemas even when they are empty. In v6 an absent top-level Optional decodes as `Null`. A present Optional containing an absent Optional retains that distinction in its encoded value.
+
+```ts
+import { fromYdb, toJs } from '@ydbjs/value'
+import { Optional } from '@ydbjs/value/optional'
+import { Int32Type } from '@ydbjs/value/primitive'
+import { typeToString } from '@ydbjs/value/print'
+
+let input = new Optional(new Optional(null, new Int32Type()))
+let result = fromYdb(input.encode(), input.type.encode())
+
+typeToString(result.type) // 'Optional<Optional<Int32>>'
+toJs(result) // null
+```
+
+`toJs(value)` projects a typed Value into JavaScript data. Different Optional levels can produce the same `null`. Use the typed Value and its schema when presence matters.
+
+| YDB type                                                 | JavaScript result                        |
+| -------------------------------------------------------- | ---------------------------------------- |
+| Bool                                                     | `boolean`                                |
+| Int8, Int16, Int32, Uint8, Uint16, Uint32, Float, Double | `number`                                 |
+| Int64, Uint64                                            | `bigint`                                 |
+| Utf8, DyNumber, Uuid                                     | `string`                                 |
+| String, Yson                                             | `Uint8Array`                             |
+| Json, JsonDocument                                       | Value parsed with `JSON.parse`           |
+| Date, Datetime, Timestamp                                | JavaScript `Date`                        |
+| TzDate, TzDatetime, TzTimestamp                          | `TZDate` in the timezone supplied by YDB |
+| Interval                                                 | `number` of microseconds                 |
+| Optional                                                 | Inner projection, or `null` when absent  |
+| List, Tuple                                              | Array                                    |
+| Dict                                                     | `Map`                                    |
+| Struct                                                   | Ordinary JavaScript object               |
+| Null                                                     | `null`                                   |
+
+Date-only values use UTC midnight. Timestamps lose sub-millisecond precision when projected to a JavaScript `Date`. DyNumber results preserve the original numeric text.
+
+### Variant results
+
+Read Variant values as raw protobuf results. Query parameters with Variant schemas are unsupported, including Variant schemas nested inside supported container types.
+Use raw results to inspect the value and its schema, or project the selected alternative and its discriminator explicitly in YQL.
+
+QueryClient exposes raw cells together with their column schemas:
+
+```ts
+let result = await client.retrySession((session) => session.execute(queryText, {}, { raw: true }))
+let { columns, rows } = result.resultSets[0]!
+```
+
+The tagged-SQL API also provides `.raw()` for protobuf cells. Use QueryClient when column types are needed alongside those cells.
+Keep the column schema alongside each raw cell. Construct a supported, explicit Value before binding a parameter.
 
 ## Development
 
-### Building the Package
-
 ```sh
 npm run build
-```
-
-### Running Tests
-
-```sh
 npm test
 ```
 
 ## License
 
-This project is licensed under the [Apache 2.0 License](../../LICENSE).
+[Apache 2.0](../../LICENSE)
 
 ## Links
 

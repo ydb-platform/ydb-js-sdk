@@ -2,11 +2,12 @@
 
 Read this in Russian: [README.ru.md](README.ru.md)
 
-The `@ydbjs/query` package provides a high-level, type-safe client for executing YQL queries and managing transactions in YDB. It features a tagged template API, automatic parameter binding, transaction helpers, and deep integration with the YDB type system.
+The `@ydbjs/query` package provides a tagged template API and a raw SQL client for executing YQL queries and managing transactions in YDB. Calling `query(client)` gives the raw client and SQL tag the same session pool and retry engine.
 
 ## Features
 
 - Tagged template syntax for YQL queries
+- Plain SQL execution and streaming inside explicit retry callbacks
 - Type-safe, automatic parameter binding (including complex/nested types)
 - Transaction helpers with isolation and idempotency options
 - Multiple result sets and streaming support
@@ -21,12 +22,13 @@ npm install @ydbjs/core @ydbjs/query
 
 ## How It Works
 
-- **Query Client**: Create a query client with `query(driver)`. This provides a tagged template function for YQL queries and helpers for transactions.
+- **Tagged Queries**: `query(driver)` returns a tagged template function with automatic parameter binding and transaction helpers.
+- **Raw SQL Client**: `new QueryClient(driver)` exposes `retrySession(options, callback)` and `retryTransaction(options, callback)`. Options may be omitted; the callback is always last. It receives a session or transaction executor and the current attempt's cancellation signal. `query(client)` adds the tagged interface to that client's pool and lifecycle.
 - **Session Pool**: Sessions are automatically pooled and reused between queries and transactions (default pool size: 50). Configure with `query(driver, { poolOptions: { maxSize: 100 } })`.
 - **Sessions & Transactions**: Sessions and transactions are managed automatically. You can run single queries or group multiple queries in a transaction with `begin`/`transaction`.
 - **Parameter binding.** Template interpolations and the parameter objects for `session.execute()` and `session.stream()` accept JavaScript values. For `.parameter()` and `.param()` in v6, supply a typed YDB Value such as `new Int32(42)`.
 - **Type Safety**: All values are converted using `@ydbjs/value` (see its docs for details). Complex/nested types and arrays are handled automatically.
-- **Result Sets**: Most queries return an array of result sets (YDB supports multiple result sets per query).
+- **Result Sets**: YDB supports multiple result sets per query. Tagged queries return row arrays; raw execution also provides the column schemas and execution summary in `QueryResult`.
 - **Query Statistics**: Use `.withStats()` or `.stats()` to access execution statistics.
 
 ## Usage
@@ -72,7 +74,7 @@ let [rows] = await sql<[Row]>`SELECT ${id} AS id`
 
 The type argument is a tuple of row types: `<[Row]>` for one result set or `<[FirstRow, SecondRow]>` for two. Each tuple entry is the type of one row in that result set. The declared types are not runtime validation of the database schema.
 
-`session.stream<Row>()` returns response parts and is available only inside a retry callback. The root `QueryClient` has no `execute()`, `stream()`, `do()` or `transaction()` methods. A scoped stream retains only the current response parts, transport buffers and result schemas. Its memory use depends on part size, row size and concurrent operations, rather than the total result size. `responsePartLimitBytes` is a server-side packing target, not a strict JavaScript heap limit. `summary` becomes available only after successful full consumption.
+`session.stream<Row>()` returns response parts and is available only inside a retry callback. The raw `QueryClient` from `@ydbjs/query/client` has no `execute()`, `stream()`, `do()` or `transaction()` methods. A scoped stream retains only the current response parts, transport buffers and result schemas. Its memory use depends on part size, row size and concurrent operations, rather than the total result size. `responsePartLimitBytes` is a server-side packing target, not a strict JavaScript heap limit. `summary` becomes available only after successful full consumption.
 
 The SDK owns the retry loop for every streaming operation. A stream does not independently replay rows; its failure reaches the surrounding retrier, which repeats the complete callback when allowed. Statement options reject `retry`, `idempotent` and `onRetry`: these belong to the callback. A failed attempt closes its streams before releasing its session. Unconsumed streams reject the callback, and executors or streams retained outside the callback cannot start further work. An early `break` cancels the RPC; a callback scope requires full consumption to succeed. `return()`, `cancel()` and async disposal also stop a pending `next()`.
 
@@ -113,6 +115,10 @@ Commit hooks must be registered before preparation starts. A hook may execute st
 A failed completion hook after confirmed commit rejects with `TransactionCompletionError` (`committed: true`), exported by `@ydbjs/query/client`. Its `cause` preserves the original hook error. With the default retry policy, a confirmed commit stays terminal even if its completion hook failed with a retryable error.
 
 Caller cancellation stops waiting for application hooks even when they ignore their signal; rollback RPC cleanup uses a separate bounded budget. Cancellation after an observed successful commit also returns `TransactionCompletionError`. Other cancellation reasons retain their identity unless the reason itself is a retryable database or session error: those are wrapped in an `AbortError` with the original reason as `cause`, so an enclosing retry callback cannot mistake cancellation for a database failure.
+
+### Ownership and retry boundaries
+
+The raw client makes callback replay explicit for both buffered and streaming queries. The tagged API supplies query handles over the same execution engine. Collect buffered results and consume each stream inside the callback that owns the session or transaction. If a callback is retried after delivering rows to application code, its next attempt starts a new query. Make external writes idempotent or keep them outside the retry boundary.
 
 ### Quick Start
 
@@ -176,10 +182,23 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 
 ```ts
 import { StatsMode } from '@ydbjs/api/query'
-// Multiple result sets
-type Result = [{ id: number }, { count: bigint }]
-let [rows, [{ count }]] =
-  await sql<Result>`SELECT id FROM users; SELECT COUNT(*) as count FROM users;`
+
+type UserRow = { id: bigint }
+type CountRow = { count: bigint }
+
+let [users, counts] = await sql<[UserRow, CountRow]>`
+  SELECT id FROM users;
+  SELECT COUNT(*) AS count FROM users;
+`
+
+console.log(users[0]?.id, counts[0]?.count)
+
+let result = await client.retrySession((session) =>
+  session.execute<[UserRow, CountRow]>('SELECT id FROM users; SELECT COUNT(*) AS count FROM users;')
+)
+
+console.log(result.resultSets[0].rows[0]?.id, result.resultSets[1].rows[0]?.count)
+console.log(result.resultSets[0].columns, result.stats, result.metadata)
 
 // Listen for query statistics and retries
 const q = sql`SELECT * FROM users`.withStats(StatsMode.FULL)
@@ -216,11 +235,12 @@ Inside `sql.begin()` or `sql.transaction()`, set isolation and idempotency on th
 
 ### Value Conversion and Type Safety
 
-All parameter values are converted using `@ydbjs/value`. See its documentation for details on supported types and conversion rules. You can pass native JS types, or use explicit YDB value classes for full control.
+The SDK converts JavaScript values to YDB parameters, including plain objects to `Struct`. [Type mappings](../value/README.md#infer-types-from-javascript)
 
 ```ts
-import { fromJs } from '@ydbjs/value'
-await sql`SELECT * FROM users WHERE meta = ${fromJs({ foo: 'bar' })}`
+let meta = { foo: 'bar' }
+
+await sql`SELECT * FROM users WHERE meta = ${meta}`
 ```
 
 ## Query Statistics
@@ -254,7 +274,9 @@ import { unsafe } from '@ydbjs/query'
 await sql`SELECT * FROM users ${unsafe('ORDER BY created_at DESC')}`
 ```
 
-Security note: identifier() only quotes the name and escapes backticks. Do not pass untrusted input without validation/allow‑listing.
+`identifier()` quotes one identifier and escapes backslashes and backticks. The application must still decide which table or column a caller is allowed to select.
+
+Template interpolation and named parameters send values separately from SQL text. Fields named `type` or `encode` in a JSON object are ordinary data fields. SQL text, `unsafe()` fragments and `join()` string separators must come from trusted code. The application controls permissions, tenant filters and access to individual rows. JavaScript getters, proxies and custom Value implementations can execute code during conversion.
 
 ## Closing a client
 
@@ -290,6 +312,10 @@ await result
 
 Neither method closes the supplied `Driver`; other clients sharing it remain usable. To discard an individual query's retained parameters, results and listeners, call `statement.destroy()` or `await statement.dispose()`. Its `cancel()` method only cancels execution and emits the existing `cancel` event.
 
+The session pool owns a single state machine for admission, session creation, leases, waiting callers and shutdown. Request handles have no state machine and do not allocate cancellation controllers until execution or explicit cancellation. Transaction outcomes and callback retry boundaries belong to the executor rather than the pool.
+
+`poolOptions.maxSize` caps live and creating sessions. `waitQueueFactor` defaults to 8; at most `maxSize + ceil(maxSize * waitQueueFactor)` root operations can be admitted at once, including operations waiting for driver readiness or retry backoff. Additional calls reject with `SessionPoolFullError` instead of retaining an unbounded backlog.
+
 ## Observability via `node:diagnostics_channel`
 
 `@ydbjs/query` publishes events on [`node:diagnostics_channel`](https://nodejs.org/api/diagnostics_channel.html) so external subscribers (`@ydbjs/telemetry`, OpenTelemetry, custom loggers) can build traces, metrics, and logs without coupling the SDK to a specific telemetry stack.
@@ -306,28 +332,28 @@ Every payload starts with a `driver: DriverIdentity` field (defined in `@ydbjs/c
 | `tracing:ydb:query.transaction` | tracing | `{ isolation, idempotent }` — from `tx.begin` to `commit`/`rollback`, including the retry loop |
 | `tracing:ydb:query.begin`       | tracing | `{ sessionId, nodeId, isolation }` — one `BeginTransaction` RPC                                |
 | `tracing:ydb:query.commit`      | tracing | `{ sessionId, nodeId, txId }` — one `CommitTransaction` RPC                                    |
-| `tracing:ydb:query.rollback`    | tracing | `{ sessionId, nodeId, txId }` — one `RollbackTransaction` RPC (fire-and-forget)                |
+| `tracing:ydb:query.rollback`    | tracing | `{ sessionId, nodeId, txId }` — one `RollbackTransaction` RPC                                  |
 
 #### Session pool
 
-| Channel                             | Type    | Extra fields beyond `{ driver }`                                                   |
-| ----------------------------------- | ------- | ---------------------------------------------------------------------------------- |
-| `tracing:ydb:query.session.acquire` | tracing | _(none)_ — wraps each session-lease acquisition                                    |
-| `tracing:ydb:query.session.create`  | tracing | _(none)_ — wraps `CreateSession` RPC + first `AttachStream` message                |
-| `tracing:ydb:query.session.delete`  | tracing | `{ sessionId, nodeId, reason, uptime }` — wraps the background `DeleteSession` RPC |
-| `ydb:query.session.pool.opened`     | publish | `{ maxSize, minSize, maxWaiters }` — once per pool, config snapshot                |
-| `ydb:query.session.pool.closed`     | publish | _(none)_                                                                           |
-| `ydb:query.session.created`         | publish | `{ sessionId, nodeId }`                                                            |
-| `ydb:query.session.closed`          | publish | `{ sessionId, nodeId, reason, uptime }` (ms) — see reasons below                   |
-| `ydb:query.session.acquired`        | publish | `{ sessionId, nodeId }` — lease handed to a caller                                 |
-| `ydb:query.session.released`        | publish | `{ sessionId, nodeId }` — caller dropped the lease (paired with `acquired`)        |
-| `ydb:query.session.acquire.failed`  | publish | `{ error }` — `acquire()` rejected (pool full, timeout, pool closed)               |
-| `ydb:query.session.waiter.enqueued` | publish | _(none)_ — a caller started waiting because the pool is saturated                  |
-| `ydb:query.session.waiter.dequeued` | publish | _(none)_ — waiter resolved, rejected, or was aborted                               |
+| Channel                             | Type    | Extra fields beyond `{ driver }`                                            |
+| ----------------------------------- | ------- | --------------------------------------------------------------------------- |
+| `tracing:ydb:query.session.acquire` | tracing | _(none)_ — wraps each session-lease acquisition                             |
+| `tracing:ydb:query.session.create`  | tracing | _(none)_ — wraps `CreateSession` RPC + first `AttachStream` message         |
+| `tracing:ydb:query.session.delete`  | tracing | `{ sessionId, nodeId, reason, uptime }` — wraps the `DeleteSession` RPC     |
+| `ydb:query.session.pool.opened`     | publish | `{ maxSize, minSize, maxWaiters }` — once per pool, config snapshot         |
+| `ydb:query.session.pool.closed`     | publish | _(none)_                                                                    |
+| `ydb:query.session.created`         | publish | `{ sessionId, nodeId }`                                                     |
+| `ydb:query.session.closed`          | publish | `{ sessionId, nodeId, reason, uptime }` (ms) — see reasons below            |
+| `ydb:query.session.acquired`        | publish | `{ sessionId, nodeId }` — lease handed to a caller                          |
+| `ydb:query.session.released`        | publish | `{ sessionId, nodeId }` — caller dropped the lease (paired with `acquired`) |
+| `ydb:query.session.acquire.failed`  | publish | `{ error }` — `acquire()` rejected (pool full, timeout, pool closed)        |
+| `ydb:query.session.waiter.enqueued` | publish | _(none)_ — a caller started waiting because the pool is saturated           |
+| `ydb:query.session.waiter.dequeued` | publish | _(none)_ — waiter resolved, rejected, or was aborted                        |
 
-`reason` (`SessionCloseReason`) is one of: `'pool_close'` (pool tear-down), `'attach_failed'` (initial AttachStream rejected — session never lived), `'stream_closed'` (attach stream ended cleanly, e.g. server-side TTL), `'stream_error'` (attach stream errored mid-flight). Sessions are pool-owned; there is no user-driven close. Carried both on the plain `session.closed` event and inside the `session.delete` tracing ctx.
+`reason` (`SessionCloseReason`) is one of: `'pool_close'` (pool tear-down), `'attach_failed'` (initial AttachStream rejected — session never lived), `'stream_closed'` (attach stream ended cleanly, e.g. server-side TTL), `'stream_error'` (attach stream errored mid-flight), or `'invalidated'` (the SDK retired a session after a fatal status or interrupted query). Invalidating a session closes Attach rather than issuing DeleteSession, so it emits `session.closed` without a `session.delete` RPC trace.
 
-`pool.opened.minSize` is reported even though the JS pool does not eagerly warm sessions today — the option exists for parity with other YDB SDKs and for future warm-up logic.
+`pool.opened.minSize` reports the best-effort warm-up target. A failed background creation does not start an unbounded retry loop; queued operations continue to drive session creation within the pool limit.
 
 ### Retry hierarchy
 
@@ -345,7 +371,7 @@ ydb.query.transaction
       ...
 ```
 
-`query.begin` / `query.commit` / `query.rollback` each wrap exactly one server RPC. Use them for "begin/commit/rollback latency" and "rollback rate" metrics; `query.execute` is reserved for `ExecuteQuery` only. Rollback is fire-and-forget — its `start` always fires, but `asyncEnd` may land after the surrounding `query.transaction.error`. The same fire-and-forget pattern applies to `query.session.delete` (sent in the background when a session leaves the pool).
+`query.begin` / `query.commit` / `query.rollback` each wrap exactly one server RPC. Use them for "begin/commit/rollback latency" and "rollback rate" metrics; `query.execute` is reserved for `ExecuteQuery` only. Rollback has a separate bounded cleanup budget. Caller cancellation can settle the public operation before cleanup finishes; graceful `close()` still waits for the accepted attempt's cleanup. Session deletion is awaited during graceful pool shutdown; cleanup after a failed initial Attach is best-effort background work. `destroy()` starts no cleanup RPCs.
 
 ### Subscribing
 
@@ -383,7 +409,7 @@ channel('ydb:query.session.closed').subscribe((msg) => {
 
 ### ⚠️ Subscribers must be safe
 
-**`node:diagnostics_channel` invokes subscribers synchronously.** Any exception thrown inside a subscriber propagates up the call stack and **will** disrupt the SDK — a buggy subscriber can break a query mid-flight or leak a session lease. `@ydbjs/query` does **not** wrap your subscribers; wrap them yourself in `try/catch`.
+Node.js runs diagnostics subscribers synchronously. An exception thrown by a subscriber triggers an `uncaughtException` and can terminate the process. Catch errors inside the subscriber. [Node.js diagnostics_channel](https://nodejs.org/api/diagnostics_channel.html#channelsubscribeonmessage)
 
 ### Stability
 

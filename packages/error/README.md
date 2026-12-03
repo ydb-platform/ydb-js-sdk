@@ -18,6 +18,8 @@ npm install @ydbjs/error@6.0.0-alpha.2
 
 ## Usage
 
+`TransactionCompletionError` from `@ydbjs/query/client` means the database commit succeeded but a completion hook failed. Its `committed` field is `true`, and `cause` contains the original hook error. Replaying the transaction would repeat work already committed.
+
 ### Handling YDB Errors
 
 ```ts

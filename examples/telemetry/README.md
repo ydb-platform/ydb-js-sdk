@@ -7,10 +7,7 @@ exports both **traces** and **metrics** over OTLP/HTTP. Demonstrates:
   `MeterProvider` / `ContextManager` are in place when
   `@ydbjs/telemetry` subscribes.
 - Calling `register({ ... })` to enable the instrumentation.
-- Wrapping the workload in a user-created span — `@ydbjs/core`'s propagation
-  middleware reads `context.active()` on every outgoing gRPC call and
-  injects W3C `traceparent` / `tracestate` headers so the YDB server sees
-  the same trace id.
+- Wrapping the workload in an application span so its trace context and baggage travel with outgoing YDB requests through the configured propagator.
 - Graceful teardown that flushes pending telemetry before the process exits.
 
 ## Run

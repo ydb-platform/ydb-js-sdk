@@ -36,7 +36,7 @@ export interface TransitionRuntime<S, E extends MachineEvent, O> {
  * such as closing or destroying the machine in response to an unrecoverable error.
  */
 export interface EffectRuntime<S, E extends MachineEvent, O> extends TransitionRuntime<S, E, O> {
-	/** Gracefully drains pending events then shuts down the machine. */
+	/** Gracefully drains pending events. An effect cannot await the drain that is waiting for it. */
 	close(reason?: unknown): Promise<void>
 	/** Immediately halts the machine, dropping any pending events. */
 	destroy(reason?: unknown): Promise<void>

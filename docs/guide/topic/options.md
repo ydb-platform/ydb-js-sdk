@@ -22,8 +22,7 @@ title: Topic — Options
 Methods and behavior:
 
 - `read({ limit?, waitMs?, signal? })`: `AsyncIterable<TopicMessage[]>`
-  - Returns a sequence of message batches. `limit` caps the total messages fetched per iteration to control latency/memory. `waitMs` sets maximum wait for data; on timeout, the iterator yields an empty batch `[]`, enabling non‑blocking event loop integration. `signal` cancels waiting/reading.
-  - Rationale: long blocking reads hurt cooperative multitasking; time‑based empty yields simplify scheduling without busy‑wait.
+  - `limit` caps the total messages returned by this `read()` call. `0` and `Infinity` remove the cap. A ready batch is delivered immediately. An idle `waitMs` window yields `[]` and the iterator keeps reading. Omitting `waitMs` or passing `0` uses 60 seconds.
 - `commit(messages | message)`: `Promise<void>`
   - Confirms processing up to the corresponding offset per affected partition (idempotent). Ensures subsequent reads start after the committed offset. Accepts one message or an array (a batch).
   - For each partition, the first message in a call acknowledges the range from the previous v6 commit cursor through that message. After processing a consecutive batch, you can commit its last message. Gaps between subsequent entries in the same call remain separate.
@@ -40,7 +39,7 @@ Methods and behavior:
 - `tx?`: `TX` — write within a transaction
 - `producer?`: `string`
 - `codec?`: `CompressionCodec`
-- `maxBufferBytes?`: `bigint` — default 256 MB
+- `maxBufferBytes?`: `bigint` — when set, triggers sending a partial batch on the factory writer.
 - `maxInflightCount?`: `number` — default 1000
 - `flushIntervalMs?`: `number` — default 10 ms
 - `updateTokenIntervalMs?`: `number` — default 60000
@@ -50,7 +49,7 @@ Methods and behavior:
 Methods and behavior:
 
 - `write(payload: Uint8Array, extra?)`: `bigint`
-  - Buffers a message and returns assigned `seqNo`. You may provide `seqNo`, `createdAt`, `metadataItems`. Non‑blocking; actual sending occurs on `flush()` or by a periodic flusher.
+  - Accepts the message synchronously and returns an admission-time `seqNo`. The final sequence depends on the producer watermark recovered from the server. The factory rejects new writes while a flush is pending.
   - Why `seqNo`: `producer + seqNo` on the producer ensures idempotency, deterministic acks, and per‑partition order.
 - `flush()`: `Promise<bigint | undefined>`
   - Flushes buffered messages, waits for inflight confirmations, and returns the last `seqNo`. Use at checkpoints (e.g., service shutdown).

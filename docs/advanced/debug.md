@@ -8,11 +8,11 @@ The SDK uses a structured debug logger exposed by `@ydbjs/debug`. You can enable
 
 ## Packages and namespaces
 
-- `ydbjs:driver:*` — driver internals (connections, discovery, middleware)
-- `ydbjs:query:*` — Query client (SQL text, retries, stats)
+- `ydbjs:driver,ydbjs:driver:*` — driver lifecycle, discovery, and endpoint routing
+- `ydbjs:query,ydbjs:query:*` — Query client (SQL text, retries, stats)
 - `ydbjs:topic:*` — Topic reader/writer (streaming, commits, acks)
-- `ydbjs:retry:*` — retry helper decisions
-- `ydbjs:error:*` — error classification and wrapping
+- `ydbjs:retry` — retry helper decisions
+- `ydbjs:auth:*` — credential provider activity
 
 ## Enable logs
 

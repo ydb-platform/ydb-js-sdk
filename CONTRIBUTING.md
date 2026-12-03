@@ -15,9 +15,18 @@ cd ydb-js-sdk
 npm ci
 ```
 
-## Development
+The root installation covers SDK development, tests, and examples. Examples stay in the workspace graph so Changesets updates their SDK dependency ranges. Documentation is also a workspace on v6.
 
-From the repository root, run `npm start --workspace=@ydbjs/examples-query` to start the Query example. Run `npm run dev --workspace=@ydbjs/docs` or `npm run build --workspace=@ydbjs/docs` to work on the documentation.
+```bash
+# Documentation
+npm run dev --prefix docs
+npm run build --prefix docs
+
+# Run an example from the workspace
+npm start --workspace=@ydbjs/examples-query
+```
+
+## Development
 
 - Build all packages: `npm run build`
 - Run unit tests: `npm test -- --project uni`

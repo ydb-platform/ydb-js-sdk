@@ -9,8 +9,9 @@ title: Обработка ошибок
 ## Классы ошибок
 
 - `YDBError` — серверная ошибка YDB с полями `code` и `issues`.
-- `CommitError` — неудачный коммит; содержит `retryable(idempotent)`.
-- `ClientError` — gRPC‑ошибка на стороне клиента (например, `UNAVAILABLE`).
+- `CommitError` — ошибка при коммите. Проверяйте причину и результат `retryable(idempotent)`.
+- `TransactionCompletionError` из `@ydbjs/query/client` — сервер подтвердил коммит, но обработчик завершения выбросил исключение. В поле `cause` лежит исходная ошибка. Повтор транзакции повторит уже зафиксированную работу.
+- `ClientError` из `nice-grpc` — gRPC‑ошибка на стороне клиента (например, `UNAVAILABLE`).
 
 ### Ошибки координации (`@ydbjs/coordination`)
 
@@ -25,12 +26,15 @@ title: Обработка ошибок
 
 ```ts
 import { YDBError } from '@ydbjs/error'
+import { ClientError } from 'nice-grpc'
 
 try {
   await sql`SELECT * FROM t`
 } catch (e) {
   if (e instanceof YDBError) {
     console.error('YDB code:', e.code)
+  } else if (e instanceof ClientError) {
+    console.error('gRPC code:', e.code, e.details)
   }
   throw e
 }

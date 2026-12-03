@@ -95,7 +95,7 @@ It can:
 ### Effects
 
 `effects` is a typed map keyed by `effect.type`.
-Each effect handler receives `(ctx, effect, runtime)`.
+Each effect handler receives `(ctx, effect, runtime)`. An effect in v6 can start ingestion or request shutdown. Awaiting `runtime.close()` inside its own effect would wait for that same effect to finish. To drain terminal effects and seal the output, return `final` from the transition.
 
 This map-based approach keeps handlers exhaustive and explicit.
 
