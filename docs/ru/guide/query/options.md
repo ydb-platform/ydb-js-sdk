@@ -21,11 +21,9 @@ let rows = await sql`SELECT 1 AS one`
 
 ### Результаты в формате Temporal
 
-Включите преобразование при создании клиента через `query(driver, { temporal: true })` или `new QueryClient(driver, { temporal: true })`. Тег `query(client)` наследует настройку. Она действует на значения в обычных и потоковых результатах, в том числе внутри контейнеров. Вывод типов параметров остаётся прежним.
+Обычные и потоковые запросы возвращают объекты Temporal для дат, меток времени и интервалов, в том числе внутри контейнеров. Например, YDB Timestamp превращается в `Temporal.Instant` с точностью до микросекунды. В режиме raw возвращаются исходные protobuf-ячейки. `TzDate` и `TzDate32` остаются значениями SDK, которые сохраняют дату и зону.
 
-Для этой настройки нужен `globalThis.Temporal`. В Node.js 22/24 установите `temporal-polyfill` и импортируйте `temporal-polyfill/global` при запуске приложения. В среде со встроенным Temporal этот шаг можно пропустить. Если Temporal недоступен, клиент выбросит ошибку при создании.
-
-В режиме `raw` SDK отдаёт значения в protobuf-формате. `TzDate` и `TzDate32` остаются значениями SDK в обоих режимах преобразования. Правила ввода и преобразования результатов приведены в [описании `@ydbjs/value`](https://github.com/ydb-platform/ydb-js-sdk/tree/main/packages/value#temporal-setup).
+На Node.js 22 и 24 запускайте приложение командой `node --harmony-temporal app.js`. На Node.js 26 и поддерживаемых версиях Bun флаг не нужен. Приложение также может подключить собственный полифил до чтения временных значений. [Настройка и соответствие типов](https://github.com/ydb-platform/ydb-js-sdk/tree/main/packages/value#temporal-setup).
 
 ### Наборы результатов
 

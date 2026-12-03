@@ -1,10 +1,7 @@
-import { install } from 'temporal-polyfill/shim'
-import { Temporal } from 'temporal-polyfill'
 import { fromBinary, toBinary } from '@bufbuild/protobuf'
 import * as Ydb from '@ydbjs/api/value'
 import { expect, test } from 'vitest'
 import { toJs } from './index.js'
-import type { Value } from './value.js'
 import {
 	Date32,
 	Datetime64,
@@ -19,24 +16,19 @@ import {
 	TzTimestamp64Type,
 } from './primitive.js'
 
-install()
-function convert(value: Value) {
-	return toJs(value, { temporal: true })
-}
-
 function decodeZone(text: string): Temporal.ZonedDateTime {
-	return convert(
+	return toJs(
 		new Primitive({ value: { case: 'textValue', value: text } }, new TzTimestamp64Type())
 	) as Temporal.ZonedDateTime
 }
 
 test('calendar dates preserve exact epoch days across the Date32 range', () => {
 	for (let days of [-53_375_809, -719_469, -1, 0, 49_672, 53_375_807]) {
-		let date = convert(new Date32(days)) as Temporal.PlainDate
+		let date = toJs(new Date32(days)) as Temporal.PlainDate
 		expect(date).toBeInstanceOf(Temporal.PlainDate)
 		expect(new Date32(date).value).toBe(days)
 	}
-	expect(convert(new Date32(-1))!.toString()).toBe('1969-12-31')
+	expect(toJs(new Date32(-1))!.toString()).toBe('1969-12-31')
 	expect(new Date32(Temporal.PlainDate.from('0000-02-29')).value).toBe(-719_469)
 })
 
@@ -50,12 +42,12 @@ test('instants preserve microseconds before the epoch and at Timestamp64 limits'
 		4_291_747_199_999_999n,
 		4_611_669_811_199_999_999n,
 	]) {
-		let instant = convert(new Timestamp64(us)) as Temporal.Instant
+		let instant = toJs(new Timestamp64(us)) as Temporal.Instant
 		expect(instant.epochNanoseconds).toBe(us * 1000n)
 		expect(new Timestamp64(instant).value).toBe(us)
 	}
 	for (let seconds of [-4_611_669_897_600n, -1n, 0n, 4_611_669_811_199n]) {
-		let instant = convert(new Datetime64(seconds)) as Temporal.Instant
+		let instant = toJs(new Datetime64(seconds)) as Temporal.Instant
 		expect(new Datetime64(instant).value).toBe(seconds)
 	}
 })
@@ -70,7 +62,7 @@ test('durations preserve the complete signed Interval64 range through exact comp
 		9_007_199_254_740_993n,
 		9_223_339_708_799_999_999n,
 	]) {
-		let duration = convert(new Interval64(us)) as Temporal.Duration
+		let duration = toJs(new Interval64(us)) as Temporal.Duration
 		expect(Number.isSafeInteger(duration.seconds)).toBe(true)
 		expect(Number.isSafeInteger(duration.microseconds)).toBe(true)
 		expect(new Interval64(duration).value).toBe(us)

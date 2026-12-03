@@ -75,6 +75,13 @@ export function orderSelectedFields(
 	}, [])
 }
 
+export function getFieldDecoder(field: unknown): { mapFromDriverValue(value: unknown): unknown } {
+	if (is(field, Column)) return field as unknown as YdbColumn
+	if (is(field, SQL)) return (field as any).decoder
+	if (is(field, Subquery)) return (field as any)._.sql.decoder
+	return (field as any).sql.decoder
+}
+
 export function mapResultRow<TResult>(
 	columns: YdbSelectedFieldsOrdered,
 	row: unknown[] | Record<string, unknown>,
@@ -84,17 +91,7 @@ export function mapResultRow<TResult>(
 	let rowValues = rowToArray(columns, row)
 
 	let result = columns.reduce<Record<string, any>>((current, { path, field }, columnIndex) => {
-		let decoder: { mapFromDriverValue(value: unknown): unknown }
-
-		if (is(field, Column)) {
-			decoder = field as unknown as YdbColumn
-		} else if (is(field, SQL)) {
-			decoder = (field as any).decoder
-		} else if (is(field, Subquery)) {
-			decoder = (field as any)._.sql.decoder
-		} else {
-			decoder = (field as any).sql.decoder
-		}
+		let decoder = getFieldDecoder(field)
 
 		let node = current
 		for (let [pathChunkIndex, pathChunk] of path.entries()) {

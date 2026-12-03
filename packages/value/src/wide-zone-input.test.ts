@@ -1,10 +1,6 @@
-import { install } from 'temporal-polyfill/shim'
-import { Temporal } from 'temporal-polyfill'
 import { Temporal as ImplementationTemporal } from 'temporal-polyfill/implementation'
 import { expect, test } from 'vitest'
 import { ExtendedPrimitiveTypeId, TzDate32, TzDatetime64, TzTimestamp64 } from './primitive.js'
-
-install()
 
 for (let [source, temporal] of [
 	['selected', Temporal],

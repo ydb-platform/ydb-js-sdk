@@ -4,19 +4,18 @@ import { expect, inject, test } from 'vitest'
 import { Type_PrimitiveTypeId, type Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
 import { QueryClient, query } from '@ydbjs/query'
-import { type Value, fromYdb, toJs } from '@ydbjs/value'
+import { fromYdb, toJs } from '@ydbjs/value'
 import { Optional, OptionalType } from '@ydbjs/value/optional'
-import { Int32Type, Interval, TzTimestamp, Uuid } from '@ydbjs/value/primitive'
+import { Int32Type } from '@ydbjs/value/primitive'
 import { Struct, StructType } from '@ydbjs/value/struct'
 
 type WireRow = Record<string, WireValue>
 type DateCollectionsRow = {
-	dates: Date[]
+	dates: Temporal.Instant[]
 	maps: Map<string, number>[]
 	bytes: Uint8Array[]
 	doubles: number[]
 }
-type DefaultScalarsRow = { interval: number; timestamp: Value; uuid: string }
 
 install()
 
@@ -100,7 +99,7 @@ test('typed nested optional and missing own struct fields survive parameter bind
 	expect(wire.resultSets[0]!.rows[0]!.value).toEqual(optional.encode())
 })
 
-test('tagged parameters preserve arrays of Date, maps, bytes and doubles by default', async (tc) => {
+test('tagged parameters accept Date inputs and project them as instants inside collections', async (tc) => {
 	using driver = createDriver()
 	await using sql = query(driver)
 	let dates = [new Date('2025-01-01T00:00:00Z')]
@@ -115,29 +114,14 @@ test('tagged parameters preserve arrays of Date, maps, bytes and doubles by defa
 	)
 	let row = result[0]![0]!
 
-	expect(row.dates).toEqual(dates)
+	expect(row.dates.map((instant) => instant.epochNanoseconds)).toEqual([
+		BigInt(dates[0]!.getTime()) * 1_000_000n,
+	])
 	expect(row.maps).toEqual(maps)
 	expect(row.doubles).toEqual([...doubles])
 	expect(row.bytes).toHaveLength(1)
 	expect(row.bytes[0]).toBeInstanceOf(Uint8Array)
 	expect([...row.bytes[0]!]).toEqual([...bytes[0]!])
-})
-
-test('default interval and timezone timestamp results preserve numbers and typed Values', async (tc) => {
-	using driver = createDriver()
-	await using sql = query(driver)
-	let interval = new Interval(-4_294_967_297)
-	let timestamp = new TzTimestamp(Temporal.ZonedDateTime.from('2025-01-01T00:00:00.001234[UTC]'))
-	let uuid = new Uuid('00112233-4455-6677-8899-aabbccddeeff')
-
-	let result = await sql<
-		[DefaultScalarsRow]
-	>`SELECT ${interval} AS interval, ${timestamp} AS timestamp, ${uuid} AS uuid`.signal(tc.signal)
-
-	expect(result[0]![0]!.interval).toBe(-4_294_967_297)
-	expect(result[0]![0]!.timestamp.encode()).toEqual(timestamp.encode())
-	expect(result[0]![0]!.timestamp.type.encode()).toEqual(timestamp.type.encode())
-	expect(result[0]![0]!.uuid).toBe('00112233-4455-6677-8899-aabbccddeeff')
 })
 
 test('own column names and raw protobuf cells are preserved by both query APIs', async (tc) => {

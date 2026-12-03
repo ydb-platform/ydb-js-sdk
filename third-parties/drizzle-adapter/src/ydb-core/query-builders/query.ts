@@ -5,6 +5,8 @@ import {
 	mapColumnsInAliasedSQLToAlias,
 	mapColumnsInSQLToAlias,
 } from 'drizzle-orm/alias'
+import { isDate } from 'node:util/types'
+import { toJs } from '@ydbjs/value'
 import { Column } from 'drizzle-orm/column'
 import { entityKind, is } from 'drizzle-orm/entity'
 import {
@@ -28,6 +30,8 @@ import type { YdbDialect } from '../../ydb/dialect.js'
 import type { YdbPreparedQueryConfig, YdbSession } from '../session.js'
 import type { YdbColumn } from '../columns/common.js'
 import type { YdbTable } from '../table.js'
+import { getFieldDecoder } from '../result-mapping.js'
+import { isDriverPrimitive } from '../temporal.js'
 
 function toArray<T>(value: ValueOrArray<T> | undefined): T[] {
 	if (value === undefined) {
@@ -62,7 +66,7 @@ function encodeTuplePart(value: unknown): string {
 		return `bigint:${value.toString()}`
 	}
 
-	if (value instanceof Date) {
+	if (isDate(value)) {
 		return `date:${value.toISOString()}`
 	}
 
@@ -101,6 +105,7 @@ type YdbVisibleSelectionEntry = {
 	tsKey: string
 	alias: string
 	field: SQLWrapper
+	decoder: ReturnType<typeof getFieldDecoder>
 }
 
 type YdbSelectedRelation = {
@@ -114,8 +119,7 @@ type YdbSelectedRelation = {
 type YdbFlatQueryPlan = {
 	sql: SQL
 	tableAlias: string
-	columnEntries: YdbVisibleSelectionEntry[]
-	extraEntries: YdbVisibleSelectionEntry[]
+	visibleEntries: YdbVisibleSelectionEntry[]
 	hiddenColumnAliases: Map<YdbColumn, string>
 	selectedRelations: YdbSelectedRelation[]
 }
@@ -271,10 +275,7 @@ function getExtrasSelection(
 			? config.extras(aliasedColumns as Record<string, YdbColumn>, { sql: yql })
 			: config.extras
 
-	return Object.entries(extras).map(([tsKey, value]) => ({
-		tsKey,
-		field: mapColumnsInAliasedSQLToAlias(value, tableAlias) as SQL.Aliased,
-	}))
+	return Object.entries(extras).map(([tsKey, field]) => ({ tsKey, field }))
 }
 
 function buildRelationFilter(columns: YdbColumn[], tuples: unknown[][]): SQL {
@@ -461,20 +462,20 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 		let selectedColumnKeys = getSelectedColumnKeys(tableConfig, config)
 		let selectedExtras = getExtrasSelection(tableConfig, config, tableAlias)
 
-		let columnEntries = selectedColumnKeys.map((tsKey, index) => ({
-			tsKey,
-			alias: `__ydb_c${index}`,
-			field: aliasedTableColumn(tableConfig.columns[tsKey]!, tableAlias),
-		}))
-		let extraEntries = selectedExtras.map(({ tsKey, field }, index) => ({
-			tsKey,
-			alias: `__ydb_e${index}`,
-			field,
-		}))
-
 		let hiddenColumnAliases = new Map<YdbColumn, string>()
-		for (let entry of columnEntries) {
-			hiddenColumnAliases.set(tableConfig.columns[entry.tsKey] as YdbColumn, entry.alias)
+		let visibleEntries: YdbVisibleSelectionEntry[] = selectedColumnKeys.map((tsKey, index) => {
+			let column = tableConfig.columns[tsKey]! as YdbColumn
+			let alias = `__ydb_c${index}`
+			hiddenColumnAliases.set(column, alias)
+			return { tsKey, alias, field: aliasedTableColumn(column, tableAlias), decoder: column }
+		})
+		for (let [index, { tsKey, field }] of selectedExtras.entries()) {
+			visibleEntries.push({
+				tsKey,
+				alias: `__ydb_e${index}`,
+				field: mapColumnsInAliasedSQLToAlias(field, tableAlias),
+				decoder: getFieldDecoder(field),
+			})
 		}
 
 		let hiddenFields: Array<{ alias: string; field: SQLWrapper }> = []
@@ -499,7 +500,7 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 			})
 		}
 
-		let fields = [...columnEntries, ...extraEntries, ...hiddenFields]
+		let fields = [...visibleEntries, ...hiddenFields]
 		if (fields.length === 0) {
 			throw new Error(`YDB relational query selected zero fields for "${tableConfig.tsName}"`)
 		}
@@ -530,8 +531,7 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 				setOperators: [],
 			}),
 			tableAlias,
-			columnEntries,
-			extraEntries,
+			visibleEntries,
 			hiddenColumnAliases,
 			selectedRelations,
 		}
@@ -550,7 +550,9 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 				)
 			}
 
-			return row[alias]
+			// Relation filters and grouping need the driver precision, before visible field decoding.
+			let value = row[alias]
+			return isDriverPrimitive(value) ? toJs(value) : value
 		})
 	}
 
@@ -567,12 +569,10 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 		let values = rows.map((row) => {
 			let result: Record<string, unknown> = Object.create(null)
 
-			for (let entry of plan.columnEntries) {
-				result[entry.tsKey] = row[entry.alias]
-			}
-
-			for (let entry of plan.extraEntries) {
-				result[entry.tsKey] = row[entry.alias]
+			for (let entry of plan.visibleEntries) {
+				let value = row[entry.alias]
+				result[entry.tsKey] =
+					value == null ? value : entry.decoder.mapFromDriverValue(value)
 			}
 
 			return result

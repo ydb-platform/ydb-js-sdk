@@ -1,4 +1,3 @@
-import { install } from 'temporal-polyfill/shim'
 import { expect, test } from 'vitest'
 import {
 	bigint,
@@ -61,8 +60,6 @@ import {
 	Yson as YdbYson,
 } from '@ydbjs/value/primitive'
 import { type SQL, sql as yql } from 'drizzle-orm/sql/sql'
-
-install()
 
 let dialect = new YdbDialect()
 let session = {} as any
@@ -334,44 +331,42 @@ test('decodes selected rows through column codecs', async () => {
 	)
 })
 
-for (let temporal of [false, true]) {
-	test(`preserves date and interval column types with temporal=${temporal}`, async () => {
-		let values = {
-			dateValue: new YdbDate(1),
-			date32Value: new YdbDate32(-1),
-			datetimeValue: new YdbDatetime(1),
-			datetime64Value: new YdbDatetime64(-1n),
-			timestampValue: new YdbTimestamp(1234n),
-			timestamp64Value: new YdbTimestamp64(-1001n),
-			intervalValue: new YdbInterval(-4_294_967_297),
-			interval64Value: new YdbInterval64(-9_007_199_254_740_993n),
-		}
-		let projected = Object.fromEntries(
-			Object.entries(values).map(([name, value]) => [
-				name,
-				toJs(fromYdb(value.encode(), value.type.encode()), { temporal }),
-			])
-		)
-		let mockSession = new YdbSession(
-			{ execute: async () => ({ rows: [typeRow(projected)] }) },
-			dialect
-		)
-		let rows = (await new YdbSelectBuilder(mockSession).from(typesTable).execute()) as Array<
-			Record<string, unknown>
-		>
-		let row = rows[0]!
-		for (let [name, milliseconds] of Object.entries({
-			dateValue: 86_400_000,
-			date32Value: -86_400_000,
-			datetimeValue: 1000,
-			datetime64Value: -1000,
-			timestampValue: 1,
-			timestamp64Value: -1,
-		})) {
-			expect(row[name]).toBeInstanceOf(Date)
-			expect((row[name] as Date).getTime()).toBe(milliseconds)
-		}
-		expect(row.intervalValue).toBe(-4_294_967_297)
-		expect(row.interval64Value).toBe(-9_007_199_254_740_993n)
-	})
-}
+test('maps SDK temporal results to Drizzle date and interval column types', async () => {
+	let values = {
+		dateValue: new YdbDate(1),
+		date32Value: new YdbDate32(-1),
+		datetimeValue: new YdbDatetime(1),
+		datetime64Value: new YdbDatetime64(-1n),
+		timestampValue: new YdbTimestamp(1234n),
+		timestamp64Value: new YdbTimestamp64(-1001n),
+		intervalValue: new YdbInterval(-4_294_967_297),
+		interval64Value: new YdbInterval64(-9_007_199_254_740_993n),
+	}
+	let projected = Object.fromEntries(
+		Object.entries(values).map(([name, value]) => [
+			name,
+			toJs(fromYdb(value.encode(), value.type.encode())),
+		])
+	)
+	let mockSession = new YdbSession(
+		{ execute: async () => ({ rows: [typeRow(projected)] }) },
+		dialect
+	)
+	let rows = (await new YdbSelectBuilder(mockSession).from(typesTable).execute()) as Array<
+		Record<string, unknown>
+	>
+	let row = rows[0]!
+	for (let [name, milliseconds] of Object.entries({
+		dateValue: 86_400_000,
+		date32Value: -86_400_000,
+		datetimeValue: 1000,
+		datetime64Value: -1000,
+		timestampValue: 1,
+		timestamp64Value: -1,
+	})) {
+		expect(row[name]).toBeInstanceOf(Date)
+		expect((row[name] as Date).getTime()).toBe(milliseconds)
+	}
+	expect(row.intervalValue).toBe(-4_294_967_297)
+	expect(row.interval64Value).toBe(-9_007_199_254_740_993n)
+})

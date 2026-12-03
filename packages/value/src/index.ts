@@ -257,34 +257,7 @@ export function fromJs(native: JSValue | Value): Value {
 	}
 }
 
-export interface ToJsOptions {
-	temporal?: boolean | undefined
-}
-
-export function toJs(value: Value, options?: ToJsOptions): JSValue
-export function toJs(value: Value, index: number, array: readonly Value[]): JSValue
-export function toJs(
-	value: Value,
-	options?: ToJsOptions | number,
-	array?: readonly Value[]
-): JSValue {
-	// Array.map supplies an index and source array after the value.
-	if (typeof options === 'number') {
-		if (!Array.isArray(array)) throw new TypeError('toJs options must be an object')
-		options = undefined
-	}
-	if (
-		options !== undefined &&
-		(options === null || typeof options !== 'object' || Array.isArray(options))
-	)
-		throw new TypeError('toJs options must be an object')
-	let temporal = options?.temporal
-	if (temporal !== undefined && typeof temporal !== 'boolean')
-		throw new TypeError('temporal must be a boolean')
-	return convert(value, temporal ? getTemporal() : undefined)
-}
-
-function convert(value: Value, temporal?: typeof Temporal): JSValue {
+export function toJs(value: Value): JSValue {
 	switch (value.type.kind) {
 		case TypeKind.PRIMITIVE:
 			switch ((value.type as PrimitiveType).id) {
@@ -315,61 +288,41 @@ function convert(value: Value, temporal?: typeof Temporal): JSValue {
 					return uuidFromBigInts((value as Uuid).value as bigint, (value as Uuid).high128)
 				case Ydb.Type_PrimitiveTypeId.DATE:
 				case Ydb.Type_PrimitiveTypeId.DATE32: {
-					let days = (value as Primitive).value as number
-					if (temporal) {
-						// The full YDB Date32 range fits Date; whole UTC days remain exact.
-						let date = new Date(days * 86_400_000)
-						return new temporal.PlainDate(
-							date.getUTCFullYear(),
-							date.getUTCMonth() + 1,
-							date.getUTCDate()
-						)
-					}
-					return (value.type as PrimitiveType).id === Ydb.Type_PrimitiveTypeId.DATE
-						? new Date(days * 86_400_000)
-						: value
+					let temporal = getTemporal()
+					// The full YDB Date32 range fits Date, with exact UTC day boundaries.
+					let date = new Date(((value as Primitive).value as number) * 86_400_000)
+					return new temporal.PlainDate(
+						date.getUTCFullYear(),
+						date.getUTCMonth() + 1,
+						date.getUTCDate()
+					)
 				}
 				case Ydb.Type_PrimitiveTypeId.DATETIME:
 				case Ydb.Type_PrimitiveTypeId.DATETIME64: {
 					let seconds = (value as Primitive).value as number | bigint
-					if (temporal)
-						return temporal.Instant.fromEpochNanoseconds(
-							BigInt(seconds) * 1_000_000_000n
-						)
-					return (value.type as PrimitiveType).id === Ydb.Type_PrimitiveTypeId.DATETIME
-						? new Date(Number(seconds) * 1000)
-						: value
+					return getTemporal().Instant.fromEpochNanoseconds(
+						BigInt(seconds) * 1_000_000_000n
+					)
 				}
 				case Ydb.Type_PrimitiveTypeId.TIMESTAMP:
 				case Ydb.Type_PrimitiveTypeId.TIMESTAMP64: {
 					let microseconds = (value as Primitive).value as bigint
-					if (temporal) return temporal.Instant.fromEpochNanoseconds(microseconds * 1000n)
-					return (value.type as PrimitiveType).id === Ydb.Type_PrimitiveTypeId.TIMESTAMP
-						? new Date(Number(microseconds / 1000n))
-						: value
+					return getTemporal().Instant.fromEpochNanoseconds(microseconds * 1000n)
 				}
 				case Ydb.Type_PrimitiveTypeId.INTERVAL:
 				case Ydb.Type_PrimitiveTypeId.INTERVAL64: {
-					if (temporal) {
-						let microseconds = BigInt((value as Primitive).value as number | bigint)
-						// Each Number component stays exact across the complete Interval64 range.
-						return temporal.Duration.from({
-							seconds: Number(microseconds / 1_000_000n),
-							microseconds: Number(microseconds % 1_000_000n),
-						})
-					}
-
-					return (value.type as PrimitiveType).id === Ydb.Type_PrimitiveTypeId.INTERVAL
-						? Number((value as Primitive).value)
-						: value
+					let microseconds = BigInt((value as Primitive).value as number | bigint)
+					// Each Number component stays exact across the complete Interval64 range.
+					return getTemporal().Duration.from({
+						seconds: Number(microseconds / 1_000_000n),
+						microseconds: Number(microseconds % 1_000_000n),
+					})
 				}
 				case Ydb.Type_PrimitiveTypeId.TZ_DATETIME:
 				case Ydb.Type_PrimitiveTypeId.TZ_TIMESTAMP:
 				case ExtendedPrimitiveTypeId.TZ_DATETIME64:
 				case ExtendedPrimitiveTypeId.TZ_TIMESTAMP64:
-					return temporal
-						? parseTimezoneDate((value as Primitive).value as string, temporal)
-						: value
+					return parseTimezoneDate((value as Primitive).value as string)
 				case Ydb.Type_PrimitiveTypeId.TZ_DATE:
 				case ExtendedPrimitiveTypeId.TZ_DATE32:
 					return value
@@ -403,16 +356,16 @@ function convert(value: Value, temporal?: typeof Temporal): JSValue {
 		}
 		case TypeKind.OPTIONAL: {
 			let { item } = value as Optional<Type>
-			return item === null ? null : convert(item, temporal)
+			return item === null ? null : toJs(item)
 		}
 		case TypeKind.LIST:
 		case TypeKind.TUPLE:
-			return (value as List).items.map((item) => convert(item, temporal))
+			return (value as List).items.map(toJs)
 		case TypeKind.DICT: {
 			let dict: Map<JSValue, JSValue> = new Map()
 
 			for (let [k, v] of (value as Dict).pairs) {
-				dict.set(convert(k, temporal), convert(v, temporal))
+				dict.set(toJs(k), toJs(v))
 			}
 
 			return dict
@@ -421,10 +374,7 @@ function convert(value: Value, temporal?: typeof Temporal): JSValue {
 			let struct: { [key: string]: JSValue } = Object.create(null)
 
 			for (let i = 0; i < (value as Struct).type.names.length; i++) {
-				struct[(value as Struct).type.names[i]!] = convert(
-					(value as Struct).items[i]!,
-					temporal
-				)
+				struct[(value as Struct).type.names[i]!] = toJs((value as Struct).items[i]!)
 			}
 
 			return struct

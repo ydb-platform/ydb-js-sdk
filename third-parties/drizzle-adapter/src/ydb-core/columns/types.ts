@@ -6,7 +6,9 @@ import {
 	Primitive,
 	PrimitiveType,
 	Date as YdbDate,
+	Date32 as YdbDate32,
 	Datetime as YdbDatetime,
+	Datetime64 as YdbDatetime64,
 	Double as YdbDouble,
 	Float as YdbFloat,
 	Int16 as YdbInt16,
@@ -17,6 +19,7 @@ import {
 	Json as YdbJson,
 	JsonDocument as YdbJsonDocument,
 	Timestamp as YdbTimestamp,
+	Timestamp64 as YdbTimestamp64,
 	Uint16 as YdbUint16,
 	Uint32 as YdbUint32,
 	Uint64 as YdbUint64,
@@ -190,10 +193,7 @@ let date32Base = customType<{ data: Date; driverData: Date | Primitive | Tempora
 		return 'Date32'
 	},
 	toDriver(value) {
-		return new Primitive(
-			{ value: { case: 'int32Value', value: Math.floor(value.getTime() / 86400000) } },
-			new PrimitiveType(Ydb.Type_PrimitiveTypeId.DATE32)
-		)
+		return new YdbDate32(value)
 	},
 	fromDriver: dateFromDriver,
 })
@@ -213,10 +213,7 @@ let datetime64Base = customType<{ data: Date; driverData: Date | Primitive | Tem
 		return 'Datetime64'
 	},
 	toDriver(value) {
-		return new Primitive(
-			{ value: { case: 'int64Value', value: BigInt(Math.floor(value.getTime() / 1000)) } },
-			new PrimitiveType(Ydb.Type_PrimitiveTypeId.DATETIME64)
-		)
+		return new YdbDatetime64(value)
 	},
 	fromDriver: dateFromDriver,
 })
@@ -236,10 +233,7 @@ let timestamp64Base = customType<{ data: Date; driverData: Date | Primitive | Te
 		return 'Timestamp64'
 	},
 	toDriver(value) {
-		return new Primitive(
-			{ value: { case: 'int64Value', value: BigInt(value.getTime()) * 1000n } },
-			new PrimitiveType(Ydb.Type_PrimitiveTypeId.TIMESTAMP64)
-		)
+		return new YdbTimestamp64(value)
 	},
 	fromDriver: dateFromDriver,
 })
@@ -268,10 +262,7 @@ let interval64Base = customType<{
 		return 'Interval64'
 	},
 	toDriver(value) {
-		return new Primitive(
-			{ value: { case: 'int64Value', value: BigInt(value) } },
-			new PrimitiveType(Ydb.Type_PrimitiveTypeId.INTERVAL64)
-		)
+		return new YdbInterval64(typeof value === 'number' ? BigInt(value) : value)
 	},
 	fromDriver(value) {
 		if (typeof value === 'bigint' || typeof value === 'number') return value

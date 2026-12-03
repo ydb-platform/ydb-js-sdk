@@ -123,19 +123,8 @@ await db.insert(articles).values({
 ```ts
 await db.transaction(
   async (tx) => {
-    await tx
-      .insert(users)
-      .values({
-        /* ... */
-      })
-      .execute()
-    await tx
-      .update(users)
-      .set({
-        /* ... */
-      })
-      .where(/* ... */)
-      .execute()
+    await tx.insert(users).values({/* ... */}).execute()
+    await tx.update(users).set({/* ... */}).where(/* ... */).execute()
   },
   { isolationLevel: 'serializableReadWrite' }
 )
@@ -151,12 +140,7 @@ Transactions are not nestable through the adapter — open one boundary at the t
 // Safe — only YDB mutations inside the callback
 await db.transaction(
   async (tx) => {
-    await tx
-      .insert(events)
-      .values({
-        /* ... */
-      })
-      .execute()
+    await tx.insert(events).values({/* ... */}).execute()
   },
   { isolationLevel: 'serializableReadWrite', idempotent: true }
 )
@@ -166,15 +150,8 @@ await db.transaction(
 // UNSAFE — the Stripe charge will fire twice on retry
 await db.transaction(
   async (tx) => {
-    await stripe.charges.create({
-      /* ... */
-    }) // external side effect!
-    await tx
-      .insert(payments)
-      .values({
-        /* ... */
-      })
-      .execute()
+    await stripe.charges.create({/* ... */}) // external side effect!
+    await tx.insert(payments).values({/* ... */}).execute()
   },
   { idempotent: true } // ← don't do this
 )
@@ -254,7 +231,7 @@ await migrate(db, {
 
 Use `bytes()` for binary `String`, `text()` for `Utf8`.
 
-Date and time columns and `currentUtc*` helpers return JavaScript `Date` values, including when the supplied Query client uses `temporal: true`. Date-only columns use UTC midnight; timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`, and `interval64()` reads them as a `bigint`.
+Date and time columns and `currentUtc*` helpers return JavaScript `Date` values, including when the underlying Query client returns Temporal objects. Date-only columns use UTC midnight; timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`, and `interval64()` reads them as a `bigint`.
 
 ## Error Handling
 

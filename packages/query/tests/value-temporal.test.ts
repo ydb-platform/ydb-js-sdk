@@ -1,8 +1,9 @@
 import { install } from 'temporal-polyfill/shim'
 import { Temporal } from 'temporal-polyfill'
 import { expect, inject, test } from 'vitest'
+import type { Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
-import { query } from '@ydbjs/query'
+import { QueryClient, query } from '@ydbjs/query'
 import { Interval, TzTimestamp, Uuid } from '@ydbjs/value/primitive'
 
 type TemporalCollectionsRow = {
@@ -25,7 +26,7 @@ function createDriver() {
 
 test('tagged parameters preserve nested Temporal dates, maps, bytes and doubles', async (tc) => {
 	using driver = createDriver()
-	await using sql = query(driver, { temporal: true })
+	await using sql = query(driver)
 	let dates = [Temporal.PlainDate.from('2025-01-01')]
 	let maps = [new Map([['a', 1]])]
 	let bytes = [Uint8Array.of(1, 2, 3)]
@@ -49,7 +50,7 @@ test('tagged parameters preserve nested Temporal dates, maps, bytes and doubles'
 
 test('Temporal interval and timezone timestamp results retain microsecond precision', async (tc) => {
 	using driver = createDriver()
-	await using sql = query(driver, { temporal: true })
+	await using sql = query(driver)
 	let interval = new Interval(-4_294_967_297)
 	let expectedTimestamp = Temporal.ZonedDateTime.from('2025-01-01T00:00:00.001234+00:00[UTC]')
 	let timestamp = new TzTimestamp(expectedTimestamp)
@@ -66,6 +67,29 @@ test('Temporal interval and timezone timestamp results retain microsecond precis
 		)
 	).toBe(0)
 	expect(result[0]![0]!.timestamp.epochNanoseconds).toBe(expectedTimestamp.epochNanoseconds)
-	expect(result[0]![0]!.timestamp.timeZoneId).toBe('UTC')
+	expect(result[0]![0]!.timestamp.toString()).toMatch(/\[UTC\]$/)
 	expect(result[0]![0]!.uuid).toBe('00112233-4455-6677-8899-aabbccddeeff')
+})
+
+test('buffered and streamed timestamps agree with the exact microseconds returned by YDB', async ({
+	signal,
+}) => {
+	using driver = createDriver()
+	await using client = new QueryClient(driver)
+	let text = 'SELECT Timestamp("1970-01-01T00:00:01.234567Z") AS timestamp;'
+	type Row = { timestamp: Temporal.Instant }
+	await client.retrySession({ signal }, async (session) => {
+		let buffered = await session.execute<[Row]>(text)
+		expect(buffered.resultSets[0].rows[0]!.timestamp.epochNanoseconds).toBe(1_234_567_000n)
+		let nanoseconds: bigint[] = []
+		for await (let part of session.stream<Row>(text)) {
+			for (let row of part.rows) nanoseconds.push(row.timestamp.epochNanoseconds)
+		}
+		expect(nanoseconds).toEqual([1_234_567_000n])
+		let raw = await session.execute<[{ timestamp: WireValue }]>(text, {}, { raw: true })
+		expect(raw.resultSets[0].rows[0]!.timestamp.value).toEqual({
+			case: 'uint64Value',
+			value: 1_234_567n,
+		})
+	})
 })

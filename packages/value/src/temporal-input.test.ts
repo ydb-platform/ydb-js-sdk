@@ -1,7 +1,4 @@
-import { install } from 'temporal-polyfill/shim'
-
 import * as Ydb from '@ydbjs/api/value'
-import { Temporal } from 'temporal-polyfill'
 import { Temporal as ImplementationTemporal } from 'temporal-polyfill/implementation'
 import { expect, test } from 'vitest'
 
@@ -16,8 +13,6 @@ import {
 	Date as YdbDate,
 } from './primitive.js'
 import type { Value } from './value.js'
-
-install()
 
 function encodeScalar(value: Value) {
 	return { type: value.type.encode().type, value: value.encode().value }

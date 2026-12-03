@@ -1,4 +1,7 @@
 import { configDefaults, defineConfig } from 'vitest/config'
+import { temporalExecArgv } from './vitest.temporal.ts'
+
+let execArgv = ['--expose-gc', ...temporalExecArgv]
 
 let reporters = [...configDefaults.reporters]
 let junitFile = process.env['JUNIT_OUTPUT_FILE']
@@ -19,7 +22,7 @@ export default defineConfig({
 	},
 	test: {
 		reporters,
-		execArgv: ['--expose-gc'],
+		execArgv,
 		vmMemoryLimit: '300Mb',
 		projects: [
 			{
@@ -38,7 +41,7 @@ export default defineConfig({
 					],
 					environment: 'node',
 					setupFiles: ['./vitest.setup.runtime.ts'],
-					execArgv: ['--expose-gc'],
+					execArgv,
 					benchmark: {
 						include: [
 							'packages/*/src/**/*.bench.ts',
@@ -63,7 +66,7 @@ export default defineConfig({
 					],
 					environment: 'node',
 					setupFiles: ['./vitest.setup.runtime.ts'],
-					execArgv: ['--expose-gc'],
+					execArgv,
 					globalSetup: './vitest.setup.ydb.ts',
 					testTimeout: 60000,
 					hookTimeout: 30000,
@@ -86,6 +89,7 @@ export default defineConfig({
 					},
 					include: ['e2e/**/*.test.ts'],
 					environment: 'node',
+					execArgv,
 					setupFiles: ['./vitest.setup.runtime.ts'],
 					globalSetup: './vitest.setup.ydb.ts',
 					testTimeout: 60000,

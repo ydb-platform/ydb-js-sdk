@@ -130,20 +130,26 @@ TzDate and TzDate32 take the local date and timezone from a ZonedDateTime, disca
 
 #### Temporal setup
 
-The SDK uses `globalThis.Temporal` supplied by the runtime or application and does not bundle, install or register a polyfill.
-Ordinary JavaScript `Date` inputs and default result conversion do not require Temporal.
-On runtimes with native Temporal, such as Node.js 26.3+ and Bun 1.4.3+, no setup is needed.
-On Node.js 22/24, the application can install a polyfill:
+The SDK reads `globalThis.Temporal` when it converts a date, timestamp or interval, or validates a timezone parameter.
+Node.js 26 and supported Bun releases provide Temporal by default. On Node.js 22 and 24, enable V8's experimental implementation when launching the application:
+
+```sh
+node --harmony-temporal app.js
+```
+
+The experimental Node.js 22/24 objects expose some properties under their earlier names, such as `zoned.timeZone.id` for the timezone identifier. Node.js 26 exposes `zoned.timeZoneId`.
+
+Applications can supply their own implementation. For example, install `temporal-polyfill` and import its global entry point at startup when running without the Node flag:
 
 ```sh
 npm install temporal-polyfill
 ```
 
-Initialize it in the application's entry point before enabling Temporal results or constructing timezone parameters:
-
 ```ts
 import 'temporal-polyfill/global'
 ```
+
+The polyfill belongs to the application. Creating a client, reading a non-temporal value and reading raw protobuf cells work without a global Temporal implementation.
 
 TypeScript projects require TypeScript 7 or later.
 The SDK declarations reference the standard `esnext.temporal` library, so consumers do not need to add it to `tsconfig.json` or install a separate type package.
@@ -229,7 +235,6 @@ Unknown tags remain Tagged Values, and malformed payloads under a recognized vec
 | `Map`                              | Dict                           | Keys and values are converted recursively                                          |
 | Plain object                       | Struct                         | Own enumerable fields are converted recursively                                    |
 
-Temporal result options do not change parameter inference.
 Use explicit constructors when a parameter requires a different precision or extended range; unsupported Temporal types such as PlainDateTime require an explicit conversion first.
 
 ```ts
@@ -324,66 +329,51 @@ toJs(result) // null
 ```
 
 `toJs(value)` projects a typed Value into JavaScript data.
-This projection can lose information: different Optional levels become `null`, Lists and Tuples become arrays, and legacy Timestamp results lose sub-millisecond precision by default.
+Different Optional levels can project to `null`, and Lists and Tuples both project to arrays.
 Use the typed Value when that distinction matters.
 Except for the [known vector tags](#vectors), Tagged and Void have no automatic native projection: `toJs` returns the SDK Value unchanged, retaining its schema and typed fields.
 This rule also applies recursively to those values inside arrays, structs, maps and Optionals.
 
-| YDB type                                                               | JavaScript result                              |
-| ---------------------------------------------------------------------- | ---------------------------------------------- |
-| Bool                                                                   | `boolean`                                      |
-| Int8/16/32, Uint8/16/32, Float, Double                                 | `number`                                       |
-| Int64, Uint64                                                          | `bigint`                                       |
-| Utf8, Uuid, DyNumber, Decimal                                          | `string`                                       |
-| String, Yson                                                           | `Uint8Array`                                   |
-| Json, JsonDocument                                                     | Parsed JavaScript value                        |
-| Date                                                                   | `Date` at midnight UTC; day precision          |
-| Datetime                                                               | `Date`; whole-second precision                 |
-| Timestamp                                                              | `Date`; microseconds truncated to milliseconds |
-| Date32, Datetime64, Timestamp64, Interval64                            | The same SDK Value                             |
-| TzDate, TzDatetime, TzTimestamp, TzDate32, TzDatetime64, TzTimestamp64 | The same SDK Value                             |
-| Interval                                                               | `number` of microseconds                       |
-| Optional                                                               | Inner projection, or `null` when absent        |
-| List, Tuple, EmptyList                                                 | Array                                          |
-| Dict, EmptyDict                                                        | `Map`                                          |
-| Struct                                                                 | Object with a null prototype                   |
-| Null                                                                   | `null`                                         |
-| Tagged vector String                                                   | See [Vectors](#vectors)                        |
-| Other Tagged, Void                                                     | The same SDK Value                             |
+| YDB type                                             | JavaScript result                                |
+| ---------------------------------------------------- | ------------------------------------------------ |
+| Bool                                                 | `boolean`                                        |
+| Int8/16/32, Uint8/16/32, Float, Double               | `number`                                         |
+| Int64, Uint64                                        | `bigint`                                         |
+| Utf8, Uuid, DyNumber, Decimal                        | `string`                                         |
+| String, Yson                                         | `Uint8Array`                                     |
+| Json, JsonDocument                                   | Parsed JavaScript value                          |
+| Date, Date32                                         | `Temporal.PlainDate`                             |
+| Datetime, Datetime64, Timestamp, Timestamp64         | `Temporal.Instant`                               |
+| Interval, Interval64                                 | `Temporal.Duration`                              |
+| TzDatetime, TzDatetime64, TzTimestamp, TzTimestamp64 | `Temporal.ZonedDateTime`                         |
+| TzDate, TzDate32                                     | The same SDK Value, preserving the date and zone |
+| Optional                                             | Inner projection, or `null` when absent          |
+| List, Tuple, EmptyList                               | Array                                            |
+| Dict, EmptyDict                                      | `Map`                                            |
+| Struct                                               | Object with a null prototype                     |
+| Null                                                 | `null`                                           |
+| Tagged vector String                                 | See [Vectors](#vectors)                          |
+| Other Tagged, Void                                   | The same SDK Value                               |
 
 Decimal and DyNumber results remain strings to preserve numeric precision.
 `Interval` accepts safe integer numbers of microseconds; the supported YDB Interval range fits exactly in a JavaScript number.
 
 ### Temporal results
 
-After [setting up Temporal](#temporal-setup), use `toJs(value, { temporal: true })` to preserve exact date, instant and interval values:
+After [setting up Temporal](#temporal-setup), a timestamp retains its microsecond precision through the ordinary `toJs(value)` call:
 
 ```ts
 import { toJs } from '@ydbjs/value'
 import { Timestamp64 } from '@ydbjs/value/primitive'
 
-let value = new Timestamp64(-1n)
-toJs(value) // The same SDK Value
-toJs(value, { temporal: true }) // Temporal.Instant: 1969-12-31T23:59:59.999999Z
+let instant = toJs(new Timestamp64(-1n))
+// Temporal.Instant representing 1969-12-31T23:59:59.999999Z
 ```
 
-| YDB type                   | Result with `temporal: true` | Preserved YDB precision |
-| -------------------------- | ---------------------------- | ----------------------- |
-| Date, Date32               | `Temporal.PlainDate`         | Days                    |
-| Datetime, Datetime64       | `Temporal.Instant`           | Seconds                 |
-| Timestamp, Timestamp64     | `Temporal.Instant`           | Microseconds            |
-| Interval, Interval64       | `Temporal.Duration`          | Microseconds            |
-| TzDatetime, TzDatetime64   | `Temporal.ZonedDateTime`     | Seconds                 |
-| TzTimestamp, TzTimestamp64 | `Temporal.ZonedDateTime`     | Microseconds            |
-| TzDate, TzDate32           | The same SDK Value           | Date and timezone       |
-
-Temporal results retain the source precision without converting instants through JavaScript `Date`.
-Timestamp microseconds are converted exactly to Temporal nanoseconds with bigint arithmetic; this does not add precision to the source value.
-
-The option applies recursively inside Lists, Tuples, Dicts, Structs and Optionals; other projection rules remain the same.
-Enabling it requires a global Temporal implementation even when the particular value contains no dates.
-Keep the typed Value or use raw query results when timezone text cannot be converted unambiguously.
-QueryClient and the tagged query API accept the same `temporal: true` option at client creation; see [Query value conversion](../query/README.md#value-conversion-and-type-safety).
+Query projects temporal values in both buffered and streamed results, including values nested in lists, tuples, dictionaries, structs and optionals.
+Dates retain day precision, datetimes retain whole seconds, and timestamps and intervals retain exact microseconds. Convert an instant to a JavaScript `Date` explicitly when an application needs millisecond precision.
+Zoned dates without a time of day (`TzDate` and `TzDate32`) stay typed YDB values because Temporal has no zoned date-only type.
+Keep the typed Value or use raw query results when timezone text cannot be converted unambiguously. See [Query value conversion](../query/README.md#value-conversion-and-type-safety).
 
 ### Variant results
 

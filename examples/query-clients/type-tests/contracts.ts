@@ -22,6 +22,13 @@ let result: Promise<QueryResult<[Row]>> = client.retrySession((session) =>
 
 void [tagged, shared, result]
 
+// @ts-expect-error Temporal result conversion is not configurable.
+using obsoleteClient = new QueryClient(driver, { temporal: false })
+void obsoleteClient
+
+// @ts-expect-error The SQL tag has no Temporal option.
+query(driver, { temporal: true })
+
 // @ts-expect-error Statements require an SDK-owned callback scope.
 client.execute('SELECT id')
 

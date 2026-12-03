@@ -1,7 +1,5 @@
-import { install } from 'temporal-polyfill/shim'
 import { fromBinary, toBinary } from '@bufbuild/protobuf'
 import * as Ydb from '@ydbjs/api/value'
-import { Temporal } from 'temporal-polyfill'
 import { expect, test } from 'vitest'
 import {
 	Date32,
@@ -13,8 +11,6 @@ import {
 	Date as YdbDate,
 } from './primitive.js'
 import type { Value } from './value.js'
-
-install()
 
 function binary(value: Value): Ydb.Value {
 	return fromBinary(Ydb.ValueSchema, toBinary(Ydb.ValueSchema, value.encode()))

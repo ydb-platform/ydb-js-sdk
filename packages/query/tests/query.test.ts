@@ -1,3 +1,5 @@
+import { install } from 'temporal-polyfill/shim'
+import { Temporal } from 'temporal-polyfill'
 import { expect, inject, test } from 'vitest'
 import { tracingChannel } from 'node:diagnostics_channel'
 
@@ -533,23 +535,25 @@ test('executes a query built from sql.identifier/fragment/unsafe/join against re
 test('round-trips an interval, a double list and a fractional timestamp through YDB', async ({
 	signal,
 }) => {
+	install()
 	await using sql = query(driver)
 	let elapsed = new Interval(-(2 ** 32))
 	let samples = fromJs(new Float64Array([16777217]))
 	let instant = new TzTimestamp('2025-01-01T00:00:00.001000,UTC')
 
-	let result =
-		await sql`SELECT ${elapsed} AS elapsed, ${samples} AS samples, CAST(${instant} AS Timestamp) AS instant`.signal(
-			signal
+	let [[row]] = await sql<
+		[{ elapsed: Temporal.Duration; samples: number[]; instant: Temporal.Instant }]
+	>`SELECT ${elapsed} AS elapsed, ${samples} AS samples, CAST(${instant} AS Timestamp) AS instant`.signal(
+		signal
+	)
+	expect(
+		Temporal.Duration.compare(
+			row!.elapsed,
+			Temporal.Duration.from({ microseconds: -(2 ** 32) })
 		)
-
-	expect(result).toEqual([
-		[
-			{
-				elapsed: -(2 ** 32),
-				samples: [16777217],
-				instant: new Date('2025-01-01T00:00:00.001Z'),
-			},
-		],
-	])
+	).toBe(0)
+	expect(row!.samples).toEqual([16777217])
+	expect(row!.instant.epochNanoseconds).toBe(
+		Temporal.Instant.from('2025-01-01T00:00:00.001Z').epochNanoseconds
+	)
 })

@@ -1,11 +1,7 @@
-import { install } from 'temporal-polyfill/shim'
 import * as Ydb from '@ydbjs/api/value'
-import { Temporal } from 'temporal-polyfill'
 import { Temporal as ImplementationTemporal } from 'temporal-polyfill/implementation'
 import { expect, test } from 'vitest'
 import { Date32, Datetime64, Interval64, Timestamp64 } from './primitive.js'
-
-install()
 
 for (let [source, temporal] of [
 	['selected', Temporal],

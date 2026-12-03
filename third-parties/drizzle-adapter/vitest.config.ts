@@ -1,4 +1,5 @@
 import { defineProject } from 'vitest/config'
+import { temporalExecArgv } from '../../vitest.temporal.ts'
 
 export default defineProject({
 	test: {
@@ -11,6 +12,7 @@ export default defineProject({
 					},
 					include: ['src/**/*.test.ts'],
 					environment: 'node',
+					execArgv: temporalExecArgv,
 				},
 			},
 			{
@@ -21,6 +23,7 @@ export default defineProject({
 					},
 					include: ['tests/**/*.test.ts'],
 					environment: 'node',
+					execArgv: temporalExecArgv,
 					globalSetup: '../../vitest.setup.ydb.ts',
 					testTimeout: 60000,
 					hookTimeout: 30000,

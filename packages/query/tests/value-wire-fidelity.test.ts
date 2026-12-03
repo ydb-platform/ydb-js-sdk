@@ -19,20 +19,17 @@ test('YDB sees the original UUID, optional depth and list element types when bin
 	let rebound = fromYdb(uuid.encode(), uuid.type.encode())
 	let optional = new Optional(new Optional(null, new Int32Type()))
 	let dated = new Date('2025-01-02T03:04:05Z')
-	let result =
-		await sql`SELECT ${rebound} AS id, (${optional} IS NULL) AS absent, ${fromJs([dated])} AS dates, ${fromJs([Uint8Array.of(12, 13)])} AS blobs`.signal(
-			signal
-		)
-	expect(result).toEqual([
-		[
-			{
-				id: '01234567-89ab-cdef-8123-456789abcdef',
-				absent: false,
-				dates: [dated],
-				blobs: [Buffer.from([12, 13])],
-			},
-		],
+	let [[row]] = await sql<
+		[{ id: string; absent: boolean; dates: Temporal.Instant[]; blobs: Uint8Array[] }]
+	>`SELECT ${rebound} AS id, (${optional} IS NULL) AS absent, ${fromJs([dated])} AS dates, ${fromJs([Uint8Array.of(12, 13)])} AS blobs`.signal(
+		signal
+	)
+	expect(row!.id).toBe('01234567-89ab-cdef-8123-456789abcdef')
+	expect(row!.absent).toBe(false)
+	expect(row!.dates.map((instant) => instant.epochNanoseconds)).toEqual([
+		BigInt(dated.getTime()) * 1_000_000n,
 	])
+	expect(row!.blobs).toEqual([Buffer.from([12, 13])])
 })
 
 test('preserves zoned dates and projects zoned instants at the server CAST precision', async ({
@@ -40,7 +37,7 @@ test('preserves zoned dates and projects zoned instants at the server CAST preci
 }) => {
 	using driver = new Driver(inject('connectionString'))
 	await driver.ready(signal)
-	await using sql = query(driver, { temporal: true })
+	await using sql = query(driver)
 	let [[row]] = await sql<
 		[
 			{

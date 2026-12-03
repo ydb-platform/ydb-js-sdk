@@ -240,6 +240,10 @@ await sql`SELECT * FROM users WHERE meta = ${meta}`
 
 Результаты с `Variant`, в том числе внутри контейнеров, доступны только в raw mode: `session.execute(text, parameters, { raw: true })` или `.raw()` у tagged SQL. Обычная конвертация отклоняет такие значения. Raw-ячейки сохраняют protobuf `Ydb.Value`, а наборы результатов `QueryClient` — схемы в `columns[].type`. SDK не предоставляет типизированные значения `Variant` и не определяет выбранную альтернативу по неоднозначным wire-данным.
 
+Запросы возвращают даты как `Temporal.PlainDate`, метки времени как `Temporal.Instant`, интервалы как `Temporal.Duration`, а метки времени с зоной как `Temporal.ZonedDateTime`. Это относится и к потоковым результатам, и к вложенным полям. `TzDate` и `TzDate32` остаются типизированными значениями YDB, сохраняющими дату и зону. Метод `.raw()` возвращает исходные protobuf-ячейки.
+
+На Node.js 22 и 24 запускайте приложение командой `node --harmony-temporal app.js`. На Node.js 26 и поддерживаемых версиях Bun флаг не нужен. При необходимости приложение может подключить собственный полифил. [Настройка Temporal](../value/README.md#temporal-setup)
+
 ## Статистика запросов
 
 ```ts
