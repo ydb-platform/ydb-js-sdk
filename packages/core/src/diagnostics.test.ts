@@ -277,14 +277,14 @@ function collectTrace(name: string): {
 	}
 }
 
-test('publishes ydb:driver.ready with duration after successful initial discovery', async () => {
+test('publishes ydb:driver.ready with duration after successful initial discovery', async (tc) => {
 	await using server = await startDiscoveryServer()
 	using ready = collect('ydb:driver.ready')
 
 	using driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
 		'ydb.sdk.discovery_timeout_ms': 5_000,
 	})
-	await driver.ready()
+	await driver.ready(tc.signal)
 
 	expect(ready.payloads).toHaveLength(1)
 	let p = ready.payloads[0] as any
@@ -305,7 +305,7 @@ test('publishes ydb:driver.ready synchronously when discovery is disabled', () =
 	expect(ready.payloads[0]).toMatchObject({ driver: { database: '/local' } })
 })
 
-test('publishes ydb:driver.failed with error and duration when initial discovery fails', async () => {
+test('publishes ydb:driver.failed with error and duration when initial discovery fails', async (tc) => {
 	await using server = await startDiscoveryServer({ fail: true })
 	using failed = collect('ydb:driver.failed')
 
@@ -316,7 +316,7 @@ test('publishes ydb:driver.failed with error and duration when initial discovery
 		'ydb.sdk.ready_timeout_ms': 1_000,
 	})
 
-	await expect(driver.ready()).rejects.toThrow(/discovery boom|aborted|timed out/i)
+	await expect(driver.ready(tc.signal)).rejects.toThrow(/discovery boom|aborted|timed out/i)
 	driver.close()
 
 	expect(failed.payloads.length).toBeGreaterThanOrEqual(1)
@@ -326,13 +326,13 @@ test('publishes ydb:driver.failed with error and duration when initial discovery
 	expect(p.error).toBeDefined()
 })
 
-test('publishes ydb:driver.closed with uptime on close()', async () => {
+test('publishes ydb:driver.closed with uptime on close()', async (tc) => {
 	await using server = await startDiscoveryServer()
 
 	let driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
 		'ydb.sdk.discovery_timeout_ms': 5_000,
 	})
-	await driver.ready()
+	await driver.ready(tc.signal)
 
 	using closed = collect('ydb:driver.closed')
 	driver.close()
@@ -344,14 +344,14 @@ test('publishes ydb:driver.closed with uptime on close()', async () => {
 	expect(p.uptime).toBeGreaterThanOrEqual(0)
 })
 
-test('publishes ydb:driver.discovery.completed with added/removed/total counts', async () => {
+test('publishes ydb:driver.discovery.completed with added/removed/total counts', async (tc) => {
 	await using server = await startDiscoveryServer()
 	using completed = collect('ydb:driver.discovery.completed')
 
 	using driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
 		'ydb.sdk.discovery_timeout_ms': 5_000,
 	})
-	await driver.ready()
+	await driver.ready(tc.signal)
 
 	expect(completed.payloads.length).toBeGreaterThanOrEqual(1)
 	let p = completed.payloads[0] as any
@@ -364,14 +364,14 @@ test('publishes ydb:driver.discovery.completed with added/removed/total counts',
 	expect(typeof p.duration).toBe('number')
 })
 
-test('traces tracing:ydb:driver.discovery start and asyncEnd around a successful round', async () => {
+test('traces tracing:ydb:driver.discovery start and asyncEnd around a successful round', async (tc) => {
 	await using server = await startDiscoveryServer()
 	using trace = collectTrace('tracing:ydb:driver.discovery')
 
 	using driver = new Driver(`grpc://127.0.0.1:${server.port}/local`, {
 		'ydb.sdk.discovery_timeout_ms': 5_000,
 	})
-	await driver.ready()
+	await driver.ready(tc.signal)
 
 	expect(trace.start.length).toBeGreaterThanOrEqual(1)
 	expect(trace.asyncEnd.length).toBeGreaterThanOrEqual(1)
@@ -443,7 +443,7 @@ test('close() during in-flight initial discovery suppresses ydb:driver.ready / .
 	await server.shutdown()
 })
 
-test('traces tracing:ydb:driver.discovery error when listEndpoints fails', async () => {
+test('traces tracing:ydb:driver.discovery error when listEndpoints fails', async (tc) => {
 	await using server = await startDiscoveryServer({ fail: true })
 	using trace = collectTrace('tracing:ydb:driver.discovery')
 
@@ -453,7 +453,7 @@ test('traces tracing:ydb:driver.discovery error when listEndpoints fails', async
 		'ydb.sdk.ready_timeout_ms': 1_000,
 	})
 
-	await expect(driver.ready()).rejects.toThrow(/discovery boom|aborted|timed out/i)
+	await expect(driver.ready(tc.signal)).rejects.toThrow(/discovery boom|aborted|timed out/i)
 	driver.close()
 
 	expect(trace.start.length).toBeGreaterThanOrEqual(1)
