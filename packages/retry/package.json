@@ -52,7 +52,7 @@
 		"@ydbjs/api": "^6.0.0",
 		"@ydbjs/debug": "^6.0.0",
 		"@ydbjs/error": "^6.0.0",
-		"nice-grpc": "^2.1.13"
+		"nice-grpc": "^2.2.0"
 	},
 	"engines": {
 		"node": ">=20.19.0",

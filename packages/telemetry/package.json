@@ -47,21 +47,21 @@
 		"attw": "attw --pack --profile esm-only"
 	},
 	"dependencies": {
-		"@opentelemetry/api": "^1.9.1",
-		"@opentelemetry/instrumentation": "^0.218.0",
-		"@opentelemetry/semantic-conventions": "^1.41.1",
+		"@opentelemetry/api": "~1.9.1",
+		"@opentelemetry/instrumentation": "^0.223.2",
+		"@opentelemetry/semantic-conventions": "^1.45.0",
 		"@ydbjs/api": "^6.0.0",
 		"@ydbjs/core": "^6.2.0",
 		"@ydbjs/error": "^6.0.0",
-		"nice-grpc": "^2.1.13"
+		"nice-grpc": "^2.2.0"
 	},
 	"devDependencies": {
-		"@opentelemetry/context-async-hooks": "^2.7.1",
-		"@opentelemetry/core": "^2.7.1",
-		"@opentelemetry/sdk-metrics": "^2.7.1",
-		"@opentelemetry/sdk-trace-base": "^2.7.1",
-		"@opentelemetry/sdk-trace-node": "^2.7.1",
-		"@types/debug": "^4.1.12"
+		"@opentelemetry/context-async-hooks": "^2.12.1",
+		"@opentelemetry/core": "^2.12.1",
+		"@opentelemetry/sdk-metrics": "^2.12.1",
+		"@opentelemetry/sdk-trace-base": "^2.12.1",
+		"@opentelemetry/sdk-trace-node": "^2.12.1",
+		"@types/debug": "^4.1.13"
 	},
 	"engines": {
 		"node": ">=20.19.0",

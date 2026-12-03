@@ -13,9 +13,9 @@
 		"test": "npm run build --silent && node --test dist/e2e.js"
 	},
 	"dependencies": {
-		"@langchain/openai": "^1.0.0",
+		"@langchain/openai": "1.5.8",
 		"@ydbjs/langchain": "*",
-		"@langchain/core": "^1.1.48"
+		"@langchain/core": "^1.5.1"
 	},
 	"devDependencies": {
 		"typescript": "^6.0.3"

@@ -54,10 +54,10 @@
 		"@ydbjs/value": "^6.0.8"
 	},
 	"peerDependencies": {
-		"@langchain/core": ">=1.0.0 <2.0.0"
+		"@langchain/core": ">=1.1.29 <2.0.0"
 	},
 	"devDependencies": {
-		"@langchain/core": "^1.1.0"
+		"@langchain/core": "^1.5.1"
 	},
 	"engines": {
 		"node": ">=20.19.0",

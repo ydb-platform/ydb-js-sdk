@@ -28,7 +28,7 @@ OpenTelemetry instrumentation for the YDB JavaScript SDK. Subscribes to
 ## Installation
 
 ```sh
-npm install @ydbjs/telemetry @opentelemetry/sdk-node@^0.218.0
+npm install @ydbjs/telemetry @opentelemetry/sdk-node@~0.223.2
 ```
 
 ## Usage
@@ -39,9 +39,7 @@ npm install @ydbjs/telemetry @opentelemetry/sdk-node@^0.218.0
 import { NodeSDK } from '@opentelemetry/sdk-node'
 import { register } from '@ydbjs/telemetry'
 
-let sdk = new NodeSDK({
-  /* exporter, resource, ... */
-})
+let sdk = new NodeSDK({/* exporter, resource, ... */})
 sdk.start()
 
 let instrumentation = register({
