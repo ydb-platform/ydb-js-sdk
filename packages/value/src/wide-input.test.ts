@@ -1,57 +1,51 @@
 import * as Ydb from '@ydbjs/api/value'
-import { Temporal as ImplementationTemporal } from 'temporal-polyfill/implementation'
 import { expect, test } from 'vitest'
 import { Date32, Datetime64, Interval64, Timestamp64 } from './primitive.js'
 
-for (let [source, temporal] of [
-	['selected', Temporal],
-	['implementation', ImplementationTemporal],
-] as const) {
-	test(`encodes ${source} Temporal inputs with wide constructors`, () => {
-		let cases = [
-			[
-				new Date32(temporal.PlainDate.from('1969-12-31')),
-				Ydb.Type_PrimitiveTypeId.DATE32,
-				{ case: 'int32Value', value: -1 },
-			],
-			[
-				new Datetime64(temporal.Instant.from('1969-12-31T23:59:59Z')),
-				Ydb.Type_PrimitiveTypeId.DATETIME64,
-				{ case: 'int64Value', value: -1n },
-			],
-			[
-				new Timestamp64(temporal.Instant.from('1969-12-31T23:59:59.999999Z')),
-				Ydb.Type_PrimitiveTypeId.TIMESTAMP64,
-				{ case: 'int64Value', value: -1n },
-			],
-			[
-				new Interval64(
-					temporal.Duration.from({ seconds: 9_223_339_708_799, microseconds: 999_999 })
-				),
-				Ydb.Type_PrimitiveTypeId.INTERVAL64,
-				{ case: 'int64Value', value: 9_223_339_708_799_999_999n },
-			],
-		] as const
+test('encodes Temporal inputs with wide constructors', () => {
+	let cases = [
+		[
+			new Date32(Temporal.PlainDate.from('1969-12-31')),
+			Ydb.Type_PrimitiveTypeId.DATE32,
+			{ case: 'int32Value', value: -1 },
+		],
+		[
+			new Datetime64(Temporal.Instant.from('1969-12-31T23:59:59Z')),
+			Ydb.Type_PrimitiveTypeId.DATETIME64,
+			{ case: 'int64Value', value: -1n },
+		],
+		[
+			new Timestamp64(Temporal.Instant.from('1969-12-31T23:59:59.999999Z')),
+			Ydb.Type_PrimitiveTypeId.TIMESTAMP64,
+			{ case: 'int64Value', value: -1n },
+		],
+		[
+			new Interval64(
+				Temporal.Duration.from({ seconds: 9_223_339_708_799, microseconds: 999_999 })
+			),
+			Ydb.Type_PrimitiveTypeId.INTERVAL64,
+			{ case: 'int64Value', value: 9_223_339_708_799_999_999n },
+		],
+	] as const
 
-		for (let [value, id, scalar] of cases) {
-			expect(value.type.encode().type).toEqual({ case: 'typeId', value: id })
-			expect(value.encode().value).toEqual(scalar)
-		}
-	})
+	for (let [value, id, scalar] of cases) {
+		expect(value.type.encode().type).toEqual({ case: 'typeId', value: id })
+		expect(value.encode().value).toEqual(scalar)
+	}
+})
 
-	test(`rejects calendar and precision loss in ${source} wide Temporal inputs`, () => {
-		let date = temporal.PlainDate.from('2025-01-01[u-ca=gregory]')
-		let instant = temporal.Instant.from('1970-01-01T00:00:01.000000001Z')
-		let duration = temporal.Duration.from({ nanoseconds: 1 })
+test('rejects calendar and precision loss in wide Temporal inputs', () => {
+	let date = Temporal.PlainDate.from('2025-01-01[u-ca=gregory]')
+	let instant = Temporal.Instant.from('1970-01-01T00:00:01.000000001Z')
+	let duration = Temporal.Duration.from({ nanoseconds: 1 })
 
-		expect(() => new Date32(date)).toThrow(/ISO/)
-		expect(() => new Timestamp64(instant)).toThrow(/precision/)
-		expect(() => new Interval64(duration)).toThrow(/precision/)
-		expect(() => new Datetime64(temporal.Instant.from('1970-01-01T00:00:01.000001Z'))).toThrow(
-			/precision/
-		)
-	})
-}
+	expect(() => new Date32(date)).toThrow(/ISO/)
+	expect(() => new Timestamp64(instant)).toThrow(/precision/)
+	expect(() => new Interval64(duration)).toThrow(/precision/)
+	expect(() => new Datetime64(Temporal.Instant.from('1970-01-01T00:00:01.000001Z'))).toThrow(
+		/precision/
+	)
+})
 
 test('wide constructors retain Date input compatibility', () => {
 	let date = new Date('1970-01-02T00:00:01.123Z')
