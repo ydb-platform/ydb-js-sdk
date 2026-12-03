@@ -104,7 +104,7 @@ jobs:
 
       - name: Test with coverage
         if: matrix.runtime == 'node' && matrix.name == 26
-        run: npm run coverage -- --reporter=default --reporter=github-actions
+        run: npm run coverage -- --coverage.reporter=lcovonly --reporter=default --reporter=github-actions
 
       - name: Upload coverage to Codecov
         if: matrix.runtime == 'node' && matrix.name == 26
@@ -113,29 +113,6 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           directory: ./coverage
           fail_ci_if_error: false
-
-      - name: Publish coverage report to Object Storage
-        if: matrix.runtime == 'node' && matrix.name == 26
-        continue-on-error: true
-        env:
-          COVERAGE_BUCKET: ${{ secrets.COVERAGE_BUCKET }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: ru-central1
-        run: |
-          if [ -z "$COVERAGE_BUCKET" ]; then
-            exit 0
-          fi
-
-          endpoint=https://storage.yandexcloud.net
-
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            path="ydb-js-sdk/pr-${{ github.event.pull_request.number }}/"
-          else
-            path="ydb-js-sdk/"
-          fi
-
-          aws --endpoint-url "$endpoint" s3 sync ./coverage "s3://$COVERAGE_BUCKET/${path}coverage/" --delete --only-show-errors
 
   bench:
     name: Bench (${{ matrix.name }})
