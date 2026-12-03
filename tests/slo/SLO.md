@@ -1,32 +1,118 @@
-# Local Topic workload
+# Running SLO / chaos tests locally
 
-Run against a disposable single-database YDB instance. Setup drops and recreates `slo-topic` and its consumer `slo-consumer`; teardown drops the topic. Use a separate database or topic name for each simultaneous run.
+The whole SLO stack — a multi-node YDB cluster, the chaos monkey, Prometheus/Grafana —
+comes from [`ydb-slo-action`](https://github.com/ydb-platform/ydb-slo-action) and is pulled
+into `compose.yaml` via a remote `include:`. `compose.override.yaml` builds the workload
+image from this checkout. Nothing extra to clone: `docker compose` fetches the upstream
+stack on first run.
 
-From the repository root:
+This is the same stack CI runs, so a green local run means a green CI run.
 
-```sh
-npm ci
-npm run build
+## Prerequisites
+
+- Docker with Compose v2.20+ (remote git `include:` support).
+- Build the workload bundle once (the image copies `dist/`, it does not build inside):
+
+  ```bash
+  npm --prefix tests/slo run build
+  ```
+
+  Re-run after changing any workload under `workloads/`.
+
+## Profiles
+
+The stack is split by compose profiles so you only pay for what you need:
+
+| Profile            | Brings up                         |
+| ------------------ | --------------------------------- |
+| `chaos`            | chaos monkey + blackhole node     |
+| `telemetry`        | Prometheus + Grafana              |
+| `workload-current` | the workload container (this SDK) |
+| `extra-nodes`      | database-3..5 (larger cluster)    |
+
+The storage/database nodes come up regardless — they are the cluster under test.
+
+> **Do not** add `--abort-on-container-exit` / `--exit-code-from`. The stack has
+> one-shot init containers (`storage-init`, `database-init`, `database-readiness`)
+> that exit `0` by design; either flag tears the whole cluster down the moment the
+> first init finishes — before the workload ever starts. Use the detached +
+> `docker wait` pattern below to capture the workload's exit code.
+
+## Run the KV workload under chaos
+
+```bash
 cd tests/slo
-docker compose up -d
-export YDB_CONNECTION_STRING=grpc://localhost:2136/local
-export WORKLOAD_REF=local-v6
-npm run build
-WORKLOAD_DURATION=30 npm run start:topic
+
+WORKLOAD_DURATION=600 docker compose \
+  --profile telemetry \
+  --profile chaos \
+  --profile workload-current \
+  up --build
 ```
 
-`start:topic` runs ten producers at 100 writes/s in total. Each producer writes to its own partition. After its first observation of a producer, the reader checks that sequence numbers are contiguous. Redeliveries below the expected number are counted as duplicates. The reader commits each checked batch before starting the next one.
+`WORKLOAD_CURRENT_COMMAND` is empty by default, so the image runs its baked KV command.
+Pass/fail comes from the metrics report; the run stays attached until you `Ctrl-C`.
 
-A forward gap makes the supervisor stop the run, execute teardown and exit nonzero. Other unexpected worker exits use the supervisor’s normal restart policy. A replacement reader establishes a fresh baseline. A zero exit covers the observed sequences. Messages before the first observation and the unread tail at shutdown lie outside this check.
+## Run the topic workload under chaos
 
-To change the load or topic, run the supervisor directly and give setup, both workers and teardown the same topic. The reader's consumer and the writer's partition count must match setup.
+The reader checks the sequence numbers it observes for each producer. Its first observation establishes a baseline. Lower values are counted as redeliveries. A forward jump fails the run: the supervisor stops the other workers, runs teardown and exits nonzero. The `telemetry` profile is optional for this check. Bring the stack up detached, then use `docker wait` to capture the workload's exit code.
 
-```sh
-WORKLOAD_DURATION=30 node ./dist/index.js \
-  --setup=topic.setup --topic.setup.topic=local-slo --topic.setup.partitions=2 \
-  --worker=topic.write --topic.write.topic=local-slo --topic.write.partitions=2 --topic.write.rps=20 --topic.write.size=256 \
-  --worker=topic.read --topic.read.topic=local-slo \
-  --teardown=topic.teardown --topic.teardown.topic=local-slo
+```bash
+cd tests/slo
+
+WORKLOAD_DURATION=600 \
+WORKLOAD_CURRENT_COMMAND="--setup=topic.setup --topic.setup.partitions=10 --worker=topic.write --topic.write.rps=100 --topic.write.partitions=10 --worker=topic.read --teardown=topic.teardown" \
+docker compose --profile chaos --profile workload-current up --build -d
+
+docker compose logs -f workload-current &   # follow the run (optional)
+docker wait ydb-workload-current             # blocks, prints the exit code
 ```
 
-For worker-local Topic session, partition and reconnect diagnostics, add `--import ./dist/instrument.js` to the `node` invocation. Set `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` to an OTLP/HTTP metrics receiver to collect the existing `sdk_memory_usage` gauges by worker and `WORKLOAD_REF`. `npm run start:kv` runs the KV workload.
+Exit zero covers the observed sequences. A restarted reader establishes a new baseline. Messages before each first observation and the unread tail at shutdown lie outside this check. Setup and teardown recreate and drop the workload's topic; use a disposable database or a dedicated topic name for each concurrent run.
+
+Select the runtime with `IMAGE=oven/bun` to exercise the Bun build instead of Node.
+
+## Diagnosing a run
+
+Two opt-in knobs, both forwarded into the workload container (empty by default):
+
+- `DEBUG='ydbjs:*'` — full `@ydbjs/debug` output (driver, grpc, retry, topic). Note the
+  `ydbjs:` prefix (not `ydb:`). Narrow it (`ydbjs:topic:*`) or drop the per-message noise
+  (`ydbjs:*,-ydbjs:topic:writer:event,-ydbjs:topic:reader:event`) to keep the log readable.
+- `NODE_OPTIONS='--import ./instrument.js'` — attaches `instrument.ts`, a preload that
+  subscribes to the writer's and reader's `diagnostics_channel` events and prints session /
+  partition / reconnect / terminal-error payloads. It is loaded out-of-band (never imported
+  by a worker) so the workload code stays clean, exactly like an OpenTelemetry agent. The
+  preload runs in every worker thread, which is required — `diagnostics_channel` is
+  thread-local, so the subscriber must live in the same thread as the writer/reader.
+
+```bash
+cd tests/slo
+
+DEBUG='ydbjs:*,-ydbjs:topic:writer:event,-ydbjs:topic:reader:event' \
+NODE_OPTIONS='--import ./instrument.js' \
+WORKLOAD_DURATION=600 \
+WORKLOAD_CURRENT_COMMAND="--setup=topic.setup --topic.setup.partitions=10 --worker=topic.write --topic.write.rps=100 --topic.write.partitions=10 --worker=topic.read --teardown=topic.teardown" \
+docker compose --profile chaos --profile workload-current up --build -d
+
+docker logs -f ydb-workload-current   # DEBUG + [dc] lifecycle + [safety] on crash
+```
+
+## Teardown
+
+```bash
+docker compose \
+  --profile telemetry \
+  --profile chaos \
+  --profile workload-current \
+  down -v          # -v also drops volumes for a clean cluster next run
+```
+
+## Lightweight dev stack (no chaos)
+
+For a quick single-node YDB + Prometheus (fast startup, for `npm run start:kv` /
+`start:topic` against `localhost:2136`), use the dev compose instead:
+
+```bash
+docker compose -f compose.dev.yaml up
+```
