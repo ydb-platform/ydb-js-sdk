@@ -1,14 +1,15 @@
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { CoordinationClient } from '@ydbjs/coordination'
 import { Driver } from '@ydbjs/core'
 
 let connectionString = process.env.YDB_CONNECTION_STRING ?? 'grpc://localhost:2136/local'
-let driver = new Driver(connectionString)
-await driver.ready()
+using driver = new Driver(connectionString)
+await driver.ready(AbortSignal.timeout(10_000))
 let client = new CoordinationClient(driver)
 
-let nodePath = '/local/mutex-example'
+let nodePath = `${driver.database}/mutex-example-${randomUUID()}`
 let mutexName = 'job-lock'
 
 // ── worker using lock() ───────────────────────────────────────────────────────
@@ -32,7 +33,7 @@ async function runWorker(id, signal) {
 			console.log(`[worker-${id}] work done, releasing`)
 
 			// await using → lock.release() called automatically here
-		} catch {
+		} catch (error) {
 			if (session.signal.aborted) {
 				console.log(`[worker-${id}] session expired, retrying`)
 				continue
@@ -74,32 +75,17 @@ async function tryWork(signal) {
 
 async function main() {
 	let ctrl = new AbortController()
-
-	// Stop everything after 5 seconds.
-	setTimeout(() => ctrl.abort(new Error('example timeout')), 5_000)
-
-	try {
-		await client.createNode(nodePath, {})
-	} catch {
-		// Node may already exist — that is fine.
-	}
-
+	let signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(5_000)])
+	await client.createNode(nodePath, {}, signal)
 	try {
 		// Two workers compete for the same mutex — only one runs at a time.
 		// tryLock runs in parallel: it will miss since a worker holds the lock.
-		await Promise.all([
-			runWorker('a', ctrl.signal),
-			runWorker('b', ctrl.signal),
-			tryWork(ctrl.signal),
-		])
+		await Promise.all([runWorker('a', signal), runWorker('b', signal), tryWork(signal)])
+		signal.throwIfAborted()
 	} finally {
 		ctrl.abort()
-		await client.dropNode(nodePath).catch(() => {})
-		driver.close()
+		await client.dropNode(nodePath, AbortSignal.timeout(5000))
 	}
 }
 
-main().catch((error) => {
-	console.error(error)
-	process.exit(1)
-})
+await main()

@@ -8,7 +8,8 @@
 	},
 	"scripts": {
 		"start": "node index.js",
-		"dev": "DEBUG=ydbjs:* node index.js"
+		"dev": "DEBUG=ydbjs:* node index.js",
+		"test": "YDB_CONNECTION_STRING=\"$YDB_CONNECTION_STRING_SECURE\" YDB_ANONYMOUS_CREDENTIALS=1 node index.js"
 	},
 	"dependencies": {
 		"@ydbjs/api": "^6.0.7",

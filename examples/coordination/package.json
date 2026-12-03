@@ -5,14 +5,19 @@
 	"type": "module",
 	"description": "Examples of using @ydbjs/coordination: leader election, distributed mutex, service discovery, shared config",
 	"scripts": {
-		"election": "node election.js",
-		"mutex": "node mutex.js",
-		"service-discovery": "node service-discovery.js",
-		"shared-config": "node shared-config.js",
-		"resource-management": "node resource-management.js"
+		"build": "tsc -p tsconfig.json",
+		"test": "npm run build && node dist/election.js && node dist/mutex.js && node dist/service-discovery.js && node dist/shared-config.js && node dist/resource-management.js",
+		"election": "npm run build --silent && node dist/election.js",
+		"mutex": "npm run build --silent && node dist/mutex.js",
+		"service-discovery": "npm run build --silent && node dist/service-discovery.js",
+		"shared-config": "npm run build --silent && node dist/shared-config.js",
+		"resource-management": "npm run build --silent && node dist/resource-management.js"
 	},
 	"dependencies": {
 		"@ydbjs/coordination": "^6.2.1",
 		"@ydbjs/core": "^6.3.1"
+	},
+	"devDependencies": {
+		"typescript": "^6.0.3"
 	}
 }

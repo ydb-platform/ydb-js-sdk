@@ -1,17 +1,18 @@
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { CoordinationClient } from '@ydbjs/coordination'
 import { Driver } from '@ydbjs/core'
 
 let connectionString = process.env.YDB_CONNECTION_STRING ?? 'grpc://localhost:2136/local'
-let driver = new Driver(connectionString)
-await driver.ready()
+using driver = new Driver(connectionString)
+await driver.ready(AbortSignal.timeout(10_000))
 let client = new CoordinationClient(driver)
 
 let utf8 = new TextEncoder()
 let text = new TextDecoder()
 
-let nodePath = '/local/shared-config-example'
+let nodePath = `${driver.database}/shared-config-example-${randomUUID()}`
 let semaphoreName = 'config'
 
 // ── publisher ─────────────────────────────────────────────────────────────────
@@ -39,7 +40,7 @@ async function watchConfig(signal) {
 		let semaphore = session.semaphore(semaphoreName)
 
 		try {
-			for await (let description of semaphore.watch({ data: true })) {
+			for await (let description of semaphore.watch({ data: true }, signal)) {
 				if (!description.data.length) {
 					console.log('[watcher] no config yet')
 					continue
@@ -47,6 +48,7 @@ async function watchConfig(signal) {
 
 				let config = JSON.parse(text.decode(description.data))
 				console.log('[watcher] config updated:', config)
+				if (config.version === 3) return
 			}
 		} catch (e) {
 			if (session.signal.aborted) {
@@ -66,35 +68,24 @@ async function watchConfig(signal) {
 
 async function main() {
 	let ctrl = new AbortController()
-
-	// Stop everything after 5 seconds.
-	setTimeout(() => ctrl.abort(new Error('example timeout')), 5_000)
-
+	let signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(5_000)])
+	await client.createNode(nodePath, {}, signal)
 	try {
-		await client.createNode(nodePath, {})
-	} catch {
-		// Node may already exist — that is fine.
-	}
+		{
+			await using session = await client.createSession(nodePath, {}, signal)
+			await session
+				.semaphore(semaphoreName)
+				.create({ limit: 1, data: utf8.encode('{}') }, signal)
+		}
 
-	// Ensure the config semaphore exists before publishing.
-	try {
-		await using session = await client.createSession(nodePath, {}, ctrl.signal)
-		await session
-			.semaphore(semaphoreName)
-			.create({ limit: 1, data: utf8.encode('{}') }, ctrl.signal)
-	} catch {
-		// Already exists — that is fine.
-	}
-
-	try {
 		// Watcher starts first, then publisher pushes updates at intervals.
 		// The watcher receives the current value immediately on connect,
 		// then each subsequent update as it arrives.
-		await Promise.all([watchConfig(ctrl.signal), publishUpdates(ctrl.signal)])
+		await Promise.all([watchConfig(signal), publishUpdates(signal)])
+		signal.throwIfAborted()
 	} finally {
 		ctrl.abort()
-		await client.dropNode(nodePath).catch(() => {})
-		driver.close()
+		await client.dropNode(nodePath, AbortSignal.timeout(5000))
 	}
 }
 
@@ -113,7 +104,4 @@ async function publishUpdates(signal) {
 	}
 }
 
-main().catch((error) => {
-	console.error(error)
-	process.exit(1)
-})
+await main()

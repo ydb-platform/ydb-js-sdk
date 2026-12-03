@@ -1,17 +1,18 @@
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { CoordinationClient } from '@ydbjs/coordination'
 import { Driver } from '@ydbjs/core'
 
 let connectionString = process.env.YDB_CONNECTION_STRING ?? 'grpc://localhost:2136/local'
-let driver = new Driver(connectionString)
-await driver.ready()
+using driver = new Driver(connectionString)
+await driver.ready(AbortSignal.timeout(10_000))
 let client = new CoordinationClient(driver)
 
 let utf8 = new TextEncoder()
 let text = new TextDecoder()
 
-let nodePath = '/local/election-example'
+let nodePath = `${driver.database}/election-example-${randomUUID()}`
 let electionName = 'api-leader'
 
 // ── leader ────────────────────────────────────────────────────────────────────
@@ -62,6 +63,7 @@ async function runLeader(signal) {
 
 async function runFollower(signal) {
 	console.log('[follower] starting')
+	let observedLeader = false
 
 	for await (let session of client.openSession(nodePath, { recoveryWindow: 15_000 }, signal)) {
 		let election = session.election(electionName)
@@ -69,14 +71,16 @@ async function runFollower(signal) {
 		try {
 			// observe() yields on every leader change: new leader, proclaim, or no leader.
 			// state.signal aborts when the leader changes — useful for scoping work.
-			for await (let state of election.observe()) {
+			for await (let state of election.observe(signal)) {
 				let endpoint = text.decode(state.data)
 
 				if (!state.data.length) {
 					console.log('[follower] no leader currently')
+					if (observedLeader) return
 					continue
 				}
 
+				observedLeader = true
 				if (state.isMe) {
 					console.log('[follower] i am the leader:', endpoint)
 				} else {
@@ -115,43 +119,24 @@ async function printCurrentLeader(signal) {
 
 async function main() {
 	let ctrl = new AbortController()
-
-	// Stop everything after 5 seconds.
-	setTimeout(() => ctrl.abort(new Error('example timeout')), 5_000)
-
+	let signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(5_000)])
+	await client.createNode(nodePath, {}, signal)
 	try {
-		await client.createNode(nodePath, {})
-	} catch {
-		// Node may already exist — that is fine.
-	}
+		{
+			await using session = await client.createSession(nodePath, {}, signal)
+			await session.semaphore(electionName).create({ limit: 1 }, signal)
+		}
 
-	// Ensure the election semaphore exists before leader and follower start.
-	// observe() calls watchSemaphore which requires the semaphore to already
-	// exist — if the follower races ahead of the leader's campaign() the
-	// server returns NOT_FOUND.
-	try {
-		await using session = await client.createSession(nodePath, {}, ctrl.signal)
-		await session.semaphore(electionName).create({ limit: 1 }, ctrl.signal)
-	} catch {
-		// May already exist — that is fine.
-	}
-
-	try {
 		// Leader and follower run concurrently in the same process.
 		// In a real system they would be separate worker processes.
-		await Promise.all([runLeader(ctrl.signal), runFollower(ctrl.signal)])
+		await Promise.all([runLeader(signal), runFollower(signal)])
 
 		// One-shot snapshot query.
-		await printCurrentLeader(ctrl.signal)
+		await printCurrentLeader(signal)
 	} finally {
 		ctrl.abort()
-		await client.dropNode(nodePath).catch(() => {})
-		driver.close()
+		await client.dropNode(nodePath, AbortSignal.timeout(5000))
 	}
 }
 
-main().catch((error) => {
-	if (error?.message === 'example timeout') return
-	console.error(error)
-	process.exit(1)
-})
+await main()

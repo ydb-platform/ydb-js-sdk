@@ -9,7 +9,8 @@
 	},
 	"scripts": {
 		"start": "node index.js",
-		"dev": "DEBUG=ydbjs:* node index.js"
+		"dev": "DEBUG=ydbjs:* node index.js",
+		"test": "node --test e2e.js"
 	},
 	"dependencies": {
 		"@ydbjs/auth": "^6.3.1",

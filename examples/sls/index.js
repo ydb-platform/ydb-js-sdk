@@ -18,9 +18,9 @@ export async function handler(_event) {
 		'ydb.sdk.enable_discovery': false, // Улучшает производительность холодного старта
 	})
 
+	let sql = query(driver)
 	try {
 		await driver.ready()
-		let sql = query(driver)
 
 		// Выполняем запрос
 		let resultSets = await sql`SELECT 1 + 1 AS sum`
@@ -32,8 +32,11 @@ export async function handler(_event) {
 			},
 		}
 	} finally {
-		// ОБЯЗАТЕЛЬНО закрываем драйвер
-		driver.close()
+		try {
+			await sql.close()
+		} finally {
+			driver.close()
+		}
 	}
 }
 
