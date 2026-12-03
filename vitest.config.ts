@@ -1,15 +1,13 @@
 import { configDefaults, defineConfig } from 'vitest/config'
 
-let reporters = [...configDefaults.reporters]
+let reporters = configDefaults.reporters
 if (process.env.CI === 'true') {
-	reporters.push([
-		'junit',
-		{
-			outputFile: '.vitest/junit/output.xml',
-			addFileAttribute: true,
-			includeConsoleOutput: false,
-		},
-	])
+	let junit = {
+		outputFile: '.vitest/junit/output.xml',
+		addFileAttribute: true,
+		includeConsoleOutput: false,
+	}
+	reporters = ['default', 'github-actions', ['junit', junit]]
 }
 
 export default defineConfig({
