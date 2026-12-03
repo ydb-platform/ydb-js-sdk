@@ -67,6 +67,7 @@ jobs:
         options: '-h localhost'
 
     env:
+      JUNIT_OUTPUT_FILE: test-results/junit.xml
       TEST_RUNTIME: ${{ matrix.runtime }}
       YDB_STATIC_CREDENTIALS_USER: root
       YDB_STATIC_CREDENTIALS_PASSWORD: 1234
@@ -104,7 +105,7 @@ jobs:
 
       - name: Test with coverage
         if: matrix.runtime == 'node' && matrix.name == 26
-        run: npm test -- --coverage.enabled --coverage.reporter=lcovonly --reporter=default --reporter=github-actions
+        run: npm test -- --coverage.enabled --coverage.reporter=lcovonly
 
       - name: Upload coverage to Codecov
         if: matrix.runtime == 'node' && matrix.name == 26
@@ -113,6 +114,16 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           directory: ./coverage
           fail_ci_if_error: false
+
+      - name: Upload test results to Codecov
+        if: ${{ !cancelled() && hashFiles(env.JUNIT_OUTPUT_FILE) != '' }}
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: ${{ env.JUNIT_OUTPUT_FILE }}
+          disable_search: true
+          flags: ${{ matrix.runtime == 'bun' && 'bun' || format('node-{0}', matrix.name) }}
 
   bench:
     name: Bench (${{ matrix.name }})

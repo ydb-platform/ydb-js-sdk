@@ -1,4 +1,13 @@
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
+
+let reporters = [...configDefaults.reporters]
+let junitFile = process.env['JUNIT_OUTPUT_FILE']
+if (junitFile) {
+	reporters.push([
+		'junit',
+		{ outputFile: junitFile, addFileAttribute: true, includeConsoleOutput: false },
+	])
+}
 
 // Every packages/* package.json "exports" carries a "development" condition
 // pointing at its src/**.ts (see AGENTS.md); resolving with that condition
@@ -9,6 +18,7 @@ export default defineConfig({
 		conditions: ['development'],
 	},
 	test: {
+		reporters,
 		execArgv: ['--expose-gc'],
 		vmMemoryLimit: '300Mb',
 		projects: [
