@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20, 22, 24]
+        node-version: ['20', '22.23.5', '24.22.3', '26.13.1']
 
     services:
       ydb:
@@ -78,4 +78,19 @@ jobs:
           node-version: ${{ matrix.node-version }}
 
       - run: npm run build
+      - uses: actions/setup-go@v7
+        if: matrix.node-version == '26.13.1'
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: packages/grpc/tests/interop-go/go.sum
+
+      - name: Test gRPC interoperability
+        if: matrix.node-version == '26.13.1'
+        env:
+          GOTOOLCHAIN: local
+          GRPC_TEST_GO_SERVER: ${{ runner.temp }}/grpc-interop-go
+        run: |
+          go build -C packages/grpc/tests/interop-go -mod=readonly -o "$GRPC_TEST_GO_SERVER" .
+          npm run test:grpc -- packages/grpc/interop/interop.test.ts
+
       - run: npm run test
