@@ -1,6 +1,6 @@
 # YDB JavaScript SDK
 
-[![Docs](https://ydb.js.org/)](https://ydb.js.org/) [![v6 coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6)
+[![Docs](https://ydb.js.org/)](https://ydb.js.org/) [![main coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/main/graph/badge.svg)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/main)
 
 Modern, modular SDK for YDB in TypeScript/JavaScript. The `main` branch contains v7 development. For the stable SDK and its examples, see the [v6 branch](https://github.com/ydb-platform/ydb-js-sdk/tree/v6).
 
@@ -8,8 +8,6 @@ Modern, modular SDK for YDB in TypeScript/JavaScript. The `main` branch contains
 - Automatic parameter binding and transactions
 - Rich value/type system with `@ydbjs/value`
 - Clear errors, retries, and diagnostics
-
-The v6 packages target ES2022. Compatibility with Node.js 20 (20.19 and later) is best effort. CI tests Node.js 22, 24 and 26.
 
 ## Other versions
 
@@ -35,9 +33,11 @@ The v6 packages target ES2022. Compatibility with Node.js 20 (20.19 and later) i
 
 ### 1) Install
 
-```sh
-npm install @ydbjs/core@6 @ydbjs/query@6
-```
+To try v7, copy the install commands for `@ydbjs/core` and `@ydbjs/query` from the commit’s **Continuous Releases** check or the pkg.pr.new comment on the PR. Install both packages from the same commit.
+The preview requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`. TypeScript projects require TypeScript 7 or later.
+
+Each push to `main` publishes its head commit with the short SHA as the package version. When a reviewer with write access approves the current head of a PR targeting `main`, the version includes the PR number, for example `123-abc1234`.
+If the same SHA is published again from another PR or from `main`, pkg.pr.new replaces the archive at that SHA’s URL.
 
 ### 2) Connect and Query
 
