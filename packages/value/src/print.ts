@@ -1,14 +1,17 @@
 import * as Ydb from '@ydbjs/api/value'
 
+import type { DecimalType } from './decimal.js'
 import type { DictType } from './dict.js'
 import type { ListType } from './list.js'
 import type { OptionalType } from './optional.ts'
+import { ExtendedPrimitiveTypeId, type PrimitiveTypeId } from './primitive.js'
+import type { TaggedType } from './tagged.js'
 import type { PrimitiveType } from './primitive.js'
 import type { StructType } from './struct.js'
 import type { TupleType } from './tuple.js'
 import { type Type, TypeKind } from './type.js'
 
-function primitiveTypeToString(pTypeId: Ydb.Type_PrimitiveTypeId) {
+function primitiveTypeToString(pTypeId: PrimitiveTypeId) {
 	switch (pTypeId) {
 		case Ydb.Type_PrimitiveTypeId.BOOL:
 			return 'Bool'
@@ -58,8 +61,22 @@ function primitiveTypeToString(pTypeId: Ydb.Type_PrimitiveTypeId) {
 			return 'Timestamp'
 		case Ydb.Type_PrimitiveTypeId.TZ_TIMESTAMP:
 			return 'TzTimestamp'
+		case Ydb.Type_PrimitiveTypeId.DATE32:
+			return 'Date32'
+		case Ydb.Type_PrimitiveTypeId.DATETIME64:
+			return 'Datetime64'
+		case Ydb.Type_PrimitiveTypeId.TIMESTAMP64:
+			return 'Timestamp64'
+		case Ydb.Type_PrimitiveTypeId.INTERVAL64:
+			return 'Interval64'
 		case Ydb.Type_PrimitiveTypeId.DYNUMBER:
 			return 'DyNumber'
+		case ExtendedPrimitiveTypeId.TZ_DATE32:
+			return 'TzDate32'
+		case ExtendedPrimitiveTypeId.TZ_DATETIME64:
+			return 'TzDatetime64'
+		case ExtendedPrimitiveTypeId.TZ_TIMESTAMP64:
+			return 'TzTimestamp64'
 		default:
 			throw new Error(`Unknown primitive type id: ${pTypeId}`)
 	}
@@ -76,7 +93,7 @@ export function typeToString(type: Type): string {
 		case TypeKind.PRIMITIVE:
 			return primitiveTypeToString((type as PrimitiveType).id)
 		case TypeKind.DECIMAL:
-			return 'Decimal'
+			return `Decimal(${(type as DecimalType).precision},${(type as DecimalType).scale})`
 		case TypeKind.LIST:
 			return `List<${typeToString((type as ListType).item)}>`
 		case TypeKind.DICT:
@@ -85,11 +102,19 @@ export function typeToString(type: Type): string {
 			return `Tuple<${(type as TupleType).elements.map((element) => typeToString(element)).join(',')}>`
 		case TypeKind.STRUCT:
 			return `Struct<${(type as StructType).names.map((name, index) => `${memberName(name)}:${typeToString((type as StructType).types[index]!)}`).join(',')}>`
+		case TypeKind.TAGGED:
+			return `Tagged<${typeToString((type as TaggedType).itemType)},${JSON.stringify((type as TaggedType).tag)}>`
+		case TypeKind.VOID:
+			return 'Void'
 		case TypeKind.OPTIONAL:
 			return `Optional<${typeToString((type as OptionalType).itemType)}>`
+		case TypeKind.EMPTY_LIST:
+			return 'EmptyList'
+		case TypeKind.EMPTY_DICT:
+			return 'EmptyDict'
 		case TypeKind.NULL:
 			return 'Null'
+		default:
+			throw new Error(`Unsupported type: ${type}`)
 	}
-
-	throw new Error(`Unsupported type: ${type}`)
 }

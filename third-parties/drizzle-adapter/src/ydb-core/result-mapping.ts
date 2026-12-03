@@ -12,32 +12,6 @@ export type YdbSelectedField = {
 
 export type YdbSelectedFieldsOrdered = YdbSelectedField[]
 
-// A remote executor can expose data on a class prototype. Object.prototype itself supplies no columns.
-function hasRowField(row: Record<string, unknown>, key: string): boolean {
-	if (!Object.hasOwn(Object.prototype, key)) return key in row
-	for (
-		let source: object | null = row;
-		source && source !== Object.prototype;
-		source = Object.getPrototypeOf(source)
-	) {
-		if (Object.hasOwn(source, key)) return true
-	}
-	return false
-}
-
-export function assignRowField(row: Record<string, unknown>, key: string, value: unknown): void {
-	if (key === '__proto__') {
-		Object.defineProperty(row, key, {
-			value,
-			enumerable: true,
-			writable: true,
-			configurable: true,
-		})
-	} else {
-		row[key] = value
-	}
-}
-
 function getRowObjectValue(
 	row: Record<string, unknown>,
 	path: string[],
@@ -47,22 +21,22 @@ function getRowObjectValue(
 	let pathKey = path[path.length - 1]
 
 	if (is(field, Column)) {
-		if (hasRowField(row, field.name)) {
+		if (Object.hasOwn(row, field.name)) {
 			return row[field.name]
 		}
 
-		if (pathKey && hasRowField(row, pathKey)) {
+		if (pathKey && Object.hasOwn(row, pathKey)) {
 			return row[pathKey]
 		}
 	} else if (is(field, SQL.Aliased)) {
-		if (hasRowField(row, field.fieldAlias)) {
+		if (Object.hasOwn(row, field.fieldAlias)) {
 			return row[field.fieldAlias]
 		}
 
-		if (pathKey && hasRowField(row, pathKey)) {
+		if (pathKey && Object.hasOwn(row, pathKey)) {
 			return row[pathKey]
 		}
-	} else if (pathKey && hasRowField(row, pathKey)) {
+	} else if (pathKey && Object.hasOwn(row, pathKey)) {
 		return row[pathKey]
 	}
 
@@ -125,14 +99,14 @@ export function mapResultRow<TResult>(
 		let node = current
 		for (let [pathChunkIndex, pathChunk] of path.entries()) {
 			if (pathChunkIndex < path.length - 1) {
-				if (!Object.hasOwn(node, pathChunk)) {
-					assignRowField(node, pathChunk, {})
+				if (!(pathChunk in node)) {
+					node[pathChunk] = Object.create(null)
 				}
 				node = node[pathChunk]
 			} else {
 				let rawValue = rowValues[columnIndex]
 				let value = rawValue === null ? null : decoder.mapFromDriverValue(rawValue)
-				assignRowField(node, pathChunk, value)
+				node[pathChunk] = value
 
 				if (joinsNotNullableMap && is(field, Column) && path.length === 2) {
 					let objectName = path[0]!
@@ -150,7 +124,7 @@ export function mapResultRow<TResult>(
 		}
 
 		return current
-	}, {})
+	}, Object.create(null))
 
 	if (joinsNotNullableMap && Object.keys(nullifyMap).length > 0) {
 		for (let [objectName, tableName] of Object.entries(nullifyMap)) {

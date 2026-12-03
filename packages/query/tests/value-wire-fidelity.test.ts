@@ -1,9 +1,13 @@
+import { install } from 'temporal-polyfill/shim'
+import { Temporal } from 'temporal-polyfill'
 import { Driver } from '@ydbjs/core'
 import { fromJs, fromYdb } from '@ydbjs/value'
 import { Optional } from '@ydbjs/value/optional'
-import { Int32Type, Uuid } from '@ydbjs/value/primitive'
+import { Int32Type, type Primitive, Uuid } from '@ydbjs/value/primitive'
 import { query } from '@ydbjs/query'
 import { expect, inject, test } from 'vitest'
+
+install()
 
 test('YDB sees the original UUID, optional depth and list element types when binding', async ({
 	signal,
@@ -31,20 +35,34 @@ test('YDB sees the original UUID, optional depth and list element types when bin
 	])
 })
 
-test('zoned YDB values project to the same instant as a server CAST', async ({ signal }) => {
+test('preserves zoned dates and projects zoned instants at the server CAST precision', async ({
+	signal,
+}) => {
 	using driver = new Driver(inject('connectionString'))
 	await driver.ready(signal)
-	await using sql = query(driver)
+	await using sql = query(driver, { temporal: true })
 	let [[row]] = await sql<
-		[{ d: Date; dt: Date; ts: Date; dUtc: Date; dtUtc: Date; tsUtc: Date }]
+		[
+			{
+				d: Primitive
+				dt: Temporal.ZonedDateTime
+				ts: Temporal.ZonedDateTime
+				dUtc: Temporal.Instant
+				dtUtc: Temporal.Instant
+				tsUtc: Temporal.Instant
+			},
+		]
 	>`
 		$d = TzDate("2025-01-02,Asia/Tokyo");
 		$dt = TzDatetime("2025-01-02T10:00:00,Asia/Tokyo");
-		$ts = TzTimestamp("2025-01-02T10:00:00.001000,Asia/Tokyo");
+		$ts = TzTimestamp("2025-01-02T10:00:00.001234,Asia/Tokyo");
 		SELECT $d AS d, $dt AS dt, $ts AS ts, CAST($d AS Timestamp) AS dUtc,
 			CAST($dt AS Timestamp) AS dtUtc, CAST($ts AS Timestamp) AS tsUtc
 	`.signal(signal)
-	expect(row!.d.getTime()).toBe(row!.dUtc.getTime())
-	expect(row!.dt.getTime()).toBe(row!.dtUtc.getTime())
-	expect(row!.ts.getTime()).toBe(row!.tsUtc.getTime())
+	expect(row!.d.value).toBe('2025-01-02,Asia/Tokyo')
+	expect(row!.dUtc.epochNanoseconds).toBe(
+		Temporal.ZonedDateTime.from('2025-01-02T00:00[Asia/Tokyo]').epochNanoseconds
+	)
+	expect(row!.dt.epochNanoseconds).toBe(row!.dtUtc.epochNanoseconds)
+	expect(row!.ts.epochNanoseconds).toBe(row!.tsUtc.epochNanoseconds)
 })

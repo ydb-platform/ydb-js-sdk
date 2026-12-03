@@ -5,7 +5,7 @@ import { expect, inject, test } from 'vitest'
 import { YdbDriver, drizzle } from '../src/index.ts'
 import { dyNumber, integer, text, ydbTable } from '../src/schema.ts'
 
-test('returns exact DyNumber text and ordinary JavaScript objects through native Drizzle', async ({
+test('returns exact DyNumber text and null-prototype objects through native Drizzle', async ({
 	signal,
 }) => {
 	using driver = new Driver(inject('connectionString'))
@@ -33,10 +33,10 @@ test('returns exact DyNumber text and ordinary JavaScript objects through native
 			amount: '.12345678901234567890123456789012345678e30',
 			book: { title: 'ledger' },
 		})
-		expect(Object.getPrototypeOf(row)).toBe(Object.prototype)
-		expect(Object.getPrototypeOf(Object.getOwnPropertyDescriptor(row, 'book')!.value)).toBe(
-			Object.prototype
-		)
+		expect(Object.getPrototypeOf(row)).toBeNull()
+		expect(
+			Object.getPrototypeOf(Object.getOwnPropertyDescriptor(row, 'book')!.value)
+		).toBeNull()
 	} finally {
 		await db.execute(sql`DROP TABLE IF EXISTS ${table}`)
 	}

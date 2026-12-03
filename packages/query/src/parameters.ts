@@ -26,13 +26,7 @@ export function encodeParameters(parameters: QueryParameters): Record<string, Ty
 			throw new TypeError(`Query parameter ${name} is undefined.`)
 		}
 
-		let value =
-			input !== null &&
-			typeof input === 'object' &&
-			'encode' in input &&
-			typeof input.encode === 'function'
-				? (input as Value)
-				: fromJs(input as JSValue)
+		let value = fromJs(input)
 		let wire = create(TypedValueSchema, { type: value.type.encode(), value: value.encode() })
 
 		assertParameterType(wire.type!)
@@ -45,6 +39,10 @@ export function encodeParameters(parameters: QueryParameters): Record<string, Ty
 
 function assertParameterType(type: WireType): void {
 	switch (type.type.case) {
+		case 'taggedType':
+			throw new TypeError(
+				'YDB does not accept Tagged query parameters; unwrap the value and apply AsTagged in the query'
+			)
 		case 'optionalType':
 		case 'listType':
 			assertParameterType(type.type.value.item!)
@@ -67,5 +65,7 @@ function assertParameterType(type: WireType): void {
 			throw new TypeError(
 				'Variant query parameters are not supported; read Variant results in raw mode'
 			)
+		case 'pgType':
+			throw new TypeError('PostgreSQL query parameters are not supported')
 	}
 }
