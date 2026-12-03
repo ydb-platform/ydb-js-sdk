@@ -41,7 +41,7 @@ Run the same Query transaction and Topic offset tests on both releases, includin
 
 ## Release Process
 
-We use Changesets to manage versions and changelogs.
+We use Changesets to manage versions and changelogs. The v6 release workflow runs Changesets on Node.js 24. Use Node.js 24 for local release rehearsals.
 
 - Add a changeset: `npx @changesets/cli`
 - Changesets opens a release PR against `v6`. See [Releasing](./RELEASING.md) to review and publish a v6 update.

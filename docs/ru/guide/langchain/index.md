@@ -12,7 +12,7 @@ description: 'YDB VectorStore для LangChain.js: KNN-поиск, фильтр�
 Требуется Node.js `>=20.19.0`.
 
 ```bash
-npm install @ydbjs/langchain @langchain/core
+npm install @ydbjs/langchain @langchain/core@^1.1.29
 ```
 
 Для примера с OpenAI установите `@langchain/openai` и задайте `OPENAI_API_KEY`.
