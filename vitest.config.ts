@@ -1,11 +1,14 @@
 import { configDefaults, defineConfig } from 'vitest/config'
 
 let reporters = [...configDefaults.reporters]
-let junitFile = process.env['JUNIT_OUTPUT_FILE']
-if (junitFile) {
+if (process.env.CI === 'true') {
 	reporters.push([
 		'junit',
-		{ outputFile: junitFile, addFileAttribute: true, includeConsoleOutput: false },
+		{
+			outputFile: '.vitest/junit/output.xml',
+			addFileAttribute: true,
+			includeConsoleOutput: false,
+		},
 	])
 }
 
