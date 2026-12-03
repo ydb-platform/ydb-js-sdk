@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { afterEach, assert, beforeEach, inject, test } from 'vitest'
 import { Driver } from '@ydbjs/core'
 import { createTopicReader } from '@ydbjs/topic/reader'
@@ -8,7 +9,6 @@ import {
 	TopicServiceDefinition,
 } from '@ydbjs/api/topic'
 import { create } from '@bufbuild/protobuf'
-import { once } from 'node:events'
 
 // #region setup
 declare module 'vitest' {
@@ -30,9 +30,10 @@ let testProducerName: string
 let testConsumerName: string
 
 beforeEach(async () => {
-	testTopicName = `test-topic-integration-${Date.now()}`
-	testProducerName = `test-producer-${Date.now()}`
-	testConsumerName = `test-consumer-${Date.now()}`
+	let id = randomUUID()
+	testTopicName = `topic-e2e-stream-${id}`
+	testProducerName = `producer-${id}`
+	testConsumerName = `consumer-${id}`
 
 	await topicService.createTopic(
 		create(CreateTopicRequestSchema, {
@@ -111,51 +112,43 @@ test('writes and reads concurrently', { timeout: 60_000 }, async (tc) => {
 	let ctrl = new AbortController()
 	let signal = AbortSignal.any([tc.signal, ctrl.signal, AbortSignal.timeout(25_000)])
 
-	// Write messages to the topic
-	void (async () => {
-		while (wb < TOTAL_TRAFFIC) {
-			if (signal.aborted) break
-
+	let write = async () => {
+		for (let batch = 0; batch < TOTAL_BATCHES; batch++) {
+			signal.throwIfAborted()
 			for (let i = 0; i < BATCH_SIZE; i++) {
 				writer.write(Buffer.alloc(MESSAGE_SIZE))
 			}
-
-			// oxlint-disable-next-line no-await-in-loop
-
 			wb += MESSAGE_SIZE * BATCH_SIZE
 		}
-
-		let start = performance.now()
 		await writer.flush()
-		console.log(`Write took ${performance.now() - start} ms`)
-		console.log(
-			`Throughput: ${((wb / (performance.now() - start)) * 1000) / 1024 / 1024} MiB/s`
-		)
-	})()
-
-	// Read messages from the topic
-	void (async () => {
-		let start = performance.now()
-
+	}
+	let read = async () => {
+		let commits: Promise<void>[] = []
 		for await (let batch of reader.read({ signal })) {
-			let promise = reader.commit(batch)
-
-			rb += MESSAGE_SIZE * batch.length
-
-			if (rb === TOTAL_TRAFFIC) {
-				await promise
-				ctrl.abort()
-			}
+			// Several batches may be awaiting acknowledgment while the next batch is read.
+			commits.push(reader.commit(batch).catch((error: unknown) => ctrl.abort(error)))
+			for (let message of batch) rb += message.payload.byteLength
+			if (rb >= TOTAL_TRAFFIC) break
 		}
+		await Promise.all(commits)
+		signal.throwIfAborted()
+		assert.equal(rb, TOTAL_TRAFFIC)
+	}
 
-		console.log(`Read took ${performance.now() - start} ms`)
-		console.log(
-			`Throughput: ${((rb / (performance.now() - start)) * 1000) / 1024 / 1024} MiB/s`
-		)
-	})()
-
+	let stop = () => {
+		reader.destroy()
+		writer.destroy()
+	}
 	let start = Date.now()
-	await once(ctrl.signal, 'abort')
+	signal.addEventListener('abort', stop, { once: true })
+	try {
+		await Promise.all([write(), read()])
+	} catch (error) {
+		ctrl.abort(error)
+		throw signal.reason
+	} finally {
+		signal.removeEventListener('abort', stop)
+	}
 	await writer.close()
 	await reader.close()
 

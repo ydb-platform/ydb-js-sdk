@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, inject, test } from 'vitest'
 
 import { create } from '@bufbuild/protobuf'
@@ -32,9 +33,10 @@ let testProducerName: string
 let testConsumerName: string
 
 beforeEach(async () => {
-	testTopicName = `test-topic-integration-${Date.now()}`
-	testProducerName = `test-producer-${Date.now()}`
-	testConsumerName = `test-consumer-${Date.now()}`
+	let id = randomUUID()
+	testTopicName = `topic-e2e-tx-${id}`
+	testProducerName = `producer-${id}`
+	testConsumerName = `consumer-${id}`
 
 	await topicService.createTopic(
 		create(CreateTopicRequestSchema, {
