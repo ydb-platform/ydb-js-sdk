@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest'
+import { expect, test } from 'vitest'
 import { createServer } from 'nice-grpc'
 import { create } from '@bufbuild/protobuf'
 
@@ -101,25 +101,13 @@ async function startQueryServer() {
 			holdPromise = new Promise<void>((r) => (holdResolve = r))
 			return () => holdResolve?.()
 		},
-		async close() {
+		async [Symbol.asyncDispose]() {
 			holdResolve?.()
 			driver.close()
 			await server.shutdown()
 		},
 	}
 }
-
-type Harness = Awaited<ReturnType<typeof startQueryServer>>
-
-let srv: Harness | undefined
-let pool: SessionPool | undefined
-
-afterEach(async () => {
-	await pool?.close().catch(() => {})
-	pool = undefined
-	await srv?.close()
-	srv = undefined
-})
 
 /** Poll a condition until true or timeout — async server effects need time. */
 async function until(cond: () => boolean, timeoutMs = 500): Promise<void> {
@@ -133,8 +121,8 @@ async function until(cond: () => boolean, timeoutMs = 500): Promise<void> {
 }
 
 test('reuses the most recently released session first (LIFO)', async () => {
-	srv = await startQueryServer()
-	pool = new SessionPool(srv.driver, { maxSize: 2 })
+	await using srv = await startQueryServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 2 })
 
 	let a = await pool.acquire()
 	let b = await pool.acquire()
@@ -150,14 +138,14 @@ test('reuses the most recently released session first (LIFO)', async () => {
 })
 
 test('rejects new waiters once the wait queue hits the cap', async () => {
-	srv = await startQueryServer()
-	pool = new SessionPool(srv.driver, { maxSize: 1, waitQueueFactor: 2 })
+	await using srv = await startQueryServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1, waitQueueFactor: 2 })
 
 	await pool.acquire() // hold the only session
 
 	let w1 = pool.acquire()
 	let w2 = pool.acquire()
-	await expect.poll(() => pool!.stats.waiting).toBe(2)
+	await expect.poll(() => pool.stats.waiting).toBe(2)
 
 	await expect(pool.acquire()).rejects.toBeInstanceOf(SessionPoolFullError)
 
@@ -167,8 +155,8 @@ test('rejects new waiters once the wait queue hits the cap', async () => {
 })
 
 test('eviction of a busy session pumps a fresh one to the oldest waiter', async () => {
-	srv = await startQueryServer()
-	pool = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startQueryServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	let held = await pool.acquire()
 	let heldId = held.id
@@ -187,9 +175,9 @@ test('eviction of a busy session pumps a fresh one to the oldest waiter', async 
 })
 
 test('close() during in-flight create does not hang and rejects the pending acquire', async () => {
-	srv = await startQueryServer()
+	await using srv = await startQueryServer()
 	let release = srv.holdCreateSession()
-	pool = new SessionPool(srv.driver, { maxSize: 1 })
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	// Pre-catch: close() will cancel the in-flight RPC via abort, and we
 	// don't want the racing rejection to surface as unhandled.
@@ -207,13 +195,11 @@ test('close() during in-flight create does not hang and rejects the pending acqu
 	await closing // must not hang
 	let result = await acquiring
 	expect(result.ok).toBe(false)
-
-	pool = undefined
 })
 
 test('lease.signal is lease-scoped — ghost subscribers do not accumulate', async () => {
-	srv = await startQueryServer()
-	pool = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startQueryServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	let lease = await pool.acquire()
 	let capturedSignal = lease.signal
@@ -231,8 +217,8 @@ test('lease.signal is lease-scoped — ghost subscribers do not accumulate', asy
 })
 
 test('SessionLease exposes id and nodeId', async () => {
-	srv = await startQueryServer()
-	pool = new SessionPool(srv.driver, { maxSize: 1 })
+	await using srv = await startQueryServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	let lease = await pool.acquire()
 	expect(lease).toBeInstanceOf(SessionLease)
@@ -241,18 +227,18 @@ test('SessionLease exposes id and nodeId', async () => {
 })
 
 test('Session.open deletes the server-side session when attach first message is bad', async () => {
-	srv = await startQueryServer()
+	await using srv = await startQueryServer()
 	srv.setFirstAttachStatus(StatusIds_StatusCode.BAD_SESSION)
 
 	await expect(Session.open(srv.driver)).rejects.toBeInstanceOf(YDBError)
 
 	// Fire-and-forget DeleteSession — wait for the RPC to actually land.
-	await until(() => srv!.deleteCalls.length > 0)
+	await until(() => srv.deleteCalls.length > 0)
 	expect(srv.deleteCalls).toHaveLength(1)
 })
 
 test('Session.open aborts the attach stream when the caller signal fires mid-wait', async () => {
-	srv = await startQueryServer()
+	await using srv = await startQueryServer()
 
 	// Hold the first attach message forever — the harness normally yields
 	// SUCCESS on first message; here we want to verify cancellation during
@@ -265,7 +251,7 @@ test('Session.open aborts the attach stream when the caller signal fires mid-wai
 	let opening = Session.open(srv.driver, ctrl.signal)
 
 	// Wait for the attach RPC to reach the server.
-	await until(() => srv!.attachCalls.length > 0)
+	await until(() => srv.attachCalls.length > 0)
 
 	// Client aborts — nice-grpc should cancel the stream; our forward
 	// listener in #bindAttach propagates the abort into #attach.
@@ -282,7 +268,7 @@ test('Session.open aborts the attach stream when the caller signal fires mid-wai
 })
 
 test('claim() throws SessionBusyError on a second concurrent caller', async () => {
-	srv = await startQueryServer()
+	await using srv = await startQueryServer()
 	let session = await Session.open(srv.driver)
 
 	let first = session.claim()
@@ -295,7 +281,7 @@ test('claim() throws SessionBusyError on a second concurrent caller', async () =
 })
 
 test('claim() releases on dispose so the next caller succeeds', async () => {
-	srv = await startQueryServer()
+	await using srv = await startQueryServer()
 	let session = await Session.open(srv.driver)
 
 	{
@@ -312,7 +298,7 @@ test('claim() releases on dispose so the next caller succeeds', async () => {
 })
 
 test('claim() dispose is idempotent', async () => {
-	srv = await startQueryServer()
+	await using srv = await startQueryServer()
 	let session = await Session.open(srv.driver)
 
 	let held = session.claim()
@@ -330,10 +316,10 @@ test('claim() dispose is idempotent', async () => {
 // ── warm-up to minSize ─────────────────────────────────────────────────────
 
 test('warms the pool up to minSize on construction', async () => {
-	srv = await startQueryServer()
-	pool = new SessionPool(srv.driver, { maxSize: 5, minSize: 3 })
+	await using srv = await startQueryServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 5, minSize: 3 })
 
-	await until(() => pool!.stats.total === 3, 1000)
+	await until(() => pool.stats.total === 3, 1000)
 
 	expect(pool.stats.total).toBe(3)
 	expect(pool.stats.idle).toBe(3)
@@ -342,8 +328,8 @@ test('warms the pool up to minSize on construction', async () => {
 })
 
 test('does not warm any sessions when minSize defaults to 0', async () => {
-	srv = await startQueryServer()
-	pool = new SessionPool(srv.driver, { maxSize: 5 })
+	await using srv = await startQueryServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 5 })
 
 	// Give the event loop a chance — if warm-up were misfiring, creates
 	// would have started by now.
@@ -355,40 +341,41 @@ test('does not warm any sessions when minSize defaults to 0', async () => {
 })
 
 test('throws RangeError when minSize exceeds maxSize', async () => {
-	srv = await startQueryServer()
+	await using srv = await startQueryServer()
 
-	expect(() => new SessionPool(srv!.driver, { maxSize: 2, minSize: 5 })).toThrow(RangeError)
+	expect(() => new SessionPool(srv.driver, { maxSize: 2, minSize: 5 })).toThrow(RangeError)
 })
 
 test('refills to minSize after a session is evicted by the server', async () => {
-	srv = await startQueryServer()
-	pool = new SessionPool(srv.driver, { maxSize: 5, minSize: 2 })
+	await using srv = await startQueryServer()
+	await using pool = new SessionPool(srv.driver, { maxSize: 5, minSize: 2 })
 
-	await until(() => pool!.stats.total === 2, 1000)
+	await until(() => pool.stats.total === 2, 1000)
 	let createsBeforeEviction = srv.createCount
-	let killed = srv.attachCalls[0]
+	expect(srv.attachCalls).toHaveLength(2)
+	let killed = srv.attachCalls[0]!
 
 	// Server tears down the attach stream → Session.#runMonitor flips it
 	// broken → pool eviction listener removes from #all → refill kicks in.
 	srv.breakSession(killed)
 
-	await until(() => srv!.createCount > createsBeforeEviction, 2000)
-	await until(() => pool!.stats.total === 2, 2000)
+	await until(() => srv.createCount > createsBeforeEviction, 2000)
+	await until(() => pool.stats.total === 2, 2000)
 
 	expect(pool.stats.total).toBe(2)
 	expect(srv.createCount).toBe(createsBeforeEviction + 1)
 })
 
 test('hands a warming session to a waiter when warm-up holds all capacity', async () => {
-	srv = await startQueryServer()
+	await using srv = await startQueryServer()
 	let release = srv.holdCreateSession()
 
-	pool = new SessionPool(srv.driver, { maxSize: 2, minSize: 2 })
+	await using pool = new SessionPool(srv.driver, { maxSize: 2, minSize: 2 })
 
 	// Both create slots are taken by held warm-ups; acquire() must queue
 	// rather than spawn a third create.
 	let acquired = pool.acquire()
-	await until(() => pool!.stats.waiting === 1, 500)
+	await until(() => pool.stats.waiting === 1, 500)
 
 	release()
 
@@ -401,10 +388,10 @@ test('hands a warming session to a waiter when warm-up holds all capacity', asyn
 })
 
 test('pool.close() during warm-up settles without hanging', async () => {
-	srv = await startQueryServer()
+	await using srv = await startQueryServer()
 	srv.holdCreateSession() // hold indefinitely; never released
 
-	pool = new SessionPool(srv.driver, { maxSize: 5, minSize: 5 })
+	await using pool = new SessionPool(srv.driver, { maxSize: 5, minSize: 5 })
 
 	// All five warm-up creates are blocked on the server. close() must
 	// abort them through the linked close signal and resolve quickly.

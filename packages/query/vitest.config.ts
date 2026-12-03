@@ -10,6 +10,7 @@ export default defineProject({
 						color: 'yellow',
 					},
 					include: ['src/**/*.test.ts'],
+					execArgv: ['--expose-gc'],
 					environment: 'node',
 				},
 			},

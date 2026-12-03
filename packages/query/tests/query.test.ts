@@ -12,6 +12,8 @@ import { Interval, TzTimestamp, Uint64, Uint64Type } from '@ydbjs/value/primitiv
 import { query } from '../src/index.js'
 import { SessionBusyError } from '../src/session.js'
 
+type NumberRow = { id: number }
+
 function collectTrace(name: string): {
 	start: object[]
 	asyncEnd: object[]
@@ -473,6 +475,49 @@ test('emits tracing:ydb:query.rollback when the transaction body throws', async 
 	let rstart = rollback.start[0] as any
 	expect(typeof rstart.sessionId).toBe('string')
 	expect(typeof rstart.txId).toBe('string')
+})
+
+test('do executes tagged queries inside its callback session scope', async (tc) => {
+	await using sql = query(driver)
+
+	let result = await sql.do({ signal: tc.signal }, async (signal) => {
+		expect(signal.aborted).toBe(false)
+
+		let [[first]] = await sql<[NumberRow]>`SELECT 1 AS id`
+		let [[second]] = await sql<[NumberRow]>`SELECT 2 AS id`
+
+		return first!.id + second!.id
+	})
+
+	expect(result).toBe(3)
+})
+
+test('executes a query built from sql.identifier/fragment/unsafe/join against real YDB', async () => {
+	await using sql = query(driver)
+
+	let filter = sql.join(
+		[
+			sql.fragment`${sql.identifier('id')} = ${1}`,
+			sql.fragment`${sql.identifier('name')} = ${'Neo'}`,
+		],
+		' AND '
+	)
+
+	let resultSets = await sql`
+		SELECT * FROM AS_TABLE(${[{ id: 1, name: 'Neo' }]})
+		WHERE ${filter} ${sql.unsafe('ORDER BY id')}
+	`
+
+	expect(resultSets).toMatchInlineSnapshot(`
+		[
+		  [
+		    {
+		      "id": 1,
+		      "name": "Neo",
+		    },
+		  ],
+		]
+	`)
 })
 
 test('a retryable close hook error cannot replay a committed transaction', async ({ signal }) => {
