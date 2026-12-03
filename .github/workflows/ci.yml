@@ -49,7 +49,7 @@ jobs:
         include:
           - { name: 22, node-version: '22.23.5', runtime: node }
           - { name: 24, node-version: '24.22.3', runtime: node }
-          - { name: 26, node-version: '26.13.1', runtime: node }
+          - { name: 26, node-version: '26.14.0', runtime: node }
           - { name: 'Bun 1.4', node-version: '24.22.3', runtime: bun }
 
     services:
@@ -151,7 +151,7 @@ jobs:
         include:
           - { name: 22, node-version: '22.23.5' }
           - { name: 24, node-version: '24.22.3' }
-          - { name: 26, node-version: '26.13.1' }
+          - { name: 26, node-version: '26.14.0' }
 
     services:
       ydb:

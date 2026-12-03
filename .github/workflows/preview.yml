@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: '26.13.1'
+          node-version: '26.14.0'
       - run: npm ci --workspaces=false --ignore-scripts --no-audit --no-fund
       - name: Test examples with published packages
         env:
