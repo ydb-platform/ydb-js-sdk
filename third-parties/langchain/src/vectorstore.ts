@@ -341,7 +341,7 @@ export class YDBVectorStore extends VectorStore {
 
 	#dropExistingTable: boolean
 
-	#closed: boolean = false
+	#closing?: Promise<void>
 
 	override _vectorstoreType(): string {
 		return 'ydb'
@@ -374,6 +374,12 @@ export class YDBVectorStore extends VectorStore {
 
 		this.#indexConfig = new YDBVectorIndexConfig(config)
 
+		if (
+			config.dropExistingTable !== undefined &&
+			typeof config.dropExistingTable !== 'boolean'
+		) {
+			throw new YDBVectorStoreConfigError('dropExistingTable must be a boolean.')
+		}
 		this.#dropExistingTable = config.dropExistingTable ?? false
 
 		if ('driver' in config && config.driver !== undefined) {
@@ -404,7 +410,7 @@ export class YDBVectorStore extends VectorStore {
 	}
 
 	#assertOpen(): void {
-		if (this.#closed) {
+		if (this.#closing) {
 			throw new YDBVectorStoreOperationError('Store is closed.')
 		}
 	}
@@ -592,7 +598,10 @@ export class YDBVectorStore extends VectorStore {
 	 *   Takes precedence over `ids`.
 	 */
 	override async delete(params: YDBVectorStoreDeleteParams): Promise<void> {
-		if (params.deleteAll) {
+		if (params.deleteAll !== undefined && typeof params.deleteAll !== 'boolean') {
+			throw new YDBVectorStoreArgumentError('deleteAll must be a boolean.')
+		}
+		if (params.deleteAll === true) {
 			await this.#ensureTable()
 			await this.#client.retrySession((session) =>
 				session.execute(`DELETE FROM ${this.#table}`)
@@ -684,15 +693,24 @@ export class YDBVectorStore extends VectorStore {
 	 * owns it. With an application Driver, only the store's pool is released.
 	 * With a borrowed QueryClient, its caller keeps both the pool and Driver.
 	 */
-	async close(): Promise<void> {
-		if (this.#closed) return
-		this.#closed = true
-		if (!this.#ownsClient) return
-		try {
-			await this.#client.close()
-		} finally {
-			this.#ownedDriver?.close()
-		}
+	close(): Promise<void> {
+		if (this.#closing) return this.#closing
+		if (!this.#ownsClient) return (this.#closing = Promise.resolve())
+
+		this.#closing = Promise.resolve()
+			.then(async () => {
+				try {
+					return await this.#client.close()
+				} finally {
+					this.#ownedDriver?.close()
+				}
+			})
+			.catch((error: unknown) => {
+				// In v6 a call made after cleanup has finished is a successful no-op.
+				this.#closing = Promise.resolve()
+				throw error
+			})
+		return this.#closing
 	}
 
 	[Symbol.asyncDispose](): Promise<void> {
