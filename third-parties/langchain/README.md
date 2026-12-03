@@ -7,7 +7,7 @@
 Requires Node.js `>=20.19.0`.
 
 ```bash
-npm install @ydbjs/langchain @langchain/core
+npm install @ydbjs/langchain @langchain/core@^1.1.29
 ```
 
 For the OpenAI example, install `@langchain/openai` and set `OPENAI_API_KEY`.
