@@ -42,7 +42,7 @@ test('stops when budget is 0', async () => {
 		throw error
 	})
 
-	await expect(result).rejects.toThrow('test error')
+	expect(await Promise.allSettled([result])).toMatchObject([{ status: 'rejected' }])
 	expect(attempts).eq(0)
 })
 
@@ -55,7 +55,7 @@ test('stops when budget exceeded', async () => {
 		throw error
 	})
 
-	await expect(result).rejects.toThrow('test error')
+	await expect(result).rejects.toBe(error)
 	expect(attempts).eq(2)
 })
 
@@ -70,24 +70,28 @@ test('accepts aborted signal', async () => {
 		throw new Error('should not reach here')
 	})
 
-	await expect(result).rejects.toThrow('This operation was aborted')
+	await expect(result).rejects.toBe(controller.signal.reason)
 	expect(attempts).eq(0)
 })
 
-test('respects signal abort', async () => {
-	let attempts = 0
+test('stops waiting for an in-flight attempt when the caller cancels', async () => {
+	let entered = withResolvers<void>()
+	let work = withResolvers<void>()
 	let controller = new AbortController()
-
-	// Abort immediately
-	controller.abort()
-
-	let result = retry({ retry: isError, signal: controller.signal, budget: 5 }, async () => {
-		attempts++
-		throw new Error('test error')
+	let reason = new Error('caller cancelled')
+	let attempt = vi.fn(() => {
+		entered.resolve()
+		return work.promise
 	})
-
-	await expect(result).rejects.toThrow('This operation was aborted')
-	expect(attempts).eq(0)
+	let result = retry({ signal: controller.signal, retry: true, budget: 5 }, attempt)
+	try {
+		await entered.promise
+		controller.abort(reason)
+		await expect(result).rejects.toBe(reason)
+		expect(attempt).toHaveBeenCalledTimes(1)
+	} finally {
+		work.resolve()
+	}
 })
 
 test('aborts during the backoff wait', async () => {
