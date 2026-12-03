@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isPromise } from 'node:util/types'
 
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 
@@ -24,7 +24,6 @@ import {
 	DEFAULT_MAX_INFLIGHT_COUNT,
 	DEFAULT_RECOVERY_WINDOW_MS,
 	DEFAULT_UPDATE_TOKEN_INTERVAL_MS,
-	type WriterPolicy,
 	type WriterRuntime,
 	createWriterRuntime,
 } from './writer-runtime.js'
@@ -44,18 +43,14 @@ class SeqNoValidator {
 	#mode: 'auto' | 'manual' | null = null
 	#highest = 0n
 
-	get mode() {
-		return this.#mode
-	}
-
 	// Returns the message seqNo (0n means "assign at send time" in auto mode).
-	validate(userSeqNo: bigint | undefined, allowManualSwitch: boolean): bigint {
+	validate(userSeqNo: bigint | undefined): bigint {
 		let provided = userSeqNo !== undefined
 		if (provided && (userSeqNo! < 1n || userSeqNo! > MAX_SEQ_NO)) {
 			throw new RangeError('seqNo must be a positive int64')
 		}
 
-		if (this.#mode === null || (allowManualSwitch && provided && this.#mode === 'auto')) {
+		if (this.#mode === null) {
 			this.#mode = provided ? 'manual' : 'auto'
 		}
 
@@ -69,7 +64,7 @@ class SeqNoValidator {
 		if (!provided) {
 			throw new Error('Cannot omit seqNo in manual mode — provide it for all messages')
 		}
-		if (!allowManualSwitch && userSeqNo! <= this.#highest) {
+		if (userSeqNo! <= this.#highest) {
 			throw new Error(
 				`SeqNo must be strictly increasing: got ${userSeqNo}, highest seen ${this.#highest}`
 			)
@@ -107,32 +102,12 @@ export class WriterEngine implements AsyncDisposable, Disposable {
 	#closing = false
 	#closed = false
 	#destroyed = false
-	#closedDeferred = withResolvers<void>()
+	#closedDeferred = Promise.withResolvers<void>()
 
 	#onAck: OnAckCallback | undefined
 	#transactional: boolean
-	#softBufferLimit: boolean
-	#allowManualSwitch: boolean
 
-	protected get numberingMode() {
-		return this.#validator.mode
-	}
-	protected get writerContext() {
-		return this.#runtime.machine.ctx
-	}
-	protected get writerState() {
-		return this.#runtime.machine.state
-	}
-	protected get closing() {
-		return this.#closing
-	}
-	protected get stoppedSignal() {
-		return this.#runtime.machine.signal
-	}
-
-	constructor(driver: Driver, options: TopicWriterOptions, policy?: WriterPolicy) {
-		this.#softBufferLimit = policy?.softBufferLimit ?? false
-		this.#allowManualSwitch = policy?.allowManualSwitch ?? false
+	constructor(driver: Driver, options: TopicWriterOptions) {
 		// Validation lives in the constructor, not the factory: the class is exported,
 		// and a directly-constructed writer must obey the same invariants.
 		if (options.partitionId !== undefined && options.messageGroupId !== undefined) {
@@ -181,7 +156,7 @@ export class WriterEngine implements AsyncDisposable, Disposable {
 			...(options.messageGroupId !== undefined && { messageGroupId: options.messageGroupId }),
 		})
 
-		this.#runtime = createWriterRuntime(driver, options, policy)
+		this.#runtime = createWriterRuntime(driver, options)
 		// Fire-and-forget drain. An internal machine error rethrows from the async
 		// iterator, rejecting this promise — route it to the terminal path so the
 		// facade never strands a caller (nor leaks it as an unhandled rejection).
@@ -246,7 +221,7 @@ export class WriterEngine implements AsyncDisposable, Disposable {
 		let bufferedSize = BigInt(payload.length + metadataSize)
 
 		// Check retained bytes before copying snapshots or consuming a sequence number.
-		if (!this.#softBufferLimit && this.#bufferedBytes + bufferedSize > this.#maxBufferBytes) {
+		if (this.#bufferedBytes + bufferedSize > this.#maxBufferBytes) {
 			throw new Error(
 				`Writer buffer is full: ${this.#bufferedBytes + bufferedSize} bytes would exceed the ${this.#maxBufferBytes} byte limit`
 			)
@@ -267,7 +242,7 @@ export class WriterEngine implements AsyncDisposable, Disposable {
 			)
 		}
 
-		let seqNo = this.#validator.validate(extra?.seqNo, this.#allowManualSwitch)
+		let seqNo = this.#validator.validate(extra?.seqNo)
 		this.#bufferedBytes += bufferedSize
 
 		this.#runtime.machine.dispatch({
@@ -297,7 +272,7 @@ export class WriterEngine implements AsyncDisposable, Disposable {
 			if (this.#closed) {
 				throw this.#lastError ?? new Error('Writer is closed')
 			}
-			let waiter = withResolvers<bigint>()
+			let waiter = Promise.withResolvers<bigint>()
 			let requestId = ++this.#nextFlushId
 			this.#flushWaiters.set(requestId, waiter)
 			this.#runtime.machine.dispatch({ type: 'writer.flush', requestId })
@@ -334,8 +309,7 @@ export class WriterEngine implements AsyncDisposable, Disposable {
 		this.#runtime.machine.dispatch({ type: 'writer.close' })
 
 		let closed = this.#closedDeferred.promise
-		if (signal) await abortable(signal, closed)
-		else await closed
+		await abortable(signal, closed)
 
 		// The graceful drain failed (errored / timed out with undelivered messages).
 		if (this.#lastError !== undefined) {

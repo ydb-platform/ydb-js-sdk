@@ -1,16 +1,16 @@
-import { createTopicTestServer, readService } from './test-server.fixtures.ts'
 import { toBinary } from '@bufbuild/protobuf'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import {
 	type StreamReadMessage_FromClient,
 	StreamReadMessage_FromClientSchema,
+	TopicServiceDefinition,
 } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
-import { Status } from 'nice-grpc'
+import { MessageSizeError, Server } from '@ydbjs/grpc'
 import { expect, test } from 'vitest'
 
 import type { TopicMessage } from '../message.ts'
-import { createTopicReader } from './reader.ts'
+import { createTopicReader } from './index.ts'
 import {
 	commitOffsetResponse,
 	initResponse,
@@ -26,8 +26,8 @@ test.for([
 	let requests: StreamReadMessage_FromClient[] = []
 	let replayed: Array<{ start: bigint; end: bigint }> = []
 	let gapCommits: Array<{ start: bigint; end: bigint }> = []
-	let observed = withResolvers<void>()
-	let replayComplete = withResolvers<void>()
+	let observed = Promise.withResolvers<void>()
+	let replayComplete = Promise.withResolvers<void>()
 	let streams = 0
 	let originals = 0
 	let acknowledged = 0
@@ -38,8 +38,8 @@ test.for([
 		data: payload,
 	}))
 
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(input) {
 			let stream = ++streams
 			let partitionSessionId = sessionBase + BigInt(stream)
@@ -82,10 +82,10 @@ test.for([
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
-		channelOptions: { 'grpc.max_send_message_length': maxSendBytes },
+		transportOptions: { maxSendBytes },
 	})
 	using reader = createTopicReader(driver, { topic: '/t', consumer: 'c' })
 	let delivered: TopicMessage[] = []
@@ -105,7 +105,7 @@ test.for([
 		// Each original request fits; only reconnect combines the pending sparse ranges.
 		// oxlint-disable-next-line no-await-in-loop
 		await abortable(tc.signal, observed.promise)
-		observed = withResolvers<void>()
+		observed = Promise.withResolvers<void>()
 	}
 	let allCommitted = Promise.all(pending)
 	await Promise.race([allCommitted, abortable(tc.signal, replayComplete.promise)])
@@ -136,8 +136,8 @@ test.for([
 test('rejects a single commit range that exceeds the transport limit', async (tc) => {
 	let maxSendBytes = 16
 	let offset = (1n << 63n) - 2n
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(input) {
 			for await (let { clientMessage: request } of input) {
 				if (request.case === 'initRequest') {
@@ -153,19 +153,16 @@ test('rejects a single commit range that exceeds the transport limit', async (tc
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
-		channelOptions: { 'grpc.max_send_message_length': maxSendBytes },
+		transportOptions: { maxSendBytes },
 	})
 	using reader = createTopicReader(driver, { topic: '/t', consumer: 'c' })
 	let messages = reader.read({ signal: tc.signal })[Symbol.asyncIterator]()
 	let batch = await messages.next()
 	if (batch.done) throw new Error('Reader ended before delivering the message')
 	let commit = reader.commit(batch.value[0]!)
-	await expect(commit).rejects.toMatchObject({
-		code: Status.RESOURCE_EXHAUSTED,
-		details: expect.stringMatching(/larger than/i),
-	})
+	await expect(commit).rejects.toEqual(new MessageSizeError('request', maxSendBytes))
 	await messages.return?.()
 })

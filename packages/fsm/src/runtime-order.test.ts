@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 
 import { expect, test } from 'vitest'
 
@@ -67,7 +67,7 @@ test('drains reentrant effect-free events before dispatch returns', async () => 
 
 test('preserves one microtask boundary after each synchronous effect across queued events', async (tc) => {
 	let trace: string[] = []
-	let finished = withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
 		initialState: 'idle',
 		ctx: {},
@@ -131,7 +131,7 @@ test('preserves one microtask boundary after each synchronous effect across queu
 
 test('resumes after a fulfilled native Promise at the same microtask boundary', async (tc) => {
 	let trace: string[] = []
-	let finished = withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
 		initialState: 'idle',
 		ctx: {},
@@ -169,8 +169,8 @@ test('resumes after a fulfilled native Promise at the same microtask boundary', 
 
 test('waits for a pending native Promise before its remaining effects', async (tc) => {
 	let trace: string[] = []
-	let gate = withResolvers<void>()
-	let finished = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
 		initialState: 'idle',
 		ctx: {},
@@ -213,8 +213,8 @@ test('waits for a pending native Promise before its remaining effects', async (t
 
 test('queues effect-dispatched events after events already accepted by the owner', async (tc) => {
 	let trace: string[] = []
-	let gate = withResolvers<void>()
-	let finished = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
 		initialState: 'idle',
 		ctx: {},
@@ -318,7 +318,7 @@ test('aborts on the rejection microtask when an effect returns a rejected Promis
 
 test('closes after a pending effect and the accepted tail while refusing later input', async (tc) => {
 	let trace: string[] = []
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let reason = new Error('close')
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, string>({
 		initialState: 'idle',
@@ -372,9 +372,9 @@ test('closes after a pending effect and the accepted tail while refusing later i
 
 test('runs terminal cleanup and the accepted tail before aborting', async (tc) => {
 	let trace: string[] = []
-	let initialGate = withResolvers<void>()
-	let finalGate = withResolvers<void>()
-	let terminalStarted = withResolvers<void>()
+	let initialGate = Promise.withResolvers<void>()
+	let finalGate = Promise.withResolvers<void>()
+	let terminalStarted = Promise.withResolvers<void>()
 	let reason = new Error('terminal')
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
 		initialState: 'idle',
@@ -422,7 +422,7 @@ test('runs terminal cleanup and the accepted tail before aborting', async (tc) =
 
 test('destroys immediately while an effect is pending and drops its remaining work', async (tc) => {
 	let trace: string[] = []
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let reason = new Error('destroy')
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
 		initialState: 'idle',
@@ -462,7 +462,7 @@ test('destroys immediately while an effect is pending and drops its remaining wo
 
 test('honors close requested through a transition closure after its effects finish', async (tc) => {
 	let trace: string[] = []
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let closing: Promise<void> | undefined
 	let reason = new Error('transition close')
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
@@ -506,8 +506,8 @@ test('honors close requested through a transition closure after its effects fini
 test('keeps the drain owner context when another context queues and resolves work', async (tc) => {
 	let context = new AsyncLocalStorage<string>()
 	let trace: string[] = []
-	let gate = withResolvers<void>()
-	let finished = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
 		initialState: 'idle',
 		ctx: {},
@@ -544,7 +544,7 @@ test('keeps the drain owner context when another context queues and resolves wor
 test('captures context changed by a synchronous effect for the next effect', async (tc) => {
 	let context = new AsyncLocalStorage<string>()
 	let trace: string[] = []
-	let finished = withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
 		initialState: 'idle',
 		ctx: {},
@@ -576,7 +576,7 @@ test('captures context changed by a synchronous effect for the next effect', asy
 
 test('preserves Promise subclass assimilation before continuing effects', async (tc) => {
 	let trace: string[] = []
-	let finished = withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	let fulfilled = new (class extends Promise<void> {})((resolve) => resolve())
 	void fulfilled.then(() => trace.push('subclass observer'))
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
@@ -617,7 +617,7 @@ test('preserves Promise subclass assimilation before continuing effects', async 
 
 test('reads a thenable immediately and invokes it on the assimilation microtask', async (tc) => {
 	let trace: string[] = []
-	let finished = withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	let thenable = {
 		get then() {
 			trace.push('get then')
@@ -663,8 +663,8 @@ test('reads a thenable immediately and invokes it on the assimilation microtask'
 
 test('awaits a native Promise without invoking its replaced then method', async (tc) => {
 	let trace: string[] = []
-	let finished = withResolvers<void>()
-	let gate = withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	Object.defineProperty(gate.promise, 'then', {
 		value: () => {
 			throw new Error('native await does not call this method')
@@ -762,8 +762,8 @@ test('preserves transition result getter order before running terminal effects',
 
 test('resumes a waiting close before microtasks scheduled by abort listeners', async (tc) => {
 	let trace: string[] = []
-	let gate = withResolvers<void>()
-	let observed = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let observed = Promise.withResolvers<void>()
 	await using machine = createMachineRuntime<string, {}, {}, Event, Effect, never>({
 		initialState: 'idle',
 		ctx: {},

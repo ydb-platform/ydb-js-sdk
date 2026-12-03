@@ -1,10 +1,14 @@
 import { expect, test, vi } from 'vitest'
-import { withResolvers } from '@ydbjs/abortable'
+import { Float32Vector } from '@ydbjs/value/vector'
 import { Driver, kRegisterLibrary } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query/client'
 import { YDBDebugLogger } from '@ydbjs/debug'
+import {
+	type OperationOptions,
+	QueryClient,
+	type QueryExecutor,
+	type QueryParameters,
+} from '@ydbjs/query'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
-import type { Document } from '@langchain/core/documents'
 
 import { YDBVectorStoreConfigError, YDBVectorStoreError } from './errors.ts'
 import { YDBSearchStrategy, YDBVectorStore, type YDBVectorStoreConfig } from './vectorstore.ts'
@@ -26,12 +30,11 @@ test('throws YDBVectorStoreConfigError for an empty connectionString', () => {
 	)
 })
 
-test('throws when neither driver nor connectionString is provided', () => {
-	expect(
-		() =>
-			// @ts-expect-error — exercising the runtime guard for the union shape.
-			new YDBVectorStore(embeddings, {})
-	).toThrow(/Either `driver` or a non-empty `connectionString`/)
+test('requires a connection source', () => {
+	expect(() => {
+		// @ts-expect-error — exercising the runtime guard for the union shape.
+		return new YDBVectorStore(embeddings, {})
+	}).toThrow(/exactly one of queryClient, driver, or connectionString/)
 })
 
 test('treats { driver, connectionString: undefined } as the driver branch', () => {
@@ -41,15 +44,14 @@ test('treats { driver, connectionString: undefined } as the driver branch', () =
 	expect(store).toBeInstanceOf(YDBVectorStore)
 })
 
-test('throws YDBVectorStoreConfigError for an unknown search strategy', () => {
-	expect(
-		() =>
-			new YDBVectorStore(embeddings, {
-				driver: stubDriver,
-				// @ts-expect-error — exercising the runtime guard against TS-bypass.
-				strategy: 'BogusStrategy',
-			})
-	).toThrow(/Unknown search strategy: "BogusStrategy"/)
+test.each(['BogusStrategy', 'constructor', '__proto__'])('rejects strategy %s', (strategy) => {
+	expect(() => {
+		return new YDBVectorStore(embeddings, {
+			driver: stubDriver,
+			// @ts-expect-error — exercising the runtime guard against TS-bypass.
+			strategy,
+		})
+	}).toThrow(/Unknown search strategy/)
 })
 
 test.each([
@@ -127,36 +129,77 @@ test('fromExistingTable accepts a config with table name', () => {
 	expect(store).toBeInstanceOf(YDBVectorStore)
 })
 
-test('every declared strategy is constructable', () => {
-	for (let strategy of Object.values(YDBSearchStrategy)) {
-		let store = new YDBVectorStore(embeddings, { driver: stubDriver, strategy })
-		expect(store).toBeInstanceOf(YDBVectorStore)
-	}
+test('rejects conflicting connection sources', async () => {
+	await using queryClient = new QueryClient(stubDriver)
+
+	expect(() => {
+		// @ts-expect-error — JavaScript callers can supply both sources.
+		return new YDBVectorStore(embeddings, { queryClient, driver: stubDriver })
+	}).toThrow(/exactly one/)
 })
 
-test.for([[], ['one', 'two'], [''], [1], 'one'])(
-	'rejects invalid explicit IDs %j before embedding or schema setup',
-	async (ids) => {
-		let embedDocuments = vi.fn(embeddings.embedDocuments)
-		let ready = vi.fn()
-		let driver = { ...stubDriver, ready } as unknown as Driver
-		await using store = new YDBVectorStore({ ...embeddings, embedDocuments }, { driver })
-		let docs = [{ pageContent: 'one', metadata: {} }]
-		let options = { ids: ids as string[] }
-		await expect(store.addDocuments(docs, options)).rejects.toThrow(/ids/i)
-		await expect(store.addVectors([[1, 2]], docs, options)).rejects.toThrow(/ids/i)
-		expect(embedDocuments).not.toHaveBeenCalled()
-		expect(ready).not.toHaveBeenCalled()
-	}
-)
-
-test('validates store options before registering the adapter on the driver', () => {
+test('invalid options fail before the store registers with the driver', () => {
 	let register = vi.fn()
 	let driver = { [kRegisterLibrary]: register } as unknown as Driver
-	expect(() => new YDBVectorStore(embeddings, { driver, batchSize: 0 })).toThrow(
-		YDBVectorStoreConfigError
-	)
+
+	expect(() => {
+		return new YDBVectorStore(embeddings, { driver, batchSize: 0 })
+	}).toThrow(YDBVectorStoreConfigError)
 	expect(register).not.toHaveBeenCalled()
+})
+
+test('each attempt binds fresh parameters with the same IDs, embeddings and filters', async () => {
+	let { client, execute, retrySession } = fakeClient()
+	let session = { execute } as unknown as QueryExecutor
+
+	retrySession.mockImplementation(async (options, callback) => {
+		let run = typeof options === 'function' ? options : callback!
+		await run(session)
+
+		return run(session)
+	})
+
+	let vector = [1, 2]
+	let filter = { source: 'docs' }
+	let embedQuery = vi.fn(async () => {
+		return vector
+	})
+	let embedDocuments = vi.fn(embeddings.embedDocuments)
+	await using store = YDBVectorStore.fromExistingTable(
+		{ embedDocuments, embedQuery },
+		{
+			queryClient: client,
+			table: 'vectors',
+		}
+	)
+
+	let ids = await store.addDocuments([{ pageContent: 'document', metadata: {} }])
+
+	execute.mockImplementationOnce(async () => {
+		vector[0] = 3
+		filter.source = 'changed'
+
+		return { resultSets: [{ rows: [] }] }
+	})
+
+	await store.similaritySearch('query', 2, filter)
+	await store.delete({ ids })
+
+	let [first, replay, search, searchReplay, deletion, deletionReplay] = execute.mock.calls
+	expect(first![1]?.batch).toEqual([expect.objectContaining({ id: ids[0] })])
+	expect(replay).toEqual(first)
+	expect(replay![1]).not.toBe(first![1])
+	expect(search![1]?.filter0).toBe('docs')
+	expect(searchReplay).toEqual(search)
+	expect(searchReplay![1]).not.toBe(search![1])
+	expect(searchReplay![1]?.k).not.toBe(search![1]?.k)
+	expect(deletion![1]?.ids).toEqual(ids)
+	expect(deletionReplay).toEqual(deletion)
+	expect(deletionReplay![1]).not.toBe(deletion![1])
+	expect(retrySession.mock.calls[0]![0]).toBeTypeOf('function')
+	expect(retrySession.mock.calls[1]![0]).toMatchObject({ idempotent: true })
+	expect(embedQuery).toHaveBeenCalledOnce()
+	expect(embedDocuments).toHaveBeenCalledOnce()
 })
 
 test.for(['owned', 'borrowed'])(
@@ -197,12 +240,12 @@ test('a cleanup failure does not replace the original population error', async (
 	let populateFailure = new Error('embedding not available')
 	let closeFailure = new Error('session disposal failed')
 	let close = QueryClient.prototype.close
-	using closePool = vi
-		.spyOn(QueryClient.prototype, 'close')
-		.mockImplementation(async function (this: QueryClient) {
-			await close.call(this)
-			throw closeFailure
-		})
+	using closePool = vi.spyOn(QueryClient.prototype, 'close').mockImplementation(async function (
+		this: QueryClient
+	) {
+		await close.call(this)
+		throw closeFailure
+	})
 	using closeDriver = vi.spyOn(Driver.prototype, 'close')
 	let result = YDBVectorStore.fromTexts(
 		['one'],
@@ -226,32 +269,256 @@ test('a cleanup failure does not replace the original population error', async (
 	expect(closeDriver).toHaveBeenCalledTimes(1)
 })
 
-test('preserves legacy driver and connection string precedence over unrelated queryClient fields', async () => {
-	let extra = {
-		get queryClient() {
-			throw new Error('Legacy options must not read queryClient')
-		},
+test('every declared strategy is constructable', () => {
+	for (let strategy of Object.values(YDBSearchStrategy)) {
+		let store = new YDBVectorStore(embeddings, { driver: stubDriver, strategy })
+		expect(store).toBeInstanceOf(YDBVectorStore)
 	}
-	let byDriver = Object.assign(Object.create(extra), { driver: stubDriver })
-	let byString = Object.assign(Object.create(extra), {
-		connectionString: 'grpc://localhost:1/local',
-		driverOptions: { 'ydb.sdk.enable_discovery': false },
-	})
-	await using first = new YDBVectorStore(embeddings, byDriver)
-	await using second = new YDBVectorStore(embeddings, byString)
-	expect(first).toBeInstanceOf(YDBVectorStore)
-	expect(second).toBeInstanceOf(YDBVectorStore)
 })
 
-test('rejects a borrowed client with connection options', async () => {
-	await using client = new QueryClient(stubDriver)
-	expect(
-		() =>
-			new YDBVectorStore(embeddings, {
+function fakeClient(rows: Record<string, unknown>[] = []) {
+	let execute = vi.fn(async (_query: string, _parameters?: QueryParameters) => {
+		return { resultSets: [{ rows }] }
+	})
+	type Run = (session: QueryExecutor) => Promise<unknown>
+	let retrySession = vi.fn(async (options: OperationOptions | Run, callback?: Run) => {
+		let run = typeof options === 'function' ? options : callback!
+		return run({ execute } as unknown as QueryExecutor)
+	})
+	let close = vi.fn(async () => {})
+	let client = { driver: stubDriver, retrySession, close } as unknown as QueryClient
+	return { client, execute, retrySession, close }
+}
+
+test.each(['addDocuments', 'addVectors'] as const)(
+	'%s gives options.ids precedence over document IDs',
+	async (method) => {
+		let { client, execute } = fakeClient()
+		await using store = new YDBVectorStore(embeddings, { queryClient: client })
+		let documents = [{ id: 'document-id', pageContent: 'one', metadata: {} }]
+		let ids =
+			method === 'addDocuments'
+				? await store.addDocuments(documents, { ids: ['option-id'] })
+				: await store.addVectors([[1, 2]], documents, { ids: ['option-id'] })
+
+		expect(ids).toEqual(['option-id'])
+		expect(execute.mock.calls.at(-1)![1]?.batch).toEqual([
+			expect.objectContaining({ id: 'option-id' }),
+		])
+	}
+)
+
+test.each([[], ['one', 'two'], [''], [1], 'one'])(
+	'rejects invalid ids %j before embedding or schema setup',
+	async (ids) => {
+		let { client, execute } = fakeClient()
+		let embedDocuments = vi.fn(embeddings.embedDocuments)
+		await using store = new YDBVectorStore(
+			{ ...embeddings, embedDocuments },
+			{
 				queryClient: client,
-				driverOptions: {},
-			} as unknown as YDBVectorStoreConfig)
-	).toThrow(YDBVectorStoreConfigError)
+				dropExistingTable: true,
+			}
+		)
+		let documents = [{ pageContent: 'one', metadata: {} }]
+		let options = { ids: ids as string[] }
+
+		await expect(store.addDocuments(documents, options)).rejects.toThrow(/ids/)
+		await expect(store.addVectors([[1, 2]], documents, options)).rejects.toThrow(/ids/)
+		expect(embedDocuments).not.toHaveBeenCalled()
+		expect(execute).not.toHaveBeenCalled()
+	}
+)
+
+test.each(['false', 1, null])(
+	'rejects non-boolean deleteAll %j before schema setup',
+	async (deleteAll) => {
+		let { client, execute } = fakeClient()
+		await using store = new YDBVectorStore(embeddings, {
+			queryClient: client,
+			dropExistingTable: true,
+		})
+
+		// @ts-expect-error JavaScript callers can pass non-boolean values.
+		await expect(store.delete({ deleteAll })).rejects.toThrow(/deleteAll must be a boolean/)
+		expect(execute).not.toHaveBeenCalled()
+	}
+)
+
+test('rejects invalid document and delete IDs before schema setup', async () => {
+	let { client, execute } = fakeClient()
+	let embedDocuments = vi.fn(embeddings.embedDocuments)
+	await using store = new YDBVectorStore(
+		{ ...embeddings, embedDocuments },
+		{ queryClient: client, dropExistingTable: true }
+	)
+	await expect(
+		store.addDocuments([{ id: '', pageContent: 'one', metadata: {} }])
+	).rejects.toThrow(/ids/)
+	await expect(store.delete({ ids: [7 as unknown as string], deleteAll: true })).rejects.toThrow(
+		/ids/
+	)
+	expect(embedDocuments).not.toHaveBeenCalled()
+	expect(execute).not.toHaveBeenCalled()
+})
+
+test('rejects mixed dimensions before schema setup and indexed dimension mismatch before search', async () => {
+	let { client, execute } = fakeClient()
+	await using store = new YDBVectorStore(embeddings, {
+		queryClient: client,
+		dropExistingTable: true,
+	})
+	await expect(
+		store.addVectors(
+			[[1, 2], [1]],
+			[
+				{ pageContent: 'one', metadata: {} },
+				{ pageContent: 'two', metadata: {} },
+			]
+		)
+	).rejects.toThrow(/dimensions/)
+
+	await using indexed = new YDBVectorStore(embeddings, {
+		queryClient: client,
+		dropExistingTable: true,
+		indexEnabled: true,
+		indexVectorDimension: 3,
+	})
+	await expect(
+		indexed.addVectors([[1, 2]], [{ pageContent: 'one', metadata: {} }])
+	).rejects.toThrow(/3 dimensions/)
+	await expect(indexed.similaritySearchVectorWithScore([1, 2], 1)).rejects.toThrow(/3 dimensions/)
+	expect(execute).not.toHaveBeenCalled()
+})
+
+test.each([null, Number.NaN, Number.POSITIVE_INFINITY, '0.5'])(
+	'rejects invalid score %s without numeric coercion',
+	async (score) => {
+		let { client } = fakeClient([{ id: 'one', document: 'one', metadata: {}, score }])
+		await using store = YDBVectorStore.fromExistingTable(embeddings, {
+			queryClient: client,
+			table: 'vectors',
+		})
+		await expect(store.similaritySearchVectorWithScore([1, 2], 1)).rejects.toThrow(
+			/invalid vector score/
+		)
+	}
+)
+
+test('zero-result searches skip embedding and schema setup', async () => {
+	let { client, execute } = fakeClient()
+	let embedQuery = vi.fn(embeddings.embedQuery)
+	await using store = new YDBVectorStore(
+		{ ...embeddings, embedQuery },
+		{ queryClient: client, dropExistingTable: true }
+	)
+	expect(await store.similaritySearch('one', 0)).toEqual([])
+	expect(await store.similaritySearchWithScore('one', 0)).toEqual([])
+	expect(await store.similaritySearchVectorWithScore([], 0)).toEqual([])
+	expect(embedQuery).not.toHaveBeenCalled()
+	expect(execute).not.toHaveBeenCalled()
+})
+
+test('embeds and commits one batch before requesting the next batch', async () => {
+	let { client, execute } = fakeClient()
+	let events: string[] = []
+	let embedDocuments = vi.fn(async (documents: string[]) => {
+		events.push(`embed:${documents.join(',')}`)
+		return documents.map(() => {
+			return [1, 2]
+		})
+	})
+	execute.mockImplementation(async (_query, parameters) => {
+		let batch = parameters?.batch as unknown as { id: string }[]
+		events.push(
+			`write:${batch
+				.map((row) => {
+					return row.id
+				})
+				.join(',')}`
+		)
+		return { resultSets: [{ rows: [] }] }
+	})
+	await using store = YDBVectorStore.fromExistingTable(
+		{ ...embeddings, embedDocuments },
+		{
+			queryClient: client,
+			table: 'vectors',
+			batchSize: 2,
+		}
+	)
+	let ids = await store.addDocuments(
+		['a', 'b', 'c'].map((id) => {
+			return { id, pageContent: id, metadata: {} }
+		})
+	)
+
+	expect(ids).toEqual(['a', 'b', 'c'])
+	expect(events).toEqual(['embed:a,b', 'write:a,b', 'embed:c', 'write:c'])
+})
+
+test('non-finite search coordinates fail before schema setup', async () => {
+	let { client, execute } = fakeClient()
+	await using store = new YDBVectorStore(embeddings, {
+		queryClient: client,
+		dropExistingTable: true,
+	})
+	await expect(
+		store.addVectors([[1, Number.NaN]], [{ pageContent: 'one', metadata: {} }])
+	).rejects.toThrow(/coordinate 1 must be finite/)
+	await expect(store.similaritySearchVectorWithScore([1, Infinity], 1)).rejects.toThrow(
+		/coordinate 1 must be finite/
+	)
+	expect(execute).not.toHaveBeenCalled()
+})
+
+test('precomputed vectors accept typed-array views with their visible coordinates', async () => {
+	let { client, execute } = fakeClient()
+	await using store = YDBVectorStore.fromExistingTable(embeddings, {
+		queryClient: client,
+		table: 'vectors',
+	})
+	let backing = new Float32Array([99, 1.5, 2.5, 99])
+	let vector = backing.subarray(1, 3)
+	await store.addVectors([vector], [{ id: 'one', pageContent: 'one', metadata: {} }])
+	await store.similaritySearchVectorWithScore(vector, 1)
+
+	let batch = execute.mock.calls[0]![1]?.batch as unknown as { embedding: Float32Vector }[]
+	let query = execute.mock.calls[1]![1]?.vector as Float32Vector
+	expect(batch[0]!.embedding).toBeInstanceOf(Float32Vector)
+	expect(batch[0]!.embedding.toTypedArray()).toEqual(new Float32Array([1.5, 2.5]))
+	expect(query.toTypedArray()).toEqual(new Float32Array([1.5, 2.5]))
+})
+
+test('malformed JavaScript vectors fail before schema setup', async () => {
+	let { client, execute } = fakeClient()
+	await using store = new YDBVectorStore(embeddings, {
+		queryClient: client,
+		dropExistingTable: true,
+	})
+	let vector = null as unknown as ArrayLike<number>
+	await expect(
+		store.addVectors([vector], [{ pageContent: 'one', metadata: {} }])
+	).rejects.toThrow(/array-like numeric length/)
+	await expect(store.similaritySearchVectorWithScore(vector, 1)).rejects.toThrow(
+		/array-like numeric length/
+	)
+	expect(execute).not.toHaveBeenCalled()
+})
+
+test('empty embeddings fail before schema setup', async () => {
+	let { client, execute } = fakeClient()
+	await using store = new YDBVectorStore(embeddings, {
+		queryClient: client,
+		dropExistingTable: true,
+	})
+	await expect(store.addVectors([[]], [{ pageContent: 'one', metadata: {} }])).rejects.toThrow(
+		/dimension must be a positive integer/
+	)
+	await expect(store.similaritySearchVectorWithScore([], 1)).rejects.toThrow(
+		/dimension must be a positive integer/
+	)
+	expect(execute).not.toHaveBeenCalled()
 })
 
 test('failed factory with a borrowed QueryClient leaves cleanup to its owner', async () => {
@@ -274,81 +541,33 @@ test('failed factory with a borrowed QueryClient leaves cleanup to its owner', a
 	expect(close).not.toHaveBeenCalled()
 })
 
-test('addDocuments still embeds once and delegates ordinary arrays to an existing subclass', async () => {
-	let originalDocs = [
-		{ pageContent: 'first', metadata: {} },
-		{ pageContent: 'second', metadata: {} },
-	]
-	let vectors = [
-		[1, 2],
-		[3, 4],
-	]
-	let embedDocuments = vi.fn(async () => vectors)
-	let dispatches = 0
-	class LegacyStore extends YDBVectorStore {
-		override async addVectors(values: number[][], docs: Document[]): Promise<string[]> {
-			dispatches++
-			expect(values).toBe(vectors)
-			expect(docs).toBe(originalDocs)
-			return ['a', 'b']
-		}
-	}
-	await using store = new LegacyStore(
-		{ ...embeddings, embedDocuments },
-		{ driver: stubDriver, batchSize: 1 }
-	)
-	expect(await store.addDocuments(originalDocs)).toEqual(['a', 'b'])
-	expect(embedDocuments).toHaveBeenCalledTimes(1)
-	expect(embedDocuments).toHaveBeenCalledWith(['first', 'second'])
-	expect(dispatches).toBe(1)
-})
-
-test('requires a boolean before enabling an initial table drop', () => {
-	expect(
-		() =>
-			new YDBVectorStore(embeddings, {
-				driver: stubDriver,
-				// @ts-expect-error JavaScript applications can pass strings from configuration.
-				dropExistingTable: 'false',
-			})
-	).toThrow(/dropExistingTable must be a boolean/)
-})
-
-test('rejects a non-boolean deleteAll before requesting a session', async () => {
-	let client = new QueryClient(stubDriver)
-	using start = vi
-		.spyOn(client, 'retrySession')
-		.mockRejectedValue(new Error('unexpected schema operation'))
-	await using store = new YDBVectorStore(embeddings, { queryClient: client })
-	try {
-		// @ts-expect-error JavaScript applications can pass strings from configuration.
-		await expect(store.delete({ deleteAll: 'false' })).rejects.toThrow(
-			/deleteAll must be a boolean/
-		)
-		expect(start).not.toHaveBeenCalled()
-	} finally {
-		await client.close()
-	}
+test('a borrowed query client can come from a different installed copy of core', async () => {
+	let { client, close } = fakeClient()
+	let foreignDriver = { [Symbol('ydbjs.core.registerLibrary')]() {} }
+	Object.defineProperty(client, 'driver', { value: foreignDriver })
+	let store = new YDBVectorStore(embeddings, { queryClient: client })
+	await store.close()
+	expect(close).not.toHaveBeenCalled()
 })
 
 test('concurrent close calls observe the same pool cleanup failure', async () => {
 	let store = new YDBVectorStore(embeddings, { driver: stubDriver })
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let failure = new Error('pool cleanup failed')
 	let original = QueryClient.prototype.close
-	using close = vi
-		.spyOn(QueryClient.prototype, 'close')
-		.mockImplementationOnce(async function (this: QueryClient) {
-			await original.call(this)
-			await gate.promise
-			throw failure
-		})
+	using close = vi.spyOn(QueryClient.prototype, 'close').mockImplementationOnce(async function (
+		this: QueryClient
+	) {
+		await original.call(this)
+		await gate.promise
+		throw failure
+	})
 	let result = Promise.allSettled([store.close(), store.close()])
 	gate.resolve()
 	expect(await result).toEqual([
 		{ status: 'rejected', reason: failure },
 		{ status: 'rejected', reason: failure },
 	])
-	await store.close()
+	await expect(store.close()).rejects.toBe(failure)
 	expect(close).toHaveBeenCalledTimes(1)
 })

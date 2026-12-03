@@ -1,10 +1,8 @@
 import { expect, inject, test } from 'vitest'
 import { tracingChannel } from 'node:diagnostics_channel'
 
-import { StatusIds_StatusCode } from '@ydbjs/api/operation'
+import type { Metadata } from '@ydbjs/grpc'
 import { Driver } from '@ydbjs/core'
-import { YDBError } from '@ydbjs/error'
-import { install } from 'temporal-polyfill/shim'
 import { fromJs } from '@ydbjs/value'
 import { Optional } from '@ydbjs/value/optional'
 import { Interval, TzTimestamp, Uint64, Uint64Type } from '@ydbjs/value/primitive'
@@ -56,6 +54,18 @@ test('executes simple query', async () => {
 		  ],
 		]
 	`)
+})
+
+test('emits trailing metadata after a query completes', async (tc) => {
+	await using sql = query(driver)
+	let trailers: Metadata[] = []
+	let statement = sql`SELECT 1 AS id`.signal(tc.signal)
+	statement.on('metadata', (metadata) => trailers.push(metadata))
+
+	await statement
+
+	expect(trailers).toHaveLength(1)
+	expect(trailers[0]).toMatchObject({ 'x-ydb-consumed-units': expect.any(String) })
 })
 
 test('executes query with parameters', async () => {
@@ -520,63 +530,27 @@ test('executes a query built from sql.identifier/fragment/unsafe/join against re
 	`)
 })
 
-test('a retryable close hook error cannot replay a committed transaction', async ({ signal }) => {
-	await using sql = query(driver)
-	let attempts = 0
-	let cause = new YDBError(StatusIds_StatusCode.ABORTED, [])
-
-	let result = sql.transaction({ signal }, async (tx) => {
-		attempts++
-		await tx`SELECT 1`
-		tx.onClose((committed) => {
-			if (committed && attempts === 1) throw cause
-		})
-	})
-
-	await expect(result).rejects.toMatchObject({ committed: true, cause })
-	expect(attempts).toBe(1)
-})
-
-test('overlapping transactions keep their own id and hooks', async ({ signal }) => {
-	await using sql = query(driver)
-	await sql.transaction({ signal }, async (outer) => {
-		let original = outer.transactionId
-		let closed: string[] = []
-		await sql.transaction({ signal }, async (inner) => {
-			expect(outer.transactionId).toBe(original)
-			expect(inner.transactionId).not.toBe(original)
-			outer.onClose(() => {
-				closed.push('outer')
-			})
-			inner.onClose(() => {
-				closed.push('inner')
-			})
-		})
-		expect(closed).toEqual(['inner'])
-	})
-})
-
 test('round-trips an interval, a double list and a fractional timestamp through YDB', async ({
 	signal,
 }) => {
 	await using sql = query(driver)
 	let elapsed = new Interval(-(2 ** 32))
 	let samples = fromJs(new Float64Array([16777217]))
-	install()
 	let instant = new TzTimestamp('2025-01-01T00:00:00.001000,UTC')
 
-	let result =
-		await sql`SELECT ${elapsed} AS elapsed, ${samples} AS samples, CAST(${instant} AS Timestamp) AS instant`.signal(
-			signal
+	let [[row]] = await sql<
+		[{ elapsed: Temporal.Duration; samples: number[]; instant: Temporal.Instant }]
+	>`SELECT ${elapsed} AS elapsed, ${samples} AS samples, CAST(${instant} AS Timestamp) AS instant`.signal(
+		signal
+	)
+	expect(
+		Temporal.Duration.compare(
+			row!.elapsed,
+			Temporal.Duration.from({ microseconds: -(2 ** 32) })
 		)
-
-	expect(result).toEqual([
-		[
-			{
-				elapsed: -(2 ** 32),
-				samples: [16777217],
-				instant: new Date('2025-01-01T00:00:00.001Z'),
-			},
-		],
-	])
+	).toBe(0)
+	expect(row!.samples).toEqual([16777217])
+	expect(row!.instant.epochNanoseconds).toBe(
+		Temporal.Instant.from('2025-01-01T00:00:00.001Z').epochNanoseconds
+	)
 })

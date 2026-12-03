@@ -93,7 +93,7 @@ export class MetadataCredentialsProvider extends CredentialsProvider {
 
 		if (this.#promise) {
 			dbg.log('token fetch already in progress, waiting for result')
-			return signal ? abortable(signal, this.#promise) : this.#promise
+			return abortable(signal, this.#promise)
 		}
 
 		dbg.log('fetching new token from metadata service')
@@ -121,7 +121,7 @@ export class MetadataCredentialsProvider extends CredentialsProvider {
 				this.#promise = null
 			})
 
-		return signal ? abortable(signal, this.#promise) : this.#promise
+		return abortable(signal, this.#promise)
 	}
 
 	async #fetchTokenAttempt(signal: AbortSignal): Promise<string> {

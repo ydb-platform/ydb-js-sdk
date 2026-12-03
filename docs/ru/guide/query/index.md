@@ -34,12 +34,12 @@ await sql`INSERT INTO users SELECT * FROM AS_TABLE(${users})`
 
 ### Именованные параметры {#examples-named-parameters}
 
-В v6 тег `sql` принимает именованный параметр как YDB Value и формирует для него `DECLARE`. В `session.execute()` обычные значения JavaScript можно передать в объекте параметров.
+Передайте JS-значение по имени; SDK определит его тип YDB. В V7 тег `sql` больше не добавляет `DECLARE`. Если база или тип параметра требуют объявления, добавьте его в запрос.
 
 ```ts
-import { Int32 } from '@ydbjs/value/primitive'
+let id = 42
 
-await sql`SELECT $id AS id`.parameter('id', new Int32(42))
+await sql`SELECT $id AS id`.parameter('id', id)
 ```
 
 ### Получение статистики {#examples-stats}

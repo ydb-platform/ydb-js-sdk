@@ -1,5 +1,6 @@
 /// <reference lib="esnext.temporal" preserve="true" />
 
+import { isDate } from 'node:util/types'
 import { Type_PrimitiveTypeId } from '@ydbjs/api/value'
 import type { Primitive } from '@ydbjs/value/primitive'
 
@@ -12,7 +13,7 @@ export function isDriverPrimitive(value: unknown): value is Primitive {
 export function dateFromDriver(
 	value: Date | Primitive | Temporal.PlainDate | Temporal.Instant
 ): Date {
-	if (value instanceof Date) return value
+	if (isDate(value)) return value
 	if (isDriverPrimitive(value)) {
 		switch (value.type.id) {
 			case Type_PrimitiveTypeId.DATE:

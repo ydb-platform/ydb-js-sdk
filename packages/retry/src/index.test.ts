@@ -1,4 +1,3 @@
-import { withResolvers } from '@ydbjs/abortable'
 import { expect, test, vi } from 'vitest'
 
 import { retry } from './index.ts'
@@ -75,8 +74,8 @@ test('accepts aborted signal', async () => {
 })
 
 test('stops waiting for an in-flight attempt when the caller cancels', async () => {
-	let entered = withResolvers<void>()
-	let work = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let work = Promise.withResolvers<void>()
 	let controller = new AbortController()
 	let reason = new Error('caller cancelled')
 	let attempt = vi.fn((_signal: AbortSignal) => {
@@ -98,7 +97,7 @@ test('stops waiting for an in-flight attempt when the caller cancels', async () 
 test('aborts during the backoff wait', async () => {
 	let attempts = 0
 	let controller = new AbortController()
-	let backoff = withResolvers<void>()
+	let backoff = Promise.withResolvers<void>()
 	let reason = new Error('caller stopped during backoff')
 
 	let result = retry(
@@ -142,7 +141,7 @@ test('does not consult the retry policy for an already-aborted caller with a cus
 test('does not retry caller cancellation during an attempt even when the policy accepts its reason', async () => {
 	let controller = new AbortController()
 	let reason = new Error('caller cancelled')
-	let entered = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
 	let policy = vi.fn(() => true)
 	let attempts = 0
 	let result = retry(

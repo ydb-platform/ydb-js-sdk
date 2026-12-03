@@ -19,8 +19,6 @@ export class TopicPartitionSession {
 	 * Exclusive committed offset: messages below it are committed.
 	 */
 	partitionCommittedOffset = 0n
-	/** End of the last requested commit range. */
-	nextCommitStartOffset = 0n
 	/**
 	 * Flag indicating whether the session is currently active.
 	 */

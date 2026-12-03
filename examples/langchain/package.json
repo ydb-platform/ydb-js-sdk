@@ -9,19 +9,19 @@
 	"scripts": {
 		"build": "tsc -p tsconfig.json",
 		"start": "npm run build --silent && node dist/index.js",
-		"dev": "npm run build --silent && DEBUG=ydbjs:* node dist/index.js",
-		"test": "npm run build --silent && node --test dist/e2e.js"
+		"test": "npm run build --silent && node --test dist/e2e.js",
+		"dev": "npm run build --silent && DEBUG=ydbjs:* node dist/index.js"
 	},
 	"dependencies": {
-		"@langchain/openai": "1.5.8",
+		"@langchain/openai": "^1.7.0",
 		"@ydbjs/langchain": "*",
 		"@langchain/core": "^1.5.1"
 	},
 	"devDependencies": {
-		"typescript": "^6.0.3"
+		"typescript": "^7.0.2"
 	},
 	"engines": {
-		"node": ">=20.19.0",
+		"node": "^22.23.5 || ^24.22.3 || >=26.13.1",
 		"npm": ">=10"
 	},
 	"engineStrict": true

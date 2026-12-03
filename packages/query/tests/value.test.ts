@@ -1,26 +1,13 @@
-import { install } from 'temporal-polyfill/shim'
-import { Temporal } from 'temporal-polyfill'
 import { expect, inject, test } from 'vitest'
 import { Type_PrimitiveTypeId, type Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query/client'
-import { query } from '@ydbjs/query'
-import { type Value, fromYdb, toJs } from '@ydbjs/value'
+import { QueryClient, query } from '@ydbjs/query'
+import { fromYdb, toJs } from '@ydbjs/value'
 import { Optional, OptionalType } from '@ydbjs/value/optional'
-import { Int32Type, Interval, TzTimestamp, Uuid } from '@ydbjs/value/primitive'
+import { Int32Type } from '@ydbjs/value/primitive'
 import { Struct, StructType } from '@ydbjs/value/struct'
 
 type WireRow = Record<string, WireValue>
-type DateCollectionsRow = {
-	dates: Date[]
-	maps: Map<string, number>[]
-	bytes: Uint8Array[]
-	doubles: number[]
-}
-type DefaultScalarsRow = { interval: number; timestamp: Value; uuid: string }
-
-install()
-
 function createDriver() {
 	return new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 }
@@ -99,46 +86,6 @@ test('typed nested optional and missing own struct fields survive parameter bind
 	)
 	expect(wire.resultSets[0]!.columns[0]!.type).toEqual(optional.type.encode())
 	expect(wire.resultSets[0]!.rows[0]!.value).toEqual(optional.encode())
-})
-
-test('tagged parameters preserve arrays of Date, maps, bytes and doubles by default', async (tc) => {
-	using driver = createDriver()
-	await using sql = query(driver)
-	let dates = [new Date('2025-01-01T00:00:00Z')]
-	let maps = [new Map([['a', 1]])]
-	let bytes = [Uint8Array.of(1, 2, 3)]
-	let doubles = new Float64Array([16777217, Math.PI])
-
-	let result = await sql<
-		[DateCollectionsRow]
-	>`SELECT ${dates} AS dates, ${maps} AS maps, ${bytes} AS bytes, ${doubles} AS doubles`.signal(
-		tc.signal
-	)
-	let row = result[0]![0]!
-
-	expect(row.dates).toEqual(dates)
-	expect(row.maps).toEqual(maps)
-	expect(row.doubles).toEqual([...doubles])
-	expect(row.bytes).toHaveLength(1)
-	expect(row.bytes[0]).toBeInstanceOf(Uint8Array)
-	expect([...row.bytes[0]!]).toEqual([...bytes[0]!])
-})
-
-test('default interval and timezone timestamp results preserve numbers and typed Values', async (tc) => {
-	using driver = createDriver()
-	await using sql = query(driver)
-	let interval = new Interval(-4_294_967_297)
-	let timestamp = new TzTimestamp(Temporal.ZonedDateTime.from('2025-01-01T00:00:00.001234[UTC]'))
-	let uuid = new Uuid('00112233-4455-6677-8899-aabbccddeeff')
-
-	let result = await sql<
-		[DefaultScalarsRow]
-	>`SELECT ${interval} AS interval, ${timestamp} AS timestamp, ${uuid} AS uuid`.signal(tc.signal)
-
-	expect(result[0]![0]!.interval).toBe(-4_294_967_297)
-	expect(result[0]![0]!.timestamp.encode()).toEqual(timestamp.encode())
-	expect(result[0]![0]!.timestamp.type.encode()).toEqual(timestamp.type.encode())
-	expect(result[0]![0]!.uuid).toBe('00112233-4455-6677-8899-aabbccddeeff')
 })
 
 test('own column names and raw protobuf cells are preserved by both query APIs', async (tc) => {

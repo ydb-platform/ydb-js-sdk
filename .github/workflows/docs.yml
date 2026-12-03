@@ -7,16 +7,17 @@ on:
     paths:
       - 'docs/**'
       - '.github/workflows/docs.yml'
-      - 'package.json'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - '.github/workflows/docs.yml'
   workflow_dispatch:
 
 permissions:
-  pages: write
   contents: read
-  id-token: write
 
 concurrency:
-  group: 'pages'
+  group: pages-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -24,30 +25,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Setup Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26.14.0'
           cache: 'npm'
+          cache-dependency-path: docs/package-lock.json
 
-      - name: Install deps (root)
-        run: npm ci
+      - name: Install docs dependencies
+        run: npm ci --prefix docs
 
       - name: Build docs
         env:
           DOCS_BASE: /
           SITE_HOSTNAME: https://ydb.js.org
-        run: npx vitepress build docs
+        run: npm run build --prefix docs
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v4
+        uses: actions/upload-pages-artifact@v5
         with:
           path: docs/.vitepress/dist
 
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request'
+    permissions:
+      pages: write
+      id-token: write
     needs: build
     runs-on: ubuntu-latest
     environment:
@@ -56,4 +61,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

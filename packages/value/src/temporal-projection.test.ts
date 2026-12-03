@@ -1,11 +1,13 @@
-import { install } from 'temporal-polyfill/shim'
-
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
 import * as Ydb from '@ydbjs/api/value'
-import { Temporal } from 'temporal-polyfill'
 import { expect, test } from 'vitest'
 
 import { fromJs, fromYdb, toJs } from './index.js'
+import { Dict } from './dict.js'
+import { List } from './list.js'
+import { Optional } from './optional.js'
+import { Struct } from './struct.js'
+import { Tuple } from './tuple.js'
 import {
 	Datetime,
 	Interval,
@@ -19,9 +21,7 @@ import {
 	Date as YdbDate,
 } from './primitive.js'
 
-install()
-
-test('preserves extended temporal values by default and projects Temporal explicitly', () => {
+test('projects extended temporal types without changing their wire values', () => {
 	let cases: [
 		Ydb.Type_PrimitiveTypeId,
 		Ydb.Value['value'],
@@ -57,39 +57,43 @@ test('preserves extended temporal values by default and projects Temporal explic
 		let decoded = fromYdb(wire, type)
 		expect(decoded.type.encode()).toEqual(type)
 		expect(decoded.encode()).toEqual(wire)
-		expect(toJs(decoded)).toBe(decoded)
-		expect(toJs(decoded, { temporal: false })).toBe(decoded)
-		let actual = toJs(decoded, { temporal: true }) as typeof temporal
+		let actual = toJs(decoded) as typeof temporal
 		expect(actual.constructor).toBe(temporal.constructor)
 		expect(actual.toString()).toBe(temporal.toString())
 	}
 })
 
-test('retains existing Date and number projections unless Temporal is requested', () => {
-	for (let [value, legacy, temporal] of [
-		[new YdbDate(1), new Date('1970-01-02T00:00:00Z'), Temporal.PlainDate.from('1970-01-02')],
-		[
-			new Datetime(1),
-			new Date('1970-01-01T00:00:01Z'),
-			Temporal.Instant.from('1970-01-01T00:00:01Z'),
-		],
-		[
-			new Timestamp(1001n),
-			new Date('1970-01-01T00:00:00.001Z'),
-			Temporal.Instant.from('1970-01-01T00:00:00.001001Z'),
-		],
-		[new Interval(-4294967297), -4294967297, Temporal.Duration.from('-PT4294.967297S')],
+test('projects standard temporal types in their exact YDB units', () => {
+	for (let [value, expected] of [
+		[new YdbDate(1), Temporal.PlainDate.from('1970-01-02')],
+		[new Datetime(1), Temporal.Instant.from('1970-01-01T00:00:01Z')],
+		[new Timestamp(1001n), Temporal.Instant.from('1970-01-01T00:00:00.001001Z')],
+		[new Interval(-4294967297), Temporal.Duration.from('-PT4294.967297S')],
 	] as const) {
 		let decoded = fromYdb(value.encode(), value.type.encode())
-		expect(toJs(decoded)).toEqual(legacy)
-		expect(toJs(decoded, { temporal: false })).toEqual(legacy)
-		let actual = toJs(decoded, { temporal: true }) as typeof temporal
-		expect(actual.constructor).toBe(temporal.constructor)
-		expect(actual.toString()).toBe(temporal.toString())
+		let actual = toJs(decoded) as typeof expected
+		expect(actual.constructor).toBe(expected.constructor)
+		expect(actual.toString()).toBe(expected.toString())
 	}
 })
 
-test('reads timezone wall-clock fields with explicit Temporal projection', () => {
+test('projects temporal leaves inside structs, lists, optionals, tuples and dictionaries', () => {
+	let row = new Struct({
+		times: new List(new Optional(new Timestamp(1001n))),
+		entries: new Dict([new Timestamp(1n), new Tuple(new YdbDate(1), new Interval(-1))]),
+	})
+	let result = toJs(fromYdb(row.encode(), row.type.encode())) as {
+		times: Temporal.Instant[]
+		entries: Map<Temporal.Instant, [Temporal.PlainDate, Temporal.Duration]>
+	}
+	expect(result.times[0]!.epochNanoseconds).toBe(1_001_000n)
+	let [key, [day, duration]] = [...result.entries][0]!
+	expect(key.epochNanoseconds).toBe(1000n)
+	expect(day.toString()).toBe('1970-01-02')
+	expect(duration.microseconds).toBe(-1)
+})
+
+test('projects timezone wall-clock fields and preserves zoned date-only values', () => {
 	for (let zone of ['Asia/Tokyo', 'America/New_York']) {
 		for (let month of [1, 7]) {
 			for (let millisecond of [0, 1, 10, 99, 100, 999]) {
@@ -106,10 +110,9 @@ test('reads timezone wall-clock fields with explicit Temporal projection', () =>
 				})
 				let value = new TzTimestamp(input)
 				let decoded = fromYdb(value.encode(), value.type.encode())
-				expect(toJs(decoded)).toBe(decoded)
-				let actual = toJs(decoded, { temporal: true }) as Temporal.ZonedDateTime
+				let actual = toJs(decoded) as Temporal.ZonedDateTime
 				expect(actual.epochNanoseconds).toBe(input.epochNanoseconds)
-				expect(actual.timeZoneId).toBe(input.timeZoneId)
+				expect(actual.equals(input)).toBe(true)
 			}
 		}
 		let input = Temporal.ZonedDateTime.from({ timeZone: zone, year: 2025, month: 1, day: 1 })
@@ -120,16 +123,13 @@ test('reads timezone wall-clock fields with explicit Temporal projection', () =>
 			fromJs(input),
 		]) {
 			let decoded = fromYdb(value.encode(), value.type.encode())
-			expect(toJs(decoded)).toBe(decoded)
-			expect(toJs(decoded, { temporal: false })).toBe(decoded)
-			let actual = toJs(decoded, { temporal: true }) as Temporal.ZonedDateTime
+			let actual = toJs(decoded) as Temporal.ZonedDateTime
 			expect(actual.epochNanoseconds).toBe(input.epochNanoseconds)
-			expect(actual.timeZoneId).toBe(input.timeZoneId)
+			expect(actual.equals(input)).toBe(true)
 		}
 		for (let value of [new TzDate(input), new TzDate32(input)]) {
 			let decoded = fromYdb(value.encode(), value.type.encode())
 			expect(toJs(decoded)).toBe(decoded)
-			expect(toJs(decoded, { temporal: true })).toBe(decoded)
 			expect(decoded.type.encode()).toEqual(value.type.encode())
 			expect(decoded.encode()).toEqual(value.encode())
 		}

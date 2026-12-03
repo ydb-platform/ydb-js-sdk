@@ -1,34 +1,48 @@
-// oxlint-disable no-await-in-loop -- Each case completes before the shared client starts the next query.
 import { expect, inject, test } from 'vitest'
-import type { Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
-import { query } from '@ydbjs/query'
-import type { Value } from '@ydbjs/value'
+import { QueryClient } from '@ydbjs/query'
 import { Date32, Datetime64, Interval64, Timestamp64 } from '@ydbjs/value/primitive'
 
-type WireRow = { value: WireValue }
-type ValueRow = { value: Value }
-
-function createDriver() {
-	return new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
+type WideRow = {
+	day: Temporal.PlainDate
+	seconds: Temporal.Instant
+	micros: Temporal.Instant
+	elapsed: Temporal.Duration
 }
 
-test('wide scalar constructors retain exact parameter units without losing their default Value representation', async (tc) => {
-	using driver = createDriver()
-	await using sql = query(driver)
-	let cases = [
-		new Date32(-1),
-		new Datetime64(-1n),
-		new Timestamp64(-1000001n),
-		new Interval64(-9007199254740993n),
-	]
-
-	for (let value of cases) {
-		let raw = await sql<[WireRow]>`SELECT ${value} AS value`.raw().signal(tc.signal)
-		let rows = await sql<[ValueRow]>`SELECT ${value} AS value`.signal(tc.signal)
-
-		expect(raw[0]![0]!.value).toEqual(value.encode())
-		expect(rows[0]![0]!.value.encode()).toEqual(value.encode())
-		expect(rows[0]![0]!.value.type.encode()).toEqual(value.type.encode())
+test('wide scalar columns retain signed wire units and exact Temporal values', async ({
+	signal,
+}) => {
+	using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
+	await using client = new QueryClient(driver)
+	let text = 'SELECT $day AS day, $seconds AS seconds, $micros AS micros, $interval AS elapsed'
+	let parameters = {
+		day: new Date32(-1),
+		seconds: new Datetime64(-1n),
+		micros: new Timestamp64(-1_000_001n),
+		interval: new Interval64(-9_007_199_254_740_993n),
 	}
+
+	await client.retrySession({ signal }, async (session) => {
+		let raw = (await session.execute(text, parameters, { raw: true })).resultSets[0]!
+		expect(raw.rows).toMatchObject([
+			{
+				day: { value: { case: 'int32Value', value: -1 } },
+				seconds: { value: { case: 'int64Value', value: -1n } },
+				micros: { value: { case: 'int64Value', value: -1_000_001n } },
+				elapsed: { value: { case: 'int64Value', value: -9_007_199_254_740_993n } },
+			},
+		])
+
+		let [result] = (await session.execute<[WideRow]>(text, parameters)).resultSets
+		let row = result.rows[0]!
+		expect(row.day).toBeInstanceOf(Temporal.PlainDate)
+		expect(row.day.toString()).toBe('1969-12-31')
+		expect(row.seconds).toBeInstanceOf(Temporal.Instant)
+		expect(row.seconds.epochNanoseconds).toBe(-1_000_000_000n)
+		expect(row.micros).toBeInstanceOf(Temporal.Instant)
+		expect(row.micros.epochNanoseconds).toBe(-1_000_001_000n)
+		expect(row.elapsed).toBeInstanceOf(Temporal.Duration)
+		expect(row.elapsed.toString()).toBe('-PT9007199254.740993S')
+	})
 })

@@ -1,14 +1,9 @@
-import { install } from 'temporal-polyfill/shim'
-
 import { fromBinary, toBinary } from '@bufbuild/protobuf'
 import * as Ydb from '@ydbjs/api/value'
-import { Temporal } from 'temporal-polyfill'
 import { test } from 'vitest'
 
 import { fromJs, fromYdb, toJs } from './index.js'
 import { Interval, TzTimestamp } from './primitive.js'
-
-install()
 
 test('encodes Interval microseconds as signed 64-bit values', (t) => {
 	for (let microseconds of [
@@ -29,7 +24,9 @@ test('encodes Interval microseconds as signed 64-bit values', (t) => {
 			value: Ydb.Type_PrimitiveTypeId.INTERVAL,
 		})
 		t.expect(wire.value).toEqual({ case: 'int64Value', value: BigInt(microseconds) })
-		t.expect(toJs(fromYdb(wire, value.type.encode()))).toBe(microseconds)
+		let duration = toJs(fromYdb(wire, value.type.encode())) as Temporal.Duration
+		t.expect(duration).toBeInstanceOf(Temporal.Duration)
+		t.expect(new Interval(duration).value).toBe(microseconds)
 	}
 })
 

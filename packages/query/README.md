@@ -2,7 +2,7 @@
 
 Read this in Russian: [README.ru.md](README.ru.md)
 
-The `@ydbjs/query` package provides a tagged template API and a raw SQL client for executing YQL queries and managing transactions in YDB. Calling `query(client)` gives the raw client and SQL tag the same session pool and retry engine.
+The `@ydbjs/query` package provides a tagged template API and a raw SQL client for executing YQL queries and managing transactions in YDB. Both share parameter conversion, session pooling, and retry handling.
 
 ## Features
 
@@ -26,7 +26,7 @@ npm install @ydbjs/core @ydbjs/query
 - **Raw SQL Client**: `new QueryClient(driver)` exposes `retrySession(options, callback)` and `retryTransaction(options, callback)`. Options may be omitted; the callback is always last. It receives a session or transaction executor and the current attempt's cancellation signal. `query(client)` adds the tagged interface to that client's pool and lifecycle.
 - **Session Pool**: Sessions are automatically pooled and reused between queries and transactions (default pool size: 50). Configure with `query(driver, { poolOptions: { maxSize: 100 } })`.
 - **Sessions & Transactions**: Sessions and transactions are managed automatically. You can run single queries or group multiple queries in a transaction with `begin`/`transaction`.
-- **Parameter binding.** Template interpolations and the parameter objects for `session.execute()` and `session.stream()` accept JavaScript values. For `.parameter()` and `.param()` in v6, supply a typed YDB Value such as `new Int32(42)`.
+- **Parameter binding.** Template interpolations, `.parameter()` (also `.param()`) and the parameter object for `execute()` or `stream()` all accept JavaScript values. The SDK infers their YDB types. Use an SDK Value when the query needs a specific YDB type.
 - **Type Safety**: All values are converted using `@ydbjs/value` (see its docs for details). Complex/nested types and arrays are handled automatically.
 - **Result Sets**: YDB supports multiple result sets per query. Tagged queries return row arrays; raw execution also provides the column schemas and execution summary in `QueryResult`.
 - **Query Statistics**: Use `.withStats()` or `.stats()` to access execution statistics.
@@ -35,9 +35,9 @@ npm install @ydbjs/core @ydbjs/query
 
 ### Plain SQL and streaming
 
-Import the raw `QueryClient` class from `@ydbjs/query/client`. Its execution entry points are `retrySession(options, callback)` and `retryTransaction(options, callback)`, or `retrySession(callback)` and `retryTransaction(callback)` with default options. The callback is always the last argument. The client also owns `close()`, `destroy()` and structured disposal. Each callback receives `(session, signal)` for one attempt. The executor accepts SQL text unchanged, a named parameter object, and statement options. Use explicit YQL `DECLARE` statements when the database does not enable implicit parameter types.
+V7 exports the raw `QueryClient` class from `@ydbjs/query`. Its execution entry points are `retrySession(options, callback)` and `retryTransaction(options, callback)`, or `retrySession(callback)` and `retryTransaction(callback)` with default options. The callback is always the last argument. The client also owns `close()`, `destroy()` and structured disposal. Each callback receives `(session, signal)` for one attempt. The executor accepts SQL text unchanged, a named parameter object, and statement options. Use explicit YQL `DECLARE` statements when the database does not enable implicit parameter types.
 
-The root `@ydbjs/query` entry point retains the callable `QueryClient` type. `query(driver)` and `query(client)` provide the convenient tagged API, including `sql.do()`, `sql.begin()` and `sql.transaction()`. `query(client)` shares the raw client's pool and lifecycle.
+The previous callable `QueryClient` type is named `SQLClient`. `query(driver)` and `query(client)` provide the convenient tagged API, including `sql.do()`, `sql.begin()` and `sql.transaction()`. `query(client)` shares the raw client's pool and lifecycle.
 
 `client.driver` exposes the driver passed to the constructor. The caller owns the driver and closes it after all clients that share it.
 
@@ -47,8 +47,7 @@ If the callback reads a mutable object, it sees the current contents on each att
 A standalone tagged query encodes its text, settings and parameters once when execution starts, before waiting for a session. Automatic retries reuse those private bytes and attach the current session ID. Every retry sends the original text, types and values, even if the caller later changes a `Buffer`, mutates a `Value`, or replaces a binding on the query handle. Inside `sql.do()` or `sql.begin()`, the entire application callback can run again and construct a new statement.
 
 ```ts
-import { query } from '@ydbjs/query'
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient, query } from '@ydbjs/query'
 
 type Row = { id: bigint }
 
@@ -74,7 +73,7 @@ let [rows] = await sql<[Row]>`SELECT ${id} AS id`
 
 The type argument is a tuple of row types: `<[Row]>` for one result set or `<[FirstRow, SecondRow]>` for two. Each tuple entry is the type of one row in that result set. The declared types are not runtime validation of the database schema.
 
-`session.stream<Row>()` returns response parts and is available only inside a retry callback. The raw `QueryClient` from `@ydbjs/query/client` has no `execute()`, `stream()`, `do()` or `transaction()` methods. A scoped stream retains only the current response parts, transport buffers and result schemas. Its memory use depends on part size, row size and concurrent operations, rather than the total result size. `responsePartLimitBytes` is a server-side packing target, not a strict JavaScript heap limit. `summary` becomes available only after successful full consumption.
+`session.stream<Row>()` returns response parts and is available only inside a retry callback. The root `QueryClient` has no `execute()`, `stream()`, `do()` or `transaction()` methods. A scoped stream retains only the current response parts, transport buffers and result schemas. Its memory use depends on part size, row size and concurrent operations, rather than the total result size. `responsePartLimitBytes` is a server-side packing target, not a strict JavaScript heap limit. `summary` becomes available only after successful full consumption.
 
 The SDK owns the retry loop for every streaming operation. A stream does not independently replay rows; its failure reaches the surrounding retrier, which repeats the complete callback when allowed. Statement options reject `retry`, `idempotent` and `onRetry`: these belong to the callback. A failed attempt closes its streams before releasing its session. Unconsumed streams reject the callback, and executors or streams retained outside the callback cannot start further work. An early `break` cancels the RPC; a callback scope requires full consumption to succeed. `return()`, `cancel()` and async disposal also stop a pending `next()`.
 
@@ -112,13 +111,38 @@ let result = await client.retryTransaction(
 
 Commit hooks must be registered before preparation starts. A hook may execute statements, but registering another commit hook from it throws instead of silently skipping that work.
 
-A failed completion hook after confirmed commit rejects with `TransactionCompletionError` (`committed: true`), exported by `@ydbjs/query/client`. Its `cause` preserves the original hook error. With the default retry policy, a confirmed commit stays terminal even if its completion hook failed with a retryable error.
+A failed completion hook after confirmed commit rejects with `TransactionCompletionError` (`committed: true`), exported by `@ydbjs/query` and `@ydbjs/error`. Its `cause` preserves the original hook error. SDK retriers treat this error as terminal even if that cause is a retryable YDB error; this also prevents an enclosing retry scope from repeating a committed write. V7 callers that previously compared a close-hook error by identity should inspect `cause`.
 
 Caller cancellation stops waiting for application hooks even when they ignore their signal; rollback RPC cleanup uses a separate bounded budget. Cancellation after an observed successful commit also returns `TransactionCompletionError`. Other cancellation reasons retain their identity unless the reason itself is a retryable database or session error: those are wrapped in an `AbortError` with the original reason as `cause`, so an enclosing retry callback cannot mistake cancellation for a database failure.
 
 ### Ownership and retry boundaries
 
 The raw client makes callback replay explicit for both buffered and streaming queries. The tagged API supplies query handles over the same execution engine. Collect buffered results and consume each stream inside the callback that owns the session or transaction. If a callback is retried after delivering rows to application code, its next attempt starts a new query. Make external writes idempotent or keep them outside the retry boundary.
+
+The [executable example](../../examples/query-clients/src/demo.ts) demonstrates both interfaces sharing one client.
+
+The callback boundary follows YDB [Go Do/DoTx](https://github.com/ydb-platform/ydb-go-sdk/blob/229af32f876ca3e96ab962436cd670cb2e174872/QUERY.md#L8-L22): collect buffered results and consume streams inside the attempt. The executor's `execute()` always materializes results and `stream()` always returns parts, including inside a transaction.
+
+MongoDB also uses callback-bound ownership: [withSession](https://github.com/mongodb/node-mongodb-native/blob/main/src/mongo_client.ts) owns cleanup, while [withTransaction](https://github.com/mongodb/node-mongodb-native/blob/main/src/sessions.ts) can repeat its callback. The names `retrySession` and `retryTransaction` expose that replay contract directly. YDB's commit semantics differ, so MongoDB's commit retry algorithm is not copied.
+
+node-postgres separates [Promise results and streaming cursors](https://node-postgres.com/apis/cursor), but its [manual transaction pattern](https://node-postgres.com/features/transactions) leaves connection release and rollback to the application. This SDK keeps those responsibilities inside its retry callbacks. [Postgres.js's lazy Query and cursor](https://github.com/porsager/postgres/blob/411429e7bd7a3d61155ca9a70a97c111823702ea/src/query.js#L74-L163) illustrates a convenient query handle; this package keeps that convenience in the tagged API. It does not combine an EventEmitter, Promise and row stream into one raw return value; node-postgres documents the [ambiguities of that combination](https://github.com/brianc/node-postgres/blob/master/docs/pages/guides/upgrading.md). YDB response parts are not PostgreSQL portal fetches, so a cursor row-count setting would imply a guarantee the protocol does not provide.
+
+### Examples
+
+After building the workspace, use a disposable local YDB and run the [raw-client and tagged-query example](../../examples/query-clients/src/demo.ts) directly:
+
+```sh
+export YDB_CONNECTION_STRING='grpc://localhost:2136/local'
+node examples/query-clients/dist/demo.js
+```
+
+The [memory example](../../examples/query-clients/src/memory.ts) consumes a stream inside `retrySession()` and validates row count, payload length and an ID checksum without collecting rows. It reports completed payload bytes, sampled peak memory and retained memory after a final GC; there is no forced GC during consumption. Use 16 rows for 1 MiB, 16384 for 1 GiB or 65536 for 4 GiB. The optional final argument is the consumer pause per part in milliseconds (default: 1).
+
+```sh
+node --expose-gc --max-old-space-size=128 examples/query-clients/dist/memory.js 16384 1
+```
+
+Server invariants were checked in YDB 26.3.1.20 (`50df67c51b946ac2cd7f4f88d49f706cf8195116`): [Attach loss closes its session](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/grpc_services/query/rpc_attach_session.cpp#L55-L94), [commit removes the transaction](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/kqp/session_actor/kqp_session_actor.cpp#L3173-L3184), and [the RPC contract requires transaction-wide retry after an interrupted stream](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/public/api/grpc/ydb_query_v1.proto#L26-L32). Error-injection tests use a controlled gRPC peer to schedule failures that a live database cannot reproduce deterministically; integration tests exercise public entry points against real YDB.
 
 ### Quick Start
 
@@ -136,6 +160,8 @@ console.log(resultSets) // [ [ { sum: 2 } ] ]
 
 ### Parameterized Queries
 
+The SQL tag replaces interpolated values with placeholders (`$p0`, `$p1`, …) and sends each value and its YDB type in the request's parameter map. In V7, it no longer generates `DECLARE` statements. YDB 26.3.1.20 covers implicit parameter types in its [Query Service tests](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/kqp/ut/query/kqp_params_ut.cpp#L1196-L1228).
+
 ```ts
 const userId = 42n
 const userName = 'Alice'
@@ -145,12 +171,28 @@ await sql`
 `
 ```
 
-#### Named Parameters and Custom Types
+#### Named parameters
+
+For a placeholder already present in the SQL text, bind its value by name.
+
+```ts
+let id = 42n
+
+await sql`SELECT $id AS id`.parameter('id', id)
+```
+
+If your database has implicit parameter types disabled, add `DECLARE $id AS Int64;` before the `SELECT`. On YDB 26.3.1.20, `Null`, `EmptyList`, `EmptyDict` and containers such as `List<Null>` require a declaration. For an absent value or an empty list with a known element type, bind `Optional<T>` or `List<T>` with a concrete `T`. [Empty values](../value/README.md#empty-values)
+
+#### Explicit parameter types
+
+The SDK infers `Int64` for a JavaScript `bigint`. To pass an unsigned integer above the `Int64` maximum, use `Uint64` explicitly.
 
 ```ts
 import { Uint64 } from '@ydbjs/value/primitive'
-const id = new Uint64(123n)
-await sql`SELECT * FROM users WHERE id = $id`.parameter('id', id)
+
+let id = new Uint64(2n ** 63n)
+
+await sql`SELECT ${id} AS id`
 ```
 
 #### Arrays, Structs, and Table Parameters
@@ -207,6 +249,8 @@ q.on('retry', (ctx) => console.log('Retrying:', ctx))
 await q
 ```
 
+The `metadata` event receives a read-only metadata record from `@ydbjs/grpc`. Read a value with `metadata[key]`; repeated keys produce arrays, and binary values use `Uint8Array`.
+
 ### Error Handling
 
 ```ts
@@ -231,7 +275,7 @@ await sql`SELECT * FROM users`
   .withStats(StatsMode.FULL)
 ```
 
-Inside `sql.begin()` or `sql.transaction()`, set isolation and idempotency on the transaction. A statement can still set a shorter timeout and request its own query statistics.
+Inside a legacy `sql.begin()` / `sql.transaction()` callback, `isolation()` and `idempotent()` do not override the transaction options. A statement's `timeout()` still applies within the remaining outer budget, and `withStats()` still requests query statistics.
 
 ### Value Conversion and Type Safety
 
@@ -242,6 +286,32 @@ let meta = { foo: 'bar' }
 
 await sql`SELECT * FROM users WHERE meta = ${meta}`
 ```
+
+Object result rows and decoded Struct values use `Object.create(null)`, including rows returned by tagged SQL and `.raw()`. Column names such as `__proto__` and `constructor` are ordinary own properties. Use `Object.hasOwn(row, name)` to test field presence; result records do not inherit methods from `Object.prototype`. Array-mode rows and raw protobuf cells keep their respective representations.
+
+`Variant` values are available only as raw results, including when nested in containers. Use `session.execute(text, parameters, { raw: true })` or tagged SQL's `.raw()`; ordinary result conversion rejects them. Raw cells retain the protobuf `Ydb.Value`, and `QueryClient` result sets retain their schemas in `columns[].type`. The SDK does not provide typed `Variant` values or infer a selected alternative from ambiguous wire data.
+
+Query returns Temporal values for dates, timestamps and intervals. This applies to both buffered and streamed results, including values nested inside containers.
+
+```ts
+import { QueryClient, query } from '@ydbjs/query'
+
+await using client = new QueryClient(driver)
+let sql = query(client)
+let [[row]] = await sql<
+  [{ created_at: Temporal.Instant }]
+>`SELECT CurrentUtcTimestamp() AS created_at`
+console.log(row.created_at.epochNanoseconds)
+```
+
+Date and Date32 become `Temporal.PlainDate`. Datetimes and timestamps become `Temporal.Instant`, intervals become `Temporal.Duration`, and timezone datetimes and timestamps become `Temporal.ZonedDateTime`. The conversion preserves exact YDB microseconds. TzDate and TzDate32 stay typed SDK values so both the date and timezone are preserved. Raw results expose the original protobuf cells.
+
+On Node.js 22 and 24 launch the application with `node --harmony-temporal app.js`. Node.js 26 and supported Bun releases provide Temporal by default. Applications can also initialize a global polyfill before the first temporal conversion. Creating a client and querying non-temporal data work without it. See [Temporal setup](../value/README.md#temporal-setup).
+
+PlainDate parameters map to Date, Instant to Timestamp, ZonedDateTime to TzTimestamp, and Duration to Interval.
+Use explicit extended constructors for values outside those YDB ranges.
+Temporal parameters require ISO calendar dates, exact target precision and durations without calendar units; timezone constructors also require global Temporal to validate string input and reject skipped or repeated local times.
+The Drizzle adapter retains the Date and numeric representations declared by its column types.
 
 ## Query Statistics
 
@@ -283,30 +353,22 @@ Template interpolation and named parameters send values separately from SQL text
 `close()` stops accepting new query and transaction executions, waits for accepted work and its session cleanup, and releases the client's session pool. Queries and transactions already in progress may finish their retries and commit. `await using` calls `close()`.
 
 ```ts
-import { query } from '@ydbjs/query'
-import { QueryClient } from '@ydbjs/query/client'
-
-let client = new QueryClient(driver)
-let sql = query(client)
+let sql = query(driver)
 let statement = sql`SELECT 1 AS id`.execute()
-await client.close()
+await sql.close()
 let result = await statement
 ```
 
 `destroy()` immediately cancels the client's pending queries, transactions and session work, clears its pool, and prevents further execution. `using` calls `destroy()`. It does not start rollback or DeleteSession RPCs; cancelling the attach streams leaves server cleanup to YDB. A running application callback receives an aborted signal; its own asynchronous work must observe that signal to stop.
 
 ```ts
-import { query } from '@ydbjs/query'
-import { QueryClient } from '@ydbjs/query/client'
-
-using client = new QueryClient(driver)
-let sql = query(client)
+using sql = query(driver)
 let statement = sql`SELECT 1 AS id`
 let result = statement.then(
   (rows) => rows,
   (error) => error
 )
-client.destroy()
+sql.destroy()
 await result
 ```
 
@@ -340,7 +402,7 @@ Every payload starts with a `driver: DriverIdentity` field (defined in `@ydbjs/c
 | ----------------------------------- | ------- | --------------------------------------------------------------------------- |
 | `tracing:ydb:query.session.acquire` | tracing | _(none)_ — wraps each session-lease acquisition                             |
 | `tracing:ydb:query.session.create`  | tracing | _(none)_ — wraps `CreateSession` RPC + first `AttachStream` message         |
-| `tracing:ydb:query.session.delete`  | tracing | `{ sessionId, nodeId, reason, uptime }` — wraps the `DeleteSession` RPC     |
+| `tracing:ydb:query.session.delete`  | tracing | `{ sessionId, nodeId, reason, uptime }` — wraps `DeleteSession` cleanup     |
 | `ydb:query.session.pool.opened`     | publish | `{ maxSize, minSize, maxWaiters }` — once per pool, config snapshot         |
 | `ydb:query.session.pool.closed`     | publish | _(none)_                                                                    |
 | `ydb:query.session.created`         | publish | `{ sessionId, nodeId }`                                                     |
@@ -357,7 +419,7 @@ Every payload starts with a `driver: DriverIdentity` field (defined in `@ydbjs/c
 
 ### Retry hierarchy
 
-Retry-loop spans (`tracing:ydb:retry.run`, `tracing:ydb:retry.attempt`, `ydb:retry.exhausted`) come from `@ydbjs/retry` and nest correctly under `query.transaction` / `query.execute` via `AsyncLocalStorage` propagation in `tracePromise`. Subscribers see a tree like:
+Retry-loop spans (`tracing:ydb:retry.run`, `tracing:ydb:retry.attempt`, `ydb:retry.exhausted`) come from `@ydbjs/retry`. Session acquisition and statement execution belong to an attempt; `retryTransaction()` adds the outer `query.transaction` span. `AsyncLocalStorage` propagation preserves this ownership through streaming consumption:
 
 ```
 ydb.query.transaction

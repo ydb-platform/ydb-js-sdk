@@ -1,8 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { tracingChannel } from 'node:diagnostics_channel'
 
-import { query } from './index.ts'
-import { QueryClient } from './client.ts'
+import { QueryClient, query } from '@ydbjs/query'
 import { expect, test } from 'vitest'
 
 import { startClientServer } from './client.fixtures.ts'
@@ -26,7 +25,6 @@ test('ExecuteQuery RPCs inherit the query trace context without changing consume
 	using server = await startClientServer(
 		{},
 		{
-			'ydb.sdk.enable_discovery': true,
 			hooks: {
 				onCall(event) {
 					if (!event.method.endsWith('/ExecuteQuery')) return

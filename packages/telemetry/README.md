@@ -20,16 +20,18 @@ OpenTelemetry instrumentation for the YDB JavaScript SDK. Subscribes to
 - Standard `enable()` / `disable()` lifecycle via `InstrumentationBase`.
   Compatible with `registerInstrumentations()` from
   `@opentelemetry/instrumentation`.
-- W3C trace context propagation — `register()` installs a gRPC client
-  middleware that carries `traceparent` / `tracestate` (and any other
+- W3C trace context propagation — `register()` installs a Driver metadata
+  hook that carries `traceparent` / `tracestate` (and any other
   propagator registered via `propagation.setGlobalPropagator`) into
   outgoing YDB calls. See [Propagation to YDB](#propagation-to-ydb) below.
 
 ## Installation
 
 ```sh
-npm install @ydbjs/telemetry @opentelemetry/sdk-node@~0.223.2
+npm install @ydbjs/telemetry @opentelemetry/sdk-node@^0.300
 ```
+
+This version requires OpenTelemetry API 1.10 and SDK 3.x (experimental packages 0.300.x). Update your providers, processors, and exporters together; SDK 2.x providers do not support API 1.10.
 
 ## Usage
 
@@ -108,7 +110,7 @@ debugging but noise on a high-RPS service. A small custom sampler
 combined with `ParentBasedSampler` keeps the rest of the tree intact:
 
 ```ts
-import { ParentBasedSampler, type Sampler, SamplingDecision } from '@opentelemetry/sdk-trace-base'
+import { ParentBasedSampler, type Sampler, SamplingDecision } from '@opentelemetry/sdk-trace'
 
 let DROPPED = new Set(['ydb.Try', 'ydb.Transaction'])
 
@@ -379,14 +381,14 @@ state.
 
 ## Propagation to YDB
 
-`register()` installs a gRPC client middleware through `addClientMiddleware` from `@ydbjs/core`. Before each RPC the instrumentation injects the active OpenTelemetry context, including baggage. An active SDK subscriber span supplies the parent span. The globally registered propagator controls the outgoing headers.
+`register()` installs a metadata hook through `addMetadataHook` from `@ydbjs/core`. Before each RPC the instrumentation injects the active OpenTelemetry context, including baggage. An active SDK subscriber span supplies the parent span. The globally registered propagator controls the outgoing headers. Driver then supplies its mandatory YDB headers and authentication token.
 
 Register telemetry before constructing the driver. Each driver captures its registrations at construction.
 
 ```ts
 sdk.start()                 // 1. OTel SDK
 register({ /* … */ })       // 2. @ydbjs/telemetry
-let driver = new Driver(…)  // 3. YDB driver — picks up the middleware
+let driver = new Driver(…)  // 3. YDB driver — captures the metadata hook
 ```
 
 Default propagator is W3C `traceparent` / `tracestate`. Override with any
@@ -414,7 +416,7 @@ await tracer.startActiveSpan('checkout', async (span) => {
   try {
     let rows = await sql`SELECT * FROM orders WHERE id = ${orderId}`
     // Inside `startActiveSpan` callback, `context.active()` carries the new
-    // span — the propagator middleware emits a matching `traceparent`.
+    // span — the metadata hook injects a matching `traceparent`.
   } finally {
     span.end()
   }

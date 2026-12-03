@@ -1,5 +1,5 @@
-import { abortable, withResolvers } from '@ydbjs/abortable'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { abortable } from '@ydbjs/abortable'
 
 import { ServiceAccountCredentialsProvider, type ServiceAccountKey } from './service-account.js'
 
@@ -437,16 +437,18 @@ test('throws error on invalid private key format', async () => {
 		return response
 	})
 
+	// OpenSSL and BoringSSL use different error codes for malformed PEM.
 	await expect(provider.getToken(true)).rejects.toMatchObject({
-		message: expect.stringMatching(/DECODER|unsupported/i),
+		code: expect.stringMatching(/^ERR_OSSL_(UNSUPPORTED|PEM_NO_START_LINE)$/),
 	})
+	expect(global.fetch).not.toHaveBeenCalled()
 })
 
 // A gated IAM response makes cancellation during a shared exchange deterministic.
 test.for(['initiator', 'joiner'])(
 	'cancels only the %s waiting for a shared IAM exchange',
 	async (cancelledCaller, tc) => {
-		let response = withResolvers<Response>()
+		let response = Promise.withResolvers<Response>()
 		let exchangeSignal: AbortSignal | undefined
 		using fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, options) => {
 			if (!options?.signal) throw new Error('Expected an IAM exchange signal')
@@ -499,7 +501,7 @@ test('rejects an already cancelled IAM waiter without starting an exchange', asy
 
 test('bounds a shared IAM exchange and allows the next caller to retry', async (tc) => {
 	let controller = new AbortController()
-	let response = withResolvers<Response>()
+	let response = Promise.withResolvers<Response>()
 	using timeouts = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal)
 	using fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, options) => {
 		if (!options?.signal) throw new Error('Expected an IAM exchange signal')
@@ -530,7 +532,7 @@ test('bounds a shared IAM exchange and allows the next caller to retry', async (
 })
 
 test('keeps background IAM refresh independent of the cached-token caller', async (tc) => {
-	let response = withResolvers<Response>()
+	let response = Promise.withResolvers<Response>()
 	let exchangeSignal: AbortSignal | undefined
 	using fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
 		Response.json({

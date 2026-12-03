@@ -1,6 +1,6 @@
 import { expect, inject, test } from 'vitest'
 import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient } from '@ydbjs/query'
 import { toJs } from '@ydbjs/value'
 import { Tagged } from '@ydbjs/value/tagged'
 

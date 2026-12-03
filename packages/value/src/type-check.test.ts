@@ -45,9 +45,8 @@ test('schema compatibility agrees with protobuf equality for nested types', () =
 		new StructType(['a', 'b'], [new Int32Type(), new TextType()], true),
 		new StructType(['b', 'a'], [new TextType(), new Int32Type()], true)
 	)
-	let independent = types.map(
-		(type): Type =>
-			Object.create(type, { encode: { value: () => clone(Ydb.TypeSchema, type.encode()) } })
+	let independent = types.map((type): Type =>
+		Object.create(type, { encode: { value: () => clone(Ydb.TypeSchema, type.encode()) } })
 	)
 	for (let left of types) {
 		for (let right of independent) {

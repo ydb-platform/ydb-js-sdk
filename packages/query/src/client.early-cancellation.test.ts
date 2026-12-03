@@ -4,7 +4,7 @@ import { expect, test } from 'vitest'
 
 import { QueryClient, type QueryExecutor } from './client.js'
 import { startClientServer } from './client.fixtures.js'
-import { type QueryClient as SQLClient, query } from './index.js'
+import { type SQLClient, query } from './index.js'
 
 type CancellationContext = {
 	client: QueryClient

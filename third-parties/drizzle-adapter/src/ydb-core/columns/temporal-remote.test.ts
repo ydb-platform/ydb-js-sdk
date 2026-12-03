@@ -1,5 +1,7 @@
-import { fromYdb } from '@ydbjs/value'
-import { Datetime, Interval, Timestamp, Date as YdbDate } from '@ydbjs/value/primitive'
+import { runInNewContext } from 'node:vm'
+import { relations, sql } from 'drizzle-orm'
+import { fromYdb, toJs } from '@ydbjs/value'
+import { Datetime, Interval, Timestamp, Timestamp64, Date as YdbDate } from '@ydbjs/value/primitive'
 import { expect, test, vi } from 'vitest'
 
 import { drizzle } from '../../index.ts'
@@ -7,9 +9,12 @@ import {
 	date,
 	datetime,
 	dyNumber,
+	integer,
 	interval,
 	interval64,
+	text,
 	timestamp,
+	timestamp64,
 	ydbTable,
 } from '../../schema.ts'
 import { currentUtcDate, currentUtcDatetime, currentUtcTimestamp } from '../../sql.ts'
@@ -58,7 +63,7 @@ test.for(['typed', 'decoded', 'native'] as const)(
 
 test('preserves native Date identity and nullable remote fields', async () => {
 	let day = new Date('2025-01-02T00:00:00Z')
-	let stamp = new Date('2025-01-02T03:04:05.001Z')
+	let stamp = runInNewContext("new Date('2025-01-02T03:04:05.001Z')") as Date
 	let db = drizzle(async () => ({ rows: [{ day, created: stamp, elapsed: null }] }))
 	let [row] = (await db
 		.select({ day: table.day, created: table.created, elapsed: table.elapsed })
@@ -109,4 +114,68 @@ test('projects date and interval wrappers created by a separate SDK copy', async
 		})
 		.from(table)
 	expect(row).toEqual({ created: instant, elapsed: -71, amount, long })
+})
+
+test('findFirst decodes remote fields and applies the original extra decoder once', async () => {
+	let stamp = new Date('2025-01-02T03:04:05.001Z')
+	let decode = vi.fn((value: string) => value.toUpperCase())
+	let db = drizzle(
+		async () => ({
+			rows: [
+				{
+					__ydb_c0: new Timestamp(stamp),
+					__ydb_c1: null,
+					__ydb_e0: 'credit',
+				},
+			],
+		}),
+		{ schema: { ledger: table } }
+	)
+	let row = await db.query.ledger.findFirst({
+		columns: { created: true, elapsed: true },
+		extras: { label: sql<string>`'credit'`.mapWith(decode).as('kind') },
+	})
+	expect(row).toEqual({ created: stamp, elapsed: null, label: 'CREDIT' })
+	expect(decode).toHaveBeenCalledTimes(1)
+})
+
+test('joins wrapped and projected remote timestamp keys at microsecond precision', async () => {
+	let accounts = ydbTable('accounts', { key: timestamp64().notNull(), name: text().notNull() })
+	let payments = ydbTable('payments', { id: integer().notNull(), key: timestamp64().notNull() })
+	let keys = [new Timestamp64(-1002n), new Timestamp64(-1001n)]
+	let db = drizzle(
+		async (query, params) => {
+			if (query.includes('from `accounts`'))
+				return {
+					rows: keys.map((key, index) => ({
+						__ydb_c0: String(index),
+						__ydb_h0: key,
+					})),
+				}
+			expect(params.map((value) => (value as Timestamp64).value)).toEqual([-1002n, -1001n])
+			return { rows: keys.map((key, index) => ({ __ydb_c0: index, __ydb_h0: toJs(key) })) }
+		},
+		{
+			schema: {
+				accounts,
+				payments,
+				accountRelations: relations(accounts, ({ many }) => ({ payments: many(payments) })),
+				paymentRelations: relations(payments, ({ one }) => ({
+					account: one(accounts, {
+						fields: [payments.key],
+						references: [accounts.key],
+					}),
+				})),
+			},
+		}
+	)
+	await expect(
+		db.query.accounts.findMany({
+			columns: { name: true },
+			with: { payments: { columns: { id: true } } },
+		})
+	).resolves.toEqual([
+		{ name: '0', payments: [{ id: 0 }] },
+		{ name: '1', payments: [{ id: 1 }] },
+	])
 })

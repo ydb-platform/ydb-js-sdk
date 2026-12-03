@@ -2,22 +2,20 @@
 
 export type TimezonePrecision = 'date' | 'datetime' | 'timestamp'
 
-export function getTemporal(): typeof Temporal {
-	let temporal = globalThis.Temporal
-	if (!temporal)
-		throw new Error(
-			'Temporal is not available; initialize globalThis.Temporal in your application'
-		)
-	return temporal
-}
-
 function requireTemporalType(value: unknown, name: string): void {
 	if (Object.prototype.toString.call(value) !== `[object Temporal.${name}]`)
 		throw new TypeError(`Expected Temporal.${name}; convert the input explicitly`)
 }
 
 function requireISOCalendar(value: Temporal.PlainDate | Temporal.ZonedDateTime): void {
-	if (value.calendarId !== 'iso8601') throw new RangeError('YDB dates require the ISO calendar')
+	// Node.js 22 and 24 expose the calendar and time zone as objects under --harmony-temporal.
+	let calendar =
+		value.calendarId ?? (value as typeof value & { calendar: { id: string } }).calendar.id
+	if (calendar !== 'iso8601') throw new RangeError('YDB dates require the ISO calendar')
+}
+
+function zoneId(value: Temporal.ZonedDateTime): string {
+	return value.timeZoneId ?? (value as typeof value & { timeZone: { id: string } }).timeZone.id
 }
 
 function exactUnits(nanoseconds: bigint, unit: bigint, name: string): bigint {
@@ -66,6 +64,7 @@ function timezoneParts(text: string) {
 	// YDB uses historical years; Temporal uses astronomical years including zero.
 	if (year < 0) year++
 	if (/^[+-]/.test(zone!)) throw new RangeError('YDB dates require an IANA timezone')
+	let subsecond = Number((fraction ?? '').padEnd(6, '0'))
 	return {
 		year,
 		month: Number(monthText),
@@ -73,26 +72,23 @@ function timezoneParts(text: string) {
 		hour: Number(hourText ?? 0),
 		minute: Number(minuteText ?? 0),
 		second: Number(secondText ?? 0),
-		millisecond: Number((fraction ?? '').padEnd(6, '0').slice(0, 3)),
-		microsecond: Number((fraction ?? '').padEnd(6, '0').slice(3)),
+		millisecond: Math.floor(subsecond / 1000),
+		microsecond: subsecond % 1000,
 		timeZone: zone!,
 		fraction,
 		hasTime: hourText !== undefined,
 	}
 }
 
-function timezoneDate(
-	parts: ReturnType<typeof timezoneParts>,
-	temporal: typeof Temporal
-): Temporal.ZonedDateTime {
-	return temporal.ZonedDateTime.from(parts, { disambiguation: 'reject', overflow: 'reject' })
+function timezoneDate(parts: ReturnType<typeof timezoneParts>): Temporal.ZonedDateTime {
+	return Temporal.ZonedDateTime.from(parts, { disambiguation: 'reject', overflow: 'reject' })
 }
 
-export function parseTimezoneDate(text: string, temporal: typeof Temporal): Temporal.ZonedDateTime {
+export function parseTimezoneDate(text: string): Temporal.ZonedDateTime {
 	let parts = timezoneParts(text)
 	if (!parts.hasTime)
 		throw new TypeError('YDB timezone dates without time have no Temporal equivalent')
-	return timezoneDate(parts, temporal)
+	return timezoneDate(parts)
 }
 
 export function timezoneText(
@@ -121,7 +117,7 @@ export function timezoneText(
 						fractionalSecondDigits: precision === 'timestamp' ? 6 : 0,
 					})
 		let year = value.year <= 0 ? value.year - 1 : value.year
-		text = iso.replace(/^[+-]?\d+/, String(year)) + ',' + value.timeZoneId
+		text = iso.replace(/^[+-]?\d+/, String(year)) + ',' + zoneId(value)
 	}
 	let parts = timezoneParts(text)
 	if (
@@ -130,7 +126,7 @@ export function timezoneText(
 	) {
 		throw new TypeError(`Timezone ${precision} has incompatible time fields`)
 	}
-	let date = timezoneDate(parts, getTemporal())
+	let date = timezoneDate(parts)
 	if (
 		typeof value !== 'string' &&
 		precision !== 'date' &&
@@ -142,5 +138,5 @@ export function timezoneText(
 	let max = extended ? 4_611_669_811_199_999_999n : 4_291_747_199_999_999n
 	if (microseconds < min || microseconds > max)
 		throw new RangeError(`Timezone ${precision} is outside the YDB range`)
-	return text.slice(0, text.lastIndexOf(',') + 1) + date.timeZoneId
+	return text.slice(0, text.lastIndexOf(',') + 1) + zoneId(date)
 }

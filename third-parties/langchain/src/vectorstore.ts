@@ -1,15 +1,16 @@
 import { Driver, type DriverOptions, kRegisterLibrary } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
-import { identifier } from '@ydbjs/query'
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient, identifier } from '@ydbjs/query'
 import { Uint64 } from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
+import type { Callbacks } from '@langchain/core/callbacks/manager'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 import { VectorStore } from '@langchain/core/vectorstores'
 import { Document } from '@langchain/core/documents'
 
 import pkg from '../package.json' with { type: 'json' }
 
-import { escJsonPathKey, vectorToBytes } from './encoding.js'
+import { escJsonPathKey } from './encoding.js'
 import {
 	YDBVectorStoreArgumentError,
 	YDBVectorStoreConfigError,
@@ -96,7 +97,7 @@ export interface YDBVectorStoreBaseConfig {
 	 */
 	dropExistingTable?: boolean
 	/**
-	 * Number of documents flushed per `UPSERT` batch in {@link YDBVectorStore.addVectors}.
+	 * Maximum documents per embedding request and `UPSERT` batch.
 	 * Must be a positive integer. Defaults to `32`.
 	 */
 	batchSize?: number
@@ -153,13 +154,21 @@ export type YDBVectorStoreIndexOptions =
 	  }
 
 /**
- * Pass either a pre-built Driver (you manage its lifecycle) or a connection
- * string (the store creates and owns the Driver; `await store.close()` when done).
+ * Supply a shared QueryClient, an existing Driver, or a connection string.
+ * The store closes only the client and driver it creates.
  */
 export type YDBVectorStoreDriverOptions =
 	| {
+			/** Borrow an existing QueryClient and its session pool. */
+			queryClient: QueryClient
+			driver?: never
+			connectionString?: never
+			driverOptions?: never
+	  }
+	| {
 			/** A ready-to-use Driver instance from `@ydbjs/core`. */
 			driver: Driver
+			queryClient?: never
 			connectionString?: never
 			driverOptions?: never
 	  }
@@ -171,12 +180,18 @@ export type YDBVectorStoreDriverOptions =
 			connectionString: string
 			/** Additional Driver options (auth, TLS, …). */
 			driverOptions?: DriverOptions
+			queryClient?: never
 			driver?: never
 	  }
 
 export type YDBVectorStoreConfig = YDBVectorStoreBaseConfig &
 	YDBVectorStoreIndexOptions &
 	YDBVectorStoreDriverOptions
+
+export type YDBVectorStoreQueryClientConfig = Extract<
+	YDBVectorStoreConfig,
+	{ queryClient: QueryClient }
+>
 
 /**
  * Config for {@link YDBVectorStore.fromExistingTable}. Like
@@ -193,15 +208,6 @@ export type YDBVectorStoreExistingTableConfig = Omit<
 } & YDBVectorStoreIndexOptions &
 	YDBVectorStoreDriverOptions
 
-/** Reuse the application QueryClient and its session pool. The application owns the client. */
-export type YDBVectorStoreQueryClientConfig = YDBVectorStoreBaseConfig &
-	YDBVectorStoreIndexOptions & {
-		queryClient: QueryClient
-		driver?: never
-		connectionString?: never
-		driverOptions?: never
-	}
-
 /**
  * Metadata filter for similarity search.
  *
@@ -217,7 +223,7 @@ export type YDBVectorStoreQueryClientConfig = YDBVectorStoreBaseConfig &
  */
 export type YDBFilter = Record<string, string>
 
-/** IDs supplied by LangChain indexing take precedence over each document's id. */
+/** IDs supplied here take precedence over document IDs. */
 export interface YDBVectorStoreAddOptions {
 	ids?: string[]
 }
@@ -233,6 +239,12 @@ export type YDBVectorStoreDeleteParams = {
 }
 
 function quotedName(name: string): string {
+	if (typeof name !== 'string' || name.length === 0) {
+		throw new YDBVectorStoreConfigError(
+			'Table, column and index names must be non-empty strings.'
+		)
+	}
+
 	return identifier(name).toString()
 }
 
@@ -244,18 +256,36 @@ function assertSameLength(nameA: string, lenA: number, nameB: string, lenB: numb
 	}
 }
 
-function explicitIds(ids: string[] | undefined, documentCount: number): string[] | undefined {
-	if (ids === undefined) return undefined
+function validateIds(ids: string[]): void {
 	if (!Array.isArray(ids)) {
 		throw new YDBVectorStoreArgumentError('ids must be an array of non-empty strings.')
 	}
-	assertSameLength('ids', ids.length, 'documents', documentCount)
-	return Array.from(ids, (id) => {
+
+	for (let id of ids) {
 		if (typeof id !== 'string' || id.length === 0) {
 			throw new YDBVectorStoreArgumentError('ids must be an array of non-empty strings.')
 		}
-		return id
+	}
+}
+
+function documentIds(documents: Document[], options: YDBVectorStoreAddOptions): string[] {
+	if (options.ids !== undefined) {
+		validateIds(options.ids)
+		assertSameLength('ids', options.ids.length, 'documents', documents.length)
+
+		return options.ids.slice()
+	}
+
+	let ids = documents.map((document) => {
+		if (document.id === undefined) {
+			return crypto.randomUUID()
+		}
+
+		return document.id
 	})
+	validateIds(ids)
+
+	return ids
 }
 
 function assertPositiveInteger(option: string, value: number): void {
@@ -286,6 +316,10 @@ class YDBVectorIndexConfig {
 	readonly treeSearchTopSize: number
 
 	constructor(opts: YDBVectorStoreIndexOptions) {
+		if (opts.indexEnabled !== undefined && typeof opts.indexEnabled !== 'boolean') {
+			throw new YDBVectorStoreConfigError('indexEnabled must be a boolean.')
+		}
+
 		if (opts.indexEnabled) {
 			this.enabled = true
 			this.name = quotedName(opts.indexName ?? 'langchain_vector_index')
@@ -299,6 +333,18 @@ class YDBVectorIndexConfig {
 			assertPositiveInteger('indexConfigClusters', this.clusters)
 			assertPositiveInteger('indexTreeSearchTopSize', this.treeSearchTopSize)
 		} else {
+			if (
+				opts.indexName !== undefined ||
+				opts.indexVectorDimension !== undefined ||
+				opts.indexConfigLevels !== undefined ||
+				opts.indexConfigClusters !== undefined ||
+				opts.indexTreeSearchTopSize !== undefined
+			) {
+				throw new YDBVectorStoreConfigError(
+					'Vector index options require indexEnabled: true.'
+				)
+			}
+
 			this.enabled = false
 			this.name = 'langchain_vector_index'
 			this.levels = 2
@@ -324,7 +370,7 @@ export class YDBVectorStore extends VectorStore {
 	declare FilterType: YDBFilter
 
 	#client: QueryClient
-	#ownsClient = true
+	#ownsClient: boolean
 	#ownedDriver?: Driver
 	#tableReady: Promise<void> | undefined
 	#pendingDrop: Promise<void> | undefined
@@ -346,10 +392,7 @@ export class YDBVectorStore extends VectorStore {
 		return 'ydb'
 	}
 
-	constructor(
-		embeddings: EmbeddingsInterface,
-		config: YDBVectorStoreConfig | YDBVectorStoreQueryClientConfig
-	) {
+	constructor(embeddings: EmbeddingsInterface, config: YDBVectorStoreConfig) {
 		super(embeddings, config)
 
 		this.#table = quotedName(config.table ?? 'langchain_vectors')
@@ -360,9 +403,15 @@ export class YDBVectorStore extends VectorStore {
 			metadata: quotedName(config.columnMap?.metadata ?? 'metadata'),
 		}
 
+		if (new Set(Object.values(this.#columnMap)).size !== 4) {
+			throw new YDBVectorStoreConfigError('Column names must be distinct.')
+		}
+
 		this.#strategy = config.strategy ?? YDBSearchStrategy.CosineSimilarity
-		// The UDF name and index strategy are embedded in YQL.
-		if (!Object.hasOwn(INDEX_STRATEGY_DDL, this.#strategy)) {
+		if (
+			typeof this.#strategy !== 'string' ||
+			!Object.hasOwn(INDEX_STRATEGY_DDL, this.#strategy)
+		) {
 			throw new YDBVectorStoreConfigError(
 				`Unknown search strategy: "${this.#strategy}". Valid values: ${Object.keys(INDEX_STRATEGY_DDL).join(', ')}.`
 			)
@@ -370,7 +419,6 @@ export class YDBVectorStore extends VectorStore {
 
 		this.#batchSize = config.batchSize ?? 32
 		assertPositiveInteger('batchSize', this.#batchSize)
-
 		this.#indexConfig = new YDBVectorIndexConfig(config)
 
 		if (
@@ -379,26 +427,39 @@ export class YDBVectorStore extends VectorStore {
 		) {
 			throw new YDBVectorStoreConfigError('dropExistingTable must be a boolean.')
 		}
+
 		this.#dropExistingTable = config.dropExistingTable ?? false
 
-		if ('driver' in config && config.driver !== undefined) {
-			this.#client = new QueryClient(config.driver)
-		} else if ('connectionString' in config && config.connectionString) {
-			this.#ownedDriver = new Driver(config.connectionString, config.driverOptions)
-			this.#client = new QueryClient(this.#ownedDriver)
-		} else if ('queryClient' in config && config.queryClient) {
-			if (config.driverOptions !== undefined || config.connectionString !== undefined) {
-				throw new YDBVectorStoreConfigError(
-					'Pass the borrowed queryClient without connection options.'
-				)
-			}
-			this.#client = config.queryClient
-			this.#ownsClient = false
-		} else {
+		let { queryClient, driver, connectionString, driverOptions } = config
+		if (
+			[queryClient, driver, connectionString].filter((source) => {
+				return source !== undefined
+			}).length !== 1
+		) {
 			throw new YDBVectorStoreConfigError(
-				'Either `driver` or a non-empty `connectionString` must be provided. To borrow an existing pool, pass `queryClient`.'
+				'Provide exactly one of queryClient, driver, or connectionString.'
 			)
 		}
+
+		if (driverOptions !== undefined && connectionString === undefined) {
+			throw new YDBVectorStoreConfigError('driverOptions requires a connectionString.')
+		}
+
+		this.#ownsClient = queryClient === undefined
+
+		if (queryClient) {
+			this.#client = queryClient
+		} else if (driver) {
+			this.#client = new QueryClient(driver)
+		} else if (typeof connectionString === 'string' && connectionString.trim()) {
+			this.#ownedDriver = new Driver(connectionString, driverOptions)
+			this.#client = new QueryClient(this.#ownedDriver)
+		} else {
+			throw new YDBVectorStoreConfigError(
+				'Provide a queryClient, driver, or a non-empty connectionString.'
+			)
+		}
+
 		// A borrowed driver can be from a different installed copy of core.
 		this.#client.driver[kRegisterLibrary]?.('@ydbjs/langchain', pkg.version)
 	}
@@ -453,66 +514,152 @@ export class YDBVectorStore extends VectorStore {
 	 *
 	 * @param vectors - Embedding vectors, one per document (same order).
 	 * @param documents - Documents to store.
-	 * @param options - Optional IDs in document order, taking precedence over Document.id.
 	 * @returns The ID of every inserted/updated document (same order as input).
 	 */
 	async addVectors(
-		vectors: (number[] | Float32Array)[],
+		vectors: ArrayLike<number>[],
 		documents: Document[],
-		options?: YDBVectorStoreAddOptions
+		options: YDBVectorStoreAddOptions = {}
 	): Promise<string[]> {
+		this.#assertOpen()
 		assertSameLength('vectors', vectors.length, 'documents', documents.length)
-		let ids =
-			explicitIds(options?.ids, documents.length) ??
-			documents.map((doc) => doc.id ?? crypto.randomUUID())
-
-		if (vectors.length === 0) return []
-
-		await this.#ensureTable()
-
-		let { id, document, embedding, metadata } = this.#columnMap
-		let text = `UPSERT INTO ${this.#table} (${id}, ${document}, ${embedding}, ${metadata})
-			SELECT id, document, embedding, CAST(metadata AS Json) FROM AS_TABLE($batch)`
+		let ids = documentIds(documents, options)
+		this.#validateDimensions(vectors)
 
 		for (let i = 0; i < vectors.length; i += this.#batchSize) {
-			let batch = documents.slice(i, i + this.#batchSize).map((d, j) => {
-				return {
-					id: ids[i + j]!,
-					document: d.pageContent,
-					metadata: JSON.stringify(d.metadata ?? {}),
-					embedding: vectorToBytes(vectors[i + j]!),
-				}
-			})
-
-			// Batches are sent sequentially to avoid overwhelming the server.
 			// oxlint-disable-next-line no-await-in-loop
-			await this.#client.retrySession((session) => session.execute(text, { batch }))
+			await this.#writeBatch(
+				vectors.slice(i, i + this.#batchSize),
+				documents.slice(i, i + this.#batchSize),
+				ids.slice(i, i + this.#batchSize)
+			)
 		}
 
 		return ids
 	}
 
+	#validateDimensions(
+		vectors: ArrayLike<number>[],
+		dimension = this.#indexConfig.vectorDimension
+	): number | undefined {
+		for (let vector of vectors) {
+			let length = vector?.length
+
+			if (typeof length !== 'number') {
+				throw new YDBVectorStoreArgumentError(
+					'Each vector must have an array-like numeric length.'
+				)
+			}
+
+			if (!Number.isSafeInteger(length) || length < 1) {
+				throw new YDBVectorStoreArgumentError(
+					'Vector dimension must be a positive integer.'
+				)
+			}
+
+			dimension ??= length
+
+			if (length !== dimension) {
+				throw new YDBVectorStoreArgumentError(
+					`Expected a vector with ${dimension} dimensions, got ${length}.`
+				)
+			}
+
+			for (let index = 0; index < length; index++) {
+				if (!Number.isFinite(vector[index])) {
+					throw new YDBVectorStoreArgumentError(
+						`Vector coordinate ${index} must be finite.`
+					)
+				}
+			}
+		}
+
+		return dimension
+	}
+
+	async #writeBatch(
+		vectors: ArrayLike<number>[],
+		documents: Document[],
+		ids: string[]
+	): Promise<void> {
+		let batch = documents.map((doc, i) => {
+			return {
+				id: ids[i]!,
+				document: doc.pageContent,
+				metadata: JSON.stringify(doc.metadata ?? {}),
+				embedding: new Float32Vector(vectors[i]!),
+			}
+		})
+
+		await this.#ensureTable()
+		let { id, document, embedding, metadata } = this.#columnMap
+		let text = `UPSERT INTO ${this.#table} (${id}, ${document}, ${embedding}, ${metadata})
+			SELECT id, document, embedding, CAST(metadata AS Json) FROM AS_TABLE($batch)`
+
+		await this.#client.retrySession((session) => {
+			return session.execute(text, { batch })
+		})
+	}
+
 	/**
-	 * Embed and store documents.
-	 *
-	 * Embeds each document's `pageContent` with the configured embeddings model,
-	 * then delegates to {@link addVectors}. Each YDB write batch commits separately.
-	 * Supply stable IDs when retrying a call after a partial write.
-	 *
-	 * @param documents - Documents to embed and store.
-	 * @param options - Optional IDs in document order, taking precedence over Document.id.
-	 * @returns The ID of every inserted/updated document (same order as input).
+	 * Embed and upsert documents in batches of at most `batchSize`.
+	 * Each batch commits separately; completed batches remain if a later batch fails.
+	 * IDs are resolved once, before embedding. Supply stable IDs when retrying a failed call.
 	 */
 	async addDocuments(
 		documents: Document[],
-		options?: YDBVectorStoreAddOptions
+		options: YDBVectorStoreAddOptions = {}
 	): Promise<string[]> {
-		let ids = explicitIds(options?.ids, documents.length)
-		let texts = documents.map((d) => d.pageContent)
-		let vectors = await this.embeddings.embedDocuments(texts)
-		return ids === undefined
-			? this.addVectors(vectors, documents)
-			: this.addVectors(vectors, documents, { ids })
+		this.#assertOpen()
+		let ids = documentIds(documents, options)
+		let dimension = this.#indexConfig.vectorDimension
+
+		for (let i = 0; i < documents.length; i += this.#batchSize) {
+			let batch = documents.slice(i, i + this.#batchSize)
+			// oxlint-disable-next-line no-await-in-loop
+			let vectors = await this.embeddings.embedDocuments(
+				batch.map((doc) => {
+					return doc.pageContent
+				})
+			)
+			assertSameLength('vectors', vectors.length, 'documents', batch.length)
+			dimension = this.#validateDimensions(vectors, dimension)
+			// oxlint-disable-next-line no-await-in-loop
+			await this.#writeBatch(vectors, batch, ids.slice(i, i + this.#batchSize))
+		}
+
+		return ids
+	}
+
+	override async similaritySearch(
+		query: string,
+		k = 4,
+		filter?: this['FilterType'],
+		callbacks?: Callbacks
+	): Promise<Document[]> {
+		let results = await this.similaritySearchWithScore(query, k, filter, callbacks)
+
+		return results.map(([document]) => {
+			return document
+		})
+	}
+
+	override async similaritySearchWithScore(
+		query: string,
+		k = 4,
+		filter?: this['FilterType'],
+		_callbacks?: Callbacks
+	): Promise<[Document, number][]> {
+		this.#assertOpen()
+		assertNonNegativeInteger('k', k)
+
+		if (k === 0) {
+			return []
+		}
+
+		let vector = await this.embeddings.embedQuery(query)
+
+		return this.#searchVector(vector, k, filter)
 	}
 
 	/**
@@ -526,14 +673,27 @@ export class YDBVectorStore extends VectorStore {
 	 *   descending for similarity strategies, ascending for distance strategies.
 	 */
 	async similaritySearchVectorWithScore(
-		query: number[] | Float32Array,
+		query: ArrayLike<number>,
 		k: number,
 		filter?: this['FilterType']
 	): Promise<[Document, number][]> {
-		assertNonNegativeInteger('k', k)
 		this.#assertOpen()
+		return this.#searchVector(query, k, filter)
+	}
 
-		let { id, document, embedding, metadata } = this.#columnMap
+	async #searchVector(
+		query: ArrayLike<number>,
+		k: number,
+		filter: this['FilterType'] | undefined
+	): Promise<[Document, number][]> {
+		assertNonNegativeInteger('k', k)
+
+		if (k === 0) {
+			return []
+		}
+
+		this.#validateDimensions([query])
+
 		let entries = Object.entries(filter ?? {})
 		if (entries.length && this.#indexConfig.enabled) {
 			throw new YDBVectorStoreOperationError(
@@ -541,14 +701,16 @@ export class YDBVectorStore extends VectorStore {
 			)
 		}
 
-		let parameters: Record<string, Uint64 | Uint8Array | string> = {
-			vector: vectorToBytes(query),
-			k: new Uint64(BigInt(k)),
-		}
+		let { id, document, embedding, metadata } = this.#columnMap
 		let conditions = entries.map(([key, value], i) => {
-			parameters['filter' + i] = value
+			if (typeof value !== 'string') {
+				throw new YDBVectorStoreArgumentError('Metadata filter values must be strings.')
+			}
+
 			return `JSON_VALUE(${metadata}, '$.${escJsonPathKey(key)}') = $filter${i}`
 		})
+
+		let vector = new Float32Vector(query)
 		let index = this.#indexConfig
 		let pragma = index.enabled
 			? `PRAGMA ydb.KMeansTreeSearchTopSize = "${index.treeSearchTopSize}";`
@@ -565,26 +727,44 @@ export class YDBVectorStore extends VectorStore {
 		type SearchResultRow = {
 			id: string
 			document: string
+			// Json column — string when the driver returns raw text, parsed value otherwise.
 			metadata: string | Record<string, unknown> | null
-			score: number
+			score: number | null
 		}
-		await this.#ensureTable()
-		let { resultSets } = await this.#client.retrySession((session) =>
-			session.execute<[SearchResultRow]>(text, parameters)
-		)
-		let rows = resultSets[0]?.rows ?? []
 
-		return rows.map((row) => [
-			new Document({
-				id: row.id,
-				pageContent: row.document,
-				metadata:
-					typeof row.metadata === 'string'
-						? JSON.parse(row.metadata)
-						: (row.metadata ?? {}),
-			}),
-			Number(row.score),
-		])
+		await this.#ensureTable()
+
+		let { resultSets } = await this.#client.retrySession({ idempotent: true }, (session) => {
+			let parameters: Record<string, Uint64 | Float32Vector | string> = {
+				vector,
+				k: new Uint64(BigInt(k)),
+			}
+
+			entries.forEach(([, value], i) => {
+				parameters['filter' + i] = value
+			})
+
+			return session.execute<[SearchResultRow]>(text, parameters)
+		})
+
+		return (resultSets[0]?.rows ?? []).map((row) => {
+			if (typeof row.score !== 'number' || !Number.isFinite(row.score)) {
+				throw new YDBVectorStoreOperationError(
+					'YDB returned an invalid vector score; check the stored vector format and dimensions.'
+				)
+			}
+			return [
+				new Document({
+					id: row.id,
+					pageContent: row.document,
+					metadata:
+						typeof row.metadata === 'string'
+							? JSON.parse(row.metadata)
+							: (row.metadata ?? {}),
+				}),
+				row.score,
+			]
+		})
 	}
 
 	/**
@@ -600,6 +780,9 @@ export class YDBVectorStore extends VectorStore {
 	override async delete(params: YDBVectorStoreDeleteParams): Promise<void> {
 		if (params.deleteAll !== undefined && typeof params.deleteAll !== 'boolean') {
 			throw new YDBVectorStoreArgumentError('deleteAll must be a boolean.')
+		}
+		if (params.ids !== undefined) {
+			validateIds(params.ids)
 		}
 		if (params.deleteAll === true) {
 			await this.#ensureTable()
@@ -689,23 +872,11 @@ export class YDBVectorStore extends VectorStore {
 
 	/** Drain the session pool if the store created it, then close any owned driver. */
 	close(): Promise<void> {
-		if (this.#closing) return this.#closing
-		if (!this.#ownsClient) return (this.#closing = Promise.resolve())
-
-		this.#closing = Promise.resolve()
-			.then(async () => {
-				try {
-					return await this.#client.close()
-				} finally {
-					this.#ownedDriver?.close()
-				}
-			})
-			.catch((error: unknown) => {
-				// In v6 a call made after cleanup has finished is a successful no-op.
-				this.#closing = Promise.resolve()
-				throw error
-			})
-		return this.#closing
+		return (this.#closing ??= this.#ownsClient
+			? this.#client.close().finally(() => {
+					return this.#ownedDriver?.close()
+				})
+			: Promise.resolve())
 	}
 
 	[Symbol.asyncDispose](): Promise<void> {
@@ -726,7 +897,7 @@ export class YDBVectorStore extends VectorStore {
 		texts: string[],
 		metadatas: object | object[],
 		embeddings: EmbeddingsInterface,
-		config: YDBVectorStoreConfig | YDBVectorStoreQueryClientConfig
+		config: YDBVectorStoreConfig
 	): Promise<YDBVectorStore> {
 		let docs = texts.map(
 			(text, i) =>
@@ -749,11 +920,13 @@ export class YDBVectorStore extends VectorStore {
 	static override async fromDocuments(
 		docs: Document[],
 		embeddings: EmbeddingsInterface,
-		config: YDBVectorStoreConfig | YDBVectorStoreQueryClientConfig
+		config: YDBVectorStoreConfig
 	): Promise<YDBVectorStore> {
 		let store = new YDBVectorStore(embeddings, config)
+
 		try {
 			await store.addDocuments(docs)
+
 			return store
 		} catch (error) {
 			try {
@@ -784,16 +957,17 @@ export class YDBVectorStore extends VectorStore {
 	 */
 	static fromExistingTable(
 		embeddings: EmbeddingsInterface,
-		config:
-			| YDBVectorStoreExistingTableConfig
-			| (YDBVectorStoreQueryClientConfig & { table: string; dropExistingTable?: never })
+		config: YDBVectorStoreExistingTableConfig
 	): YDBVectorStore {
-		let store = new YDBVectorStore(embeddings, config)
-		store.#markInitialized()
-		return store
-	}
+		if (!config.table || config.dropExistingTable !== undefined) {
+			throw new YDBVectorStoreConfigError(
+				'fromExistingTable requires a table and forbids dropExistingTable.'
+			)
+		}
 
-	#markInitialized(): void {
-		this.#tableReady = Promise.resolve()
+		let store = new YDBVectorStore(embeddings, config)
+		store.#tableReady = Promise.resolve()
+
+		return store
 	}
 }

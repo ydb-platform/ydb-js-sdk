@@ -2,20 +2,21 @@ import type { Driver } from '@ydbjs/core'
 import { isRetryableError } from '@ydbjs/retry'
 
 import {
-	QueryClient as ExecutionClient,
 	type OperationOptions,
+	QueryClient,
 	type QueryClientOptions,
 	type QueryExecutor,
 	type Transaction,
 	type TransactionOptions,
 } from './client.js'
 import { Query } from './query.js'
+import type { ResultTypes } from './result.js'
 import { ctx } from './ctx.js'
 import { Fragment, UnsafeString, fragment, identifier, join, unsafe, yql } from './yql.js'
 
 export type QueryOptions = QueryClientOptions
 
-export type SQL = <T extends any[] = unknown[], P extends any[] = unknown[]>(
+export type SQL = <T extends ResultTypes = ResultTypes, P extends any[] = unknown[]>(
 	strings: string | TemplateStringsArray,
 	...values: P
 ) => Query<T>
@@ -41,14 +42,17 @@ interface TransactionContextCallback<T> {
 	(tx: TX, signal: AbortSignal): Promise<T>
 }
 
-export interface QueryClient extends SQL, AsyncDisposable {
+export interface SQLClient extends SQL, AsyncDisposable, Disposable {
+	close(): Promise<void>
+	destroy(): void
+
 	// unsafe<T extends any[] = unknown[], P extends { toString(): string }[] = []>(
 	// 	strings: string | TemplateStringsArray,
 	// 	...values: P
 	// ): Query<T>
 
 	do<T = unknown>(fn: SessionContextCallback<T>): Promise<T>
-	do<T = unknown>(options: any, fn: SessionContextCallback<T>): Promise<T>
+	do<T = unknown>(options: OperationOptions, fn: SessionContextCallback<T>): Promise<T>
 
 	begin<T = unknown>(fn: TransactionContextCallback<T>): Promise<T>
 	begin<T = unknown>(
@@ -78,7 +82,7 @@ export interface QueryClient extends SQL, AsyncDisposable {
 
 	/**
 	 * Create a composable {@link Fragment} from a tagged template. A fragment is
-	 * not executable — splice it into another query or {@link QueryClient.join}
+	 * not executable — splice it into another query or {@link SQLClient.join}
 	 * to build dynamic SQL while keeping values bound as parameters.
 	 *
 	 * @example ```ts
@@ -109,16 +113,15 @@ export interface QueryClient extends SQL, AsyncDisposable {
 	join(fragments: readonly Fragment[], separator?: Fragment | string): Fragment
 }
 
-export function query(driver: Driver, options?: QueryOptions): QueryClient
-export function query(client: ExecutionClient): QueryClient
-export function query(source: Driver | ExecutionClient, clientOptions?: QueryOptions): QueryClient {
-	if (source instanceof ExecutionClient && clientOptions !== undefined)
+export function query(driver: Driver, options?: QueryOptions): SQLClient
+export function query(client: QueryClient): SQLClient
+export function query(source: Driver | QueryClient, clientOptions?: QueryOptions): SQLClient {
+	if (source instanceof QueryClient && clientOptions !== undefined)
 		throw new TypeError('Configure options on QueryClient before passing it to query()')
-	let client =
-		source instanceof ExecutionClient ? source : new ExecutionClient(source, clientOptions)
+	let client = source instanceof QueryClient ? source : new QueryClient(source, clientOptions)
 
 	function executorSQL(executor?: QueryExecutor): SQL {
-		return function <T extends any[] = unknown[], P extends any[] = unknown[]>(
+		return function <T extends ResultTypes = ResultTypes, P extends any[] = unknown[]>(
 			strings: string | TemplateStringsArray,
 			...values: P
 		): Query<T> {
@@ -217,3 +220,23 @@ export {
 	SessionPoolFullError,
 	SessionPoolClosedError,
 } from './session-pool.js'
+
+export { QueryClient } from './client.js'
+export { TransactionCompletionError } from '@ydbjs/error'
+export type {
+	QueryClientOptions,
+	QueryParameters,
+	QueryExecutor,
+	QueryResult,
+	ResultSet,
+	ResultTypes,
+	QueryPart,
+	QuerySummary,
+	QueryStream,
+	StatementOptions,
+	TransactionStatementOptions,
+	OperationOptions,
+	TransactionOptions,
+	Transaction,
+	Isolation,
+} from './client.js'

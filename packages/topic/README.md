@@ -7,7 +7,6 @@ High‑level, type‑safe clients for YDB Topics (publish–subscribe message st
 ## Migrating from writer2
 
 Import `TopicWriter` from `@ydbjs/topic` and pass the producer name as `producer`.
-The deprecated `@ydbjs/topic/writer2` entry resolves to the same constructor and accepts the legacy `producerId` option.
 Await `writer.flush()` for the acknowledged sequence number.
 
 ## Features
@@ -24,7 +23,7 @@ Await `writer.flush()` for the acknowledged sequence number.
 npm install @ydbjs/topic
 ```
 
-Requires Node.js >= 20.19.
+Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 
 Contributing? The internal state machines are mapped in [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -93,8 +92,8 @@ await using writer = createTopicWriter(driver, {
 
 - `topic`: `string | TopicReaderSource | TopicReaderSource[]` — topic path or detailed sources
 - `consumer`: `string` — consumer name
-- `codecMap?`: `Map<Codec | number, CompressionCodec>` — custom codecs for decompression
-- `maxBufferBytes?`: `bigint` — internal buffer cap (default ~4 MiB)
+- `codecMap?`: `Map<Codec | number, CompressionCodec>` — custom codecs for decompression (built-ins: RAW, GZIP, ZSTD)
+- `maxBufferBytes?`: `bigint` — read-credit budget shared with buffered responses across reconnects (default 8 MiB); an oversized message may exceed it
 - `updateTokenIntervalMs?`: `number` — auth token refresh interval (default 60000)
 - `gracefulShutdownTimeoutMs?`: `number` — force-close deadline for graceful `close()` before pending commits are dropped (default 30000)
 - `recoveryWindowMs?`: `number` — terminal reconnect window; unbounded by default (reconnect forever, waiting for the server/topic), pass a finite ms value to bound it
@@ -103,6 +102,10 @@ await using writer = createTopicWriter(driver, {
 - `onPartitionSessionStart?`: hook to adjust read/commit offsets per session
 - `onPartitionSessionStop?`: on a graceful stop runs while the session is still committable and is awaited before the stop response — the last chance to commit processed offsets; on a forced stop or end-of-partition it is informational
 - `onCommittedOffset?`: observe every server-confirmed commit advance (commit acks, stop watermarks, offset overrides)
+
+`reader.bufferedBytes` exposes the server-accounted bytes currently retained by the reader and not yet fully delivered through `read()`.
+
+Buffered messages remain encoded until `read()` selects them for delivery. `maxBufferBytes` limits server read credit, not decompressed memory or RSS; use `read({ limit })` to bound the number of messages decoded for one batch. A clean `close()` preserves the unread tail. `destroy()` synchronously stops the reader transport and timers, rejects pending operations, and discards unread data; the reader cannot be reused. Terminal errors also discard unread data. Decoding errors surface when the affected message is read.
 
 TopicReaderSource supports partition filters and time‑based selectors:
 
@@ -117,15 +120,13 @@ const source = {
 }
 ```
 
-Buffered messages remain encoded until `read()` selects them for delivery. `maxBufferBytes` limits server read credit, not decompressed memory or RSS; use `read({ limit })` to bound the number of messages decoded for one batch. A clean `close()` preserves the unread tail. `destroy()` synchronously stops the reader transport and timers, rejects pending operations, and discards unread data; the reader cannot be reused. Terminal errors also discard unread data. Decoding errors surface when the affected message is read.
-
 ### Reading and committing
 
 ```ts
 const t = topic(driver)
 await using reader = t.createReader({ topic: source, consumer: 'svc-a' })
 
-for await (const batch of reader.read({ limit: 100, waitMs: 1000 })) {
+for await (const batch of reader.read({ limit: 100, batchWindowMs: 1000 })) {
   if (!batch.length) continue // periodic empty batches when no data
 
   // Handle messages
@@ -135,9 +136,11 @@ for await (const batch of reader.read({ limit: 100, waitMs: 1000 })) {
 }
 ```
 
-Always handle the promise returned by `reader.commit()`. Commit the processed batch together. `onCommittedOffset` observes confirmed offsets.
+`commit()` calls made synchronously in the same JavaScript turn are combined into one microtask batch and return the same promise. This keeps per-message concurrent processing efficient without allocating one public promise or sending one request per message. Passing the whole processed batch remains the clearest option. Awaiting every individual `commit(message)` before issuing the next one intentionally waits for a server round trip each time.
 
-`commit()` calls made synchronously in the same JavaScript turn are combined into one microtask batch and return the same promise. The first supplied message for each partition extends the v6 commit cursor through its offset. Committing only the last message of a consecutive batch therefore acknowledges earlier messages in that batch.
+Always handle the returned promise. Ignoring it can surface a commit failure as an unhandled rejection; use `onCommittedOffset` as an observer, not as a replacement for error handling.
+
+Commit semantics: each message acknowledges its own offset range (plus any server-side offset hole immediately preceding it — retention gaps and `readFrom` skips). A message you deliberately leave uncommitted is never covered by later commits of other messages, and the server advances the consumer offset only over gap-free acknowledged intervals — so a failed message keeps the committed offset behind it and is redelivered after a restart. Committing out of order is safe; an awaited `commit()` of a later message resolves once the earlier ones are committed too.
 
 ## Writer
 
@@ -146,12 +149,15 @@ Always handle the promise returned by `reader.commit()`. Commit the processed ba
 - `topic`: `string`
 - `tx?`: `TX` — transaction to write within
 - `producer?`: `string` — producer id (auto‑generated if omitted)
-- `codec?`: `CompressionCodec` — compression (default RAW; built‑ins: RAW, GZIP, ZSTD)
-- `maxBufferBytes?`: `bigint` — when set on the factory writer, triggers sending a partial batch as the threshold is reached. The factory can admit more data while earlier writes are awaiting acknowledgment.
+- `codec?`: `CompressionCodec` — compression (default RAW; built-ins: RAW, GZIP, ZSTD)
+- `maxBufferBytes?`: `bigint` — limit for unacknowledged compressed payloads plus metadata key/value bytes (default 256 MiB); JavaScript object overhead is not included
 - `maxInflightCount?`: `number` — max messages in‑flight (default 1000)
-- `flushIntervalMs?`: `number` — periodic flush tick (default 10ms)
+- `flushIntervalMs?`: `number` — periodic flush of a partially filled batch (default 1000ms)
 - `updateTokenIntervalMs?`: `number` — auth token refresh interval (default 60000)
-- `retryConfig?(signal)`: tune connection retry strategy
+- `gracefulShutdownTimeoutMs?`: `number` — force-close deadline for graceful `close()` (default 30000)
+- `recoveryWindowMs?`: `number` — terminal reconnect window; unbounded by default (reconnect forever, waiting for the server/topic), pass a finite ms value to bound it
+- `retryOnSchemeError?`: `boolean` — retry on SCHEME_ERROR (e.g. the topic does not exist yet); off by default, enable to wait until the topic is created
+- `partitionId?` / `messageGroupId?` — pin/route writes (mutually exclusive)
 - `onAck?(seqNo, status)`: callback on message acknowledgment
 
 `write()` rejects metadata larger than 4096 combined UTF-8 key and value bytes before copying it or changing sequence numbers. Acknowledgments and reconnect recovery release the reserved payload and metadata bytes.
@@ -173,13 +179,18 @@ await using writer = t.createWriter({
 })
 
 const payload = new TextEncoder().encode(JSON.stringify({ foo: 'bar', ts: Date.now() }))
-const seqNo = writer.write(payload)
-await writer.flush()
+writer.write(payload) // fire-and-forget (void)
+// flush() returns the last acknowledged seqNo
+const lastSeqNo = await writer.flush()
 ```
 
 `write()` accepts `Uint8Array` only. Encode your own objects/strings as needed. With RAW, the writer may retain your buffer without copying it. The same unchanged buffer may be passed to multiple `write()` calls, including while earlier writes are awaiting acknowledgment. Do not change its bytes or detach its backing buffer until all writes using it are acknowledged through `onAck` or a completed `flush()` called after those writes. Metadata and timestamps are copied when `write()` accepts the message.
 
-The factory writer returns an admission-time `seqNo` from `write()`. The server watermark can change the number after a producer reconnects; use `onAck` or a flush of pending messages to observe confirmation. A write during a pending factory flush throws. With `new TopicWriter(...)`, `write()` returns `void` and `flush()` captures the writes accepted before that call.
+`flush()` waits for acknowledgments of the writes accepted before that call and returns the sequence number at that boundary. Later `write()` calls do not extend its wait. Concurrent flush calls may cover different boundaries; a terminal failure rejects any that are still pending. `close()` stops accepting writes and drains the entire queue.
+
+`destroy(reason?)` immediately stops the transport and timers, discards pending writes, rejects outstanding flush and close operations, and releases acknowledgment callbacks and custom codecs. It stops further `onAck` calls, including the remaining acknowledgments in the current batch; the writer cannot be reused. Synchronous `using` calls `destroy()`, while `await using` drains accepted writes through `close()`.
+
+Acknowledgment observers (`onAck` and the reader's `onCommittedOffset`) do not delay flush or commit completion. Synchronous exceptions and rejected async callbacks are logged; use an explicit application task when callback work must finish before shutdown.
 
 ## Transactions
 
@@ -246,8 +257,7 @@ await using writer = createTopicWriter(driver, {
 
 - `@ydbjs/topic`: `topic(driver)` and types
 - `@ydbjs/topic/reader`: `createTopicReader`, `createTopicTxReader`, reader types
-- `@ydbjs/topic/writer`: `createTopicWriter`, `createTopicTxWriter`, writer types
-- `@ydbjs/topic/writer2`: deprecated alias for the TopicWriter constructor
+- `@ydbjs/topic/writer`: `createTopicWriter`, `createTopicTxWriter`, writer types including `TopicTxWriter`
 
 ## License
 

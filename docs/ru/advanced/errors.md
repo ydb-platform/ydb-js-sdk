@@ -10,8 +10,8 @@ title: Обработка ошибок
 
 - `YDBError` — серверная ошибка YDB с полями `code` и `issues`.
 - `CommitError` — ошибка при коммите. Проверяйте причину и результат `retryable(idempotent)`.
-- `TransactionCompletionError` из `@ydbjs/query/client` — сервер подтвердил коммит, но обработчик завершения выбросил исключение. В поле `cause` лежит исходная ошибка. Повтор транзакции повторит уже зафиксированную работу.
-- `ClientError` из `nice-grpc` — gRPC‑ошибка на стороне клиента (например, `UNAVAILABLE`).
+- `TransactionCompletionError` из `@ydbjs/error` — сервер подтвердил коммит, но обработчик завершения выбросил исключение. В поле `cause` лежит исходная ошибка. Повтор транзакции повторит уже зафиксированную работу.
+- `RpcError` из `@ydbjs/grpc` — ошибка транспорта с полями `code`, `details` и `metadata` (например, `UNAVAILABLE`).
 
 ### Ошибки координации (`@ydbjs/coordination`)
 
@@ -25,15 +25,14 @@ title: Обработка ошибок
 Используйте `instanceof` для ветвления логики.
 
 ```ts
-import { YDBError } from '@ydbjs/error'
-import { ClientError } from 'nice-grpc'
+import { YDBError, isServiceError } from '@ydbjs/error'
 
 try {
   await sql`SELECT * FROM t`
 } catch (e) {
   if (e instanceof YDBError) {
     console.error('YDB code:', e.code)
-  } else if (e instanceof ClientError) {
+  } else if (isServiceError(e)) {
     console.error('gRPC code:', e.code, e.details)
   }
   throw e

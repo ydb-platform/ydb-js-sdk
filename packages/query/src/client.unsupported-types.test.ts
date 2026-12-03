@@ -5,8 +5,7 @@ import { TypeSchema, ValueSchema, type Value as WireValue } from '@ydbjs/api/val
 import { expect, test } from 'vitest'
 
 import { startClientServer } from './client.fixtures.ts'
-import { query } from './index.ts'
-import { QueryClient } from './client.ts'
+import { QueryClient, query } from './index.ts'
 
 type RawPgRow = { value: WireValue }
 
@@ -32,6 +31,24 @@ async function startLegacyPgServer() {
 		},
 	})
 }
+
+test('session execution rejects PostgreSQL result schemas', async (tc) => {
+	using server = await startLegacyPgServer()
+	await using client = new QueryClient(server.driver)
+
+	await expect(
+		client.retrySession({ signal: tc.signal }, (session) => {
+			return session.execute('SELECT value')
+		})
+	).rejects.toThrow(/PostgreSQL.*raw/)
+})
+
+test('the tagged facade rejects PostgreSQL result schemas', async (tc) => {
+	using server = await startLegacyPgServer()
+	await using sql = query(server.driver)
+
+	await expect(sql`SELECT value`.signal(tc.signal)).rejects.toThrow(/PostgreSQL.*raw/)
+})
 
 test('raw session execution preserves PostgreSQL wire descriptors and values', async (tc) => {
 	using server = await startLegacyPgServer()

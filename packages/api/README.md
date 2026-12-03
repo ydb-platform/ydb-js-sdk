@@ -24,6 +24,7 @@ npm install @ydbjs/api
 import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
 import { CmsServiceDefinition } from '@ydbjs/api/cms'
 import { QueryServiceDefinition } from '@ydbjs/api/query'
+import { PileState, PileState_State } from '@ydbjs/api/bridge' // bridge / multi-pile (2-DC) clusters
 ```
 
 ### Using with @ydbjs/core
@@ -47,23 +48,15 @@ console.log(response)
 
 A standalone client connects to one authority. A `Driver` handles YDB endpoint discovery, authentication, database metadata, and node selection.
 
-```ts
-import { createClientFactory, createChannel } from 'nice-grpc'
-import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
+Pass a generated service definition and a transport to `createServiceClient(service, transport)` from `@ydbjs/grpc` for direct gRPC access.
 
-let channel = createChannel('localhost:2136')
-try {
-  let client = createClientFactory().create(DiscoveryServiceDefinition, channel)
-  let response = await client.listEndpoints({ database: '/local' })
-  console.log(response)
-} finally {
-  channel.close()
-}
-```
+Unary and client-streaming methods return `Promise<Response>`. Server-streaming and bidirectional methods return `AsyncIterable<Response>`. See [`@ydbjs/grpc`](../grpc/README.md) for cancellation, metadata, and connection options.
 
 ## Development
 
 ### Generating gRPC and Protocol Buffer Files
+
+From this package directory, run the command below. It installs the tools locked in `plugins/package-lock.json` before generation. The root SDK installation and build do not install or run the generators.
 
 ```sh
 npm run generate

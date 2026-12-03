@@ -1,7 +1,7 @@
 import { channel, tracingChannel } from 'node:diagnostics_channel'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { Driver } from '@ydbjs/core'
 import { expect, test } from 'vitest'
 
@@ -16,9 +16,9 @@ test('query admission is bounded while driver readiness is blocked', async (tc) 
 	})
 
 	let ready = server.driver.ready.bind(server.driver)
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	server.driver.ready = async (signal) => {
-		await (signal ? abortable(signal, gate.promise) : gate.promise)
+		await abortable(signal, gate.promise)
 		await ready(signal)
 	}
 

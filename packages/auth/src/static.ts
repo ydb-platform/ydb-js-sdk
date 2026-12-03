@@ -1,15 +1,14 @@
-import * as tls from 'node:tls'
+import type * as tls from 'node:tls'
 import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
 
 import { anyUnpack } from '@bufbuild/protobuf/wkt'
-import { type ChannelOptions, credentials } from '@grpc/grpc-js'
+import { Client, type ClientOptions, type ServiceClient, createServiceClient } from '@ydbjs/grpc'
 import { AuthServiceDefinition, LoginResultSchema } from '@ydbjs/api/auth'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import { type RetryContext, defaultRetryConfig, retry } from '@ydbjs/retry'
 import { abortable } from '@ydbjs/abortable'
-import { type Client, ClientError, Status, createChannel, createClient } from 'nice-grpc'
 
 import { CredentialsProvider } from './index.js'
 
@@ -45,7 +44,7 @@ export type StaticCredentials = {
  * @extends CredentialsProvider
  */
 export class StaticCredentialsProvider extends CredentialsProvider {
-	#client: Client<typeof AuthServiceDefinition>
+	#client: ServiceClient<typeof AuthServiceDefinition>
 	#username: string
 	#password: string
 
@@ -61,7 +60,7 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 		{ username, password }: StaticCredentials,
 		endpoint: string,
 		secureOptions?: tls.SecureContextOptions | undefined,
-		channelOptions?: ChannelOptions
+		transportOptions?: ClientOptions
 	) {
 		super()
 		this.#username = username
@@ -80,20 +79,19 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 			)
 		}
 
-		let address = cs.host
-		// For unix sockets, keep the full URL
-		if (cs.protocol === 'unix:') {
-			address = `${cs.protocol}//${cs.host}${cs.pathname}`
+		if (secureOptions) {
+			if (cs.protocol === 'grpc:') {
+				cs.protocol = 'grpcs:'
+			} else if (cs.protocol === 'http:') {
+				cs.protocol = 'https:'
+			}
 		}
 
-		let channelCredentials = secureOptions
-			? credentials.createFromSecureContext(tls.createSecureContext(secureOptions))
-			: credentials.createInsecure()
-
-		this.#client = createClient(
-			AuthServiceDefinition,
-			createChannel(address, channelCredentials, channelOptions)
-		)
+		let client = new Client(cs, {
+			...transportOptions,
+			...(secureOptions ? { tls: { ...transportOptions?.tls, ...secureOptions } } : {}),
+		})
+		this.#client = createServiceClient(AuthServiceDefinition, client)
 	}
 
 	/**
@@ -131,7 +129,7 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 
 		if (this.#promise) {
 			debug.log('token refresh already in progress, waiting for result')
-			return signal ? abortable(signal, this.#promise) : this.#promise
+			return abortable(signal, this.#promise)
 		}
 
 		// Fire `token.expired` at most once per incident: only the first caller
@@ -159,7 +157,7 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 			this.#token ? 'true' : 'false'
 		)
 		let refresh = this.#refreshToken(AbortSignal.timeout(ACQUIRE_TOKEN_TIMEOUT_MS))
-		return signal ? abortable(signal, refresh) : refresh
+		return abortable(signal, refresh)
 	}
 
 	/**
@@ -201,11 +199,7 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 			{ signal }
 		)
 		if (!response.operation) {
-			throw new ClientError(
-				AuthServiceDefinition.login.path,
-				Status.UNKNOWN,
-				'No operation in response'
-			)
+			throw new Error('No operation in response')
 		}
 
 		if (response.operation.status !== StatusIds_StatusCode.SUCCESS) {
@@ -214,11 +208,7 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 
 		let result = anyUnpack(response.operation.result!, LoginResultSchema)
 		if (!result) {
-			throw new ClientError(
-				AuthServiceDefinition.login.path,
-				Status.UNKNOWN,
-				'No result in operation'
-			)
+			throw new Error('No result in operation')
 		}
 
 		debug.log('login successful, parsing JWT token')

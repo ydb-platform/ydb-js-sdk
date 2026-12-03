@@ -52,7 +52,6 @@ export type BufferedMessage = {
 export type WriterLimits = {
 	maxInflightCount: number
 	maxBatchBytes: bigint
-	flushBytes?: bigint
 }
 
 // Pure logical context — mutated synchronously inside the transition only.
@@ -61,10 +60,6 @@ export type WriterLimits = {
 export type WriterCtx = {
 	// Initial seqNo recovery
 	hasEverConnected: boolean
-	initialSeqNo?: bigint
-	allowManualSwitch?: boolean
-	retryDelay?: (error: unknown) => number | undefined
-	retryDelayMs?: number
 
 	// seqNo bookkeeping
 	lastSeqNo: bigint
@@ -168,7 +163,7 @@ type WriterRuntime = TransitionRuntime<WriterState, WriterEvent, WriterOutput>
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────
 
-export function isProducerTakeover(error: unknown): boolean {
+function isProducerTakeover(error: unknown): boolean {
 	if (!(error instanceof YDBError)) return false
 	if (
 		error.code !== StatusIds_StatusCode.SESSION_EXPIRED &&
@@ -187,16 +182,8 @@ export function isProducerTakeover(error: unknown): boolean {
 	})
 }
 
-function isRetryableWriterError(error: unknown, ctx: WriterCtx): boolean {
-	if (isProducerTakeover(error)) return false
-
-	if (ctx.retryDelay) {
-		let delay = ctx.retryDelay(error)
-		if (delay === undefined) return false
-		ctx.retryDelayMs = delay
-		return true
-	}
-	return isRetryableTopicError(error, ctx.retryOnSchemeError)
+function isRetryableWriterError(error: unknown, retryOnSchemeError: boolean): boolean {
+	return !isProducerTakeover(error) && isRetryableTopicError(error, retryOnSchemeError)
 }
 
 export let createWriterCtx = function createWriterCtx(
@@ -313,7 +300,6 @@ let formBatch = function formBatch(ctx: WriterCtx): StreamWriteMessage_WriteRequ
 		!ctx.closeRequested &&
 		ctx.flushes.size === 0 &&
 		ctx.messages.length - ctx.inflightCount < available &&
-		ctx.unsentBytes < (ctx.limits.flushBytes ?? ctx.limits.maxBatchBytes) &&
 		ctx.unsentBytes < ctx.limits.maxBatchBytes
 	) {
 		return []
@@ -321,20 +307,8 @@ let formBatch = function formBatch(ctx: WriterCtx): StreamWriteMessage_WriteRequ
 
 	let count = 0
 	let batchBytes = 0n
-	let previousSeqNo =
-		ctx.inflightCount > 0 ? ctx.messages[ctx.inflightCount - 1]!.seqNo : undefined
-	let autoSeqNo = ctx.lastSeqNo
 	for (let i = ctx.inflightCount; i < ctx.messages.length; i++) {
-		let message = ctx.messages[i]!
-		// v6 can resubmit an explicit number. Keep each in-flight prefix strictly
-		// increasing so one ACK cannot settle two admissions with the same number.
-		if (ctx.allowManualSwitch) {
-			let seqNo = message.seqNo || autoSeqNo + 1n
-			if (previousSeqNo !== undefined && seqNo <= previousSeqNo) break
-			previousSeqNo = seqNo
-			if (seqNo > autoSeqNo) autoSeqNo = seqNo
-		}
-		let size = BigInt(message.data.length)
+		let size = BigInt(ctx.messages[i]!.data.length)
 		if (count > 0 && batchBytes + size > ctx.limits.maxBatchBytes) {
 			break
 		}
@@ -351,8 +325,6 @@ let formBatch = function formBatch(ctx: WriterCtx): StreamWriteMessage_WriteRequ
 		if (message.seqNo === 0n) {
 			ctx.lastSeqNo += 1n
 			message.seqNo = ctx.lastSeqNo
-		} else if (ctx.allowManualSwitch && message.seqNo > ctx.lastSeqNo) {
-			ctx.lastSeqNo = message.seqNo
 		}
 		batch.push(toMessageData(message))
 	}
@@ -387,7 +359,6 @@ let applyInit = function applyInit(
 			ctx.lastSeqNo = serverLastSeqNo
 		}
 
-		ctx.initialSeqNo = serverLastSeqNo
 		ctx.hasEverConnected = true
 	}
 
@@ -500,7 +471,7 @@ let enqueue = function enqueue(ctx: WriterCtx, message: BufferedMessage): void {
 	let providedSeqNo = message.seqNo !== 0n
 
 	// Manual mode: lastSeqNo tracks the user's high-water mark for resend/recovery.
-	if (providedSeqNo && !ctx.allowManualSwitch) {
+	if (providedSeqNo) {
 		ctx.lastSeqNo = message.seqNo
 	}
 
@@ -784,7 +755,7 @@ export let writerTransition = function writerTransition(
 					ctx.attempts += 1
 					return { state: 'connecting', effects: connectEffects(ctx) }
 				case 'writer.stream.disconnected':
-					if (!isRetryableWriterError(event.error, ctx)) {
+					if (!isRetryableWriterError(event.error, ctx.retryOnSchemeError)) {
 						return terminate(ctx, 'errored', event.error, runtime)
 					}
 
@@ -845,7 +816,7 @@ export let writerTransition = function writerTransition(
 				case 'writer.stream.token_response':
 					return
 				case 'writer.stream.disconnected':
-					if (!isRetryableWriterError(event.error, ctx)) {
+					if (!isRetryableWriterError(event.error, ctx.retryOnSchemeError)) {
 						return terminate(ctx, 'errored', event.error, runtime)
 					}
 

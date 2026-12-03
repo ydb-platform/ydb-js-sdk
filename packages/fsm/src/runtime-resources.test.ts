@@ -1,7 +1,7 @@
 import { AsyncLocalStorage, createHook } from 'node:async_hooks'
 import { setImmediate, setTimeout as sleep } from 'node:timers/promises'
 
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 
 import { expect, test } from 'vitest'
 
@@ -131,8 +131,8 @@ test.skipIf(Boolean(process.versions.bun))(
 
 test('releases caller async context after a completed drain while the runtime remains alive', async (tc) => {
 	let storage = new AsyncLocalStorage<Uint8Array>()
-	let gate = withResolvers<void>()
-	let entered = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
 	let collected = false
 	let registry = new FinalizationRegistry<void>(() => {
 		collected = true

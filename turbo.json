@@ -11,12 +11,8 @@
 		},
 		"build": {
 			"dependsOn": ["^build", "clean", "codegen"],
-			"inputs": ["./src/**"],
-			"outputs": ["./dist/**", "./.vitepress/dist/**"]
-		},
-		"attw": {
-			"dependsOn": ["^attw", "build"],
-			"inputs": ["./dist/**", "package.json"]
+			"inputs": ["./src/**", "$TURBO_ROOT$/tsconfig.json"],
+			"outputs": ["./dist/**"]
 		},
 		"test": {
 			"dependsOn": ["^test", "build"],

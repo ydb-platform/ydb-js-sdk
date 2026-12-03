@@ -82,7 +82,7 @@ await sql`INSERT INTO t(id, ts, meta) VALUES (${new Uint64(1n)}, ${new Timestamp
 
 Native JS types (number, string, boolean, Date) with fromJs are typically enough; special classes help enforce format/range.
 
-Use raw mode for `Variant` results, including Variant values inside containers. Call `session.execute(text, parameters, { raw: true })` or `.raw()` on a tagged query. Raw cells preserve the protobuf `Ydb.Value`, and `QueryClient` result-set `columns[].type` preserves the schema.
+`Variant` results, including nested values, require raw mode: `session.execute(text, parameters, { raw: true })` or `.raw()` on a tagged query. Ordinary result conversion rejects them. Raw cells preserve the protobuf `Ydb.Value`; `QueryClient` result-set `columns[].type` preserves the schema. The SDK does not expose typed `Variant` values or resolve ambiguous wire representations.
 
 ## fromJs and toJs
 
@@ -98,7 +98,7 @@ console.log(toJs(ydbVal)) // { a: 1, b: [true, false] }
 ```ts
 import { toJsonString } from '@bufbuild/protobuf'
 import { TypeSchema } from '@ydbjs/api/value'
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient } from '@ydbjs/query'
 
 await using client = new QueryClient(driver)
 let result = await client.retrySession((session) => session.execute('SELECT 1 AS a'))

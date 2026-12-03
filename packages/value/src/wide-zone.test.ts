@@ -1,7 +1,5 @@
-import { install } from 'temporal-polyfill/shim'
 import { fromBinary, toBinary } from '@bufbuild/protobuf'
 import * as Ydb from '@ydbjs/api/value'
-import { Temporal } from 'temporal-polyfill'
 import { expect, test } from 'vitest'
 import {
 	ExtendedPrimitiveTypeId,
@@ -13,8 +11,6 @@ import {
 } from './primitive.js'
 import { fromYdb, toJs } from './index.js'
 import type { Value } from './value.js'
-
-install()
 
 function binary(value: Value): Ydb.Value {
 	return fromBinary(Ydb.ValueSchema, toBinary(Ydb.ValueSchema, value.encode()))
@@ -41,7 +37,14 @@ test('constructs all extended timezone type IDs without relying on protobuf enum
 		expect(wire.value).toEqual({ case: 'textValue', value: text })
 		expect(decoded.type.encode()).toEqual(value.type.encode())
 		expect(decoded.encode()).toEqual(wire)
-		expect(toJs(decoded)).toBe(decoded)
+		let projected = toJs(decoded)
+		let rebound =
+			value instanceof TzDate32
+				? (projected as Value)
+				: value instanceof TzDatetime64
+					? new TzDatetime64(projected as Temporal.ZonedDateTime)
+					: new TzTimestamp64(projected as Temporal.ZonedDateTime)
+		expect(rebound.encode()).toEqual(wire)
 	}
 })
 
