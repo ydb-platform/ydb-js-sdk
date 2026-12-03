@@ -38,12 +38,12 @@ let driver = new Driver(connectionString, {
 
 console.log('⏳ Waiting for driver to be ready...')
 
-let sql = query(driver)
 try {
 	await driver.ready()
 	console.log('✅ Driver is ready!')
 
 	// Test simple query
+	let sql = query(driver)
 	let [[result]] = await sql`SELECT 1 as test_value`
 	assert.equal(result.test_value, 1)
 
@@ -61,10 +61,6 @@ try {
 	}
 	throw error
 } finally {
-	try {
-		await sql.close()
-	} finally {
-		driver.close()
-	}
+	driver.close()
 	console.log('🔄 Connection closed')
 }
