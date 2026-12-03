@@ -1,5 +1,5 @@
 import { create } from '@bufbuild/protobuf'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import {
 	TopicServiceDefinition,
@@ -7,11 +7,11 @@ import {
 	UpdateOffsetsInTransactionResponseSchema,
 } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
-import { createTopicTestServer } from './test-server.fixtures.ts'
+import { Server } from '@ydbjs/grpc'
 import { expect, test, vi } from 'vitest'
 
 import type { TopicMessage } from '../message.ts'
-import { TopicReader } from './reader.ts'
+import { TopicReader } from './index.ts'
 import { initResponse, makeFakeTx, readResponse, startPartitionSession } from './reader.fixtures.ts'
 
 let bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
@@ -30,54 +30,48 @@ async function collect(
 }
 
 test('binds only offsets delivered through read() to the transaction commit', async (tc) => {
-	let delivered = withResolvers<void>()
+	let delivered = Promise.withResolvers<void>()
 	let txOffsetRequests: UpdateOffsetsInTransactionRequest[] = []
-	using server = createTopicTestServer()
-	server.add(
-		{
-			streamRead: TopicServiceDefinition.streamRead,
-			updateOffsetsInTransaction: TopicServiceDefinition.updateOffsetsInTransaction,
-		},
-		{
-			async *streamRead(requests, context) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({
-							partitionSessionId: 1n,
-							partitionId: 10n,
-							committedOffset: 0n,
-						})
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						yield readResponse({
-							partitionSessionId: 1n,
-							messages: [0n, 1n].map((offset, index) => ({
-								offset,
-								seqNo: BigInt(index + 1),
-								data: bytes(String(offset)),
-							})),
-						})
-						await abortable(context.signal, delivered.promise)
-						yield readResponse({
-							partitionSessionId: 1n,
-							messages: [2n, 3n, 4n].map((offset) => ({
-								offset,
-								seqNo: offset + 1n,
-								data: bytes(String(offset)),
-							})),
-						})
-					}
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests, context) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({
+						partitionSessionId: 1n,
+						partitionId: 10n,
+						committedOffset: 0n,
+					})
 				}
-			},
-			async updateOffsetsInTransaction(request) {
-				txOffsetRequests.push(request)
-				return create(UpdateOffsetsInTransactionResponseSchema, {
-					operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
-				})
-			},
-		}
-	)
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					yield readResponse({
+						partitionSessionId: 1n,
+						messages: [0n, 1n].map((offset, index) => ({
+							offset,
+							seqNo: BigInt(index + 1),
+							data: bytes(String(offset)),
+						})),
+					})
+					await abortable(context.signal, delivered.promise)
+					yield readResponse({
+						partitionSessionId: 1n,
+						messages: [2n, 3n, 4n].map((offset) => ({
+							offset,
+							seqNo: offset + 1n,
+							data: bytes(String(offset)),
+						})),
+					})
+				}
+			}
+		},
+		async updateOffsetsInTransaction(request) {
+			txOffsetRequests.push(request)
+			return create(UpdateOffsetsInTransactionResponseSchema, {
+				operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
+			})
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -95,43 +89,37 @@ test('binds only offsets delivered through read() to the transaction commit', as
 
 test('anchors the tx commit range at the server committed offset across a head gap', async (tc) => {
 	let txOffsetRequests: UpdateOffsetsInTransactionRequest[] = []
-	using server = createTopicTestServer()
-	server.add(
-		{
-			streamRead: TopicServiceDefinition.streamRead,
-			updateOffsetsInTransaction: TopicServiceDefinition.updateOffsetsInTransaction,
-		},
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({
-							partitionSessionId: 1n,
-							partitionId: 10n,
-							committedOffset: 3n,
-						})
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						yield readResponse({
-							partitionSessionId: 1n,
-							messages: [5n, 6n].map((offset, index) => ({
-								offset,
-								seqNo: BigInt(index + 1),
-								data: bytes(String(offset)),
-							})),
-						})
-					}
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({
+						partitionSessionId: 1n,
+						partitionId: 10n,
+						committedOffset: 3n,
+					})
 				}
-			},
-			async updateOffsetsInTransaction(request) {
-				txOffsetRequests.push(request)
-				return create(UpdateOffsetsInTransactionResponseSchema, {
-					operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
-				})
-			},
-		}
-	)
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					yield readResponse({
+						partitionSessionId: 1n,
+						messages: [5n, 6n].map((offset, index) => ({
+							offset,
+							seqNo: BigInt(index + 1),
+							data: bytes(String(offset)),
+						})),
+					})
+				}
+			}
+		},
+		async updateOffsetsInTransaction(request) {
+			txOffsetRequests.push(request)
+			return create(UpdateOffsetsInTransactionResponseSchema, {
+				operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
+			})
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -147,43 +135,37 @@ test('anchors the tx commit range at the server committed offset across a head g
 
 test('routes UpdateOffsetsInTransaction to the transaction session node', async (tc) => {
 	let txOffsetRequests: UpdateOffsetsInTransactionRequest[] = []
-	using server = createTopicTestServer()
-	server.add(
-		{
-			streamRead: TopicServiceDefinition.streamRead,
-			updateOffsetsInTransaction: TopicServiceDefinition.updateOffsetsInTransaction,
-		},
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({
-							partitionSessionId: 1n,
-							partitionId: 10n,
-							committedOffset: 0n,
-						})
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						yield readResponse({
-							partitionSessionId: 1n,
-							messages: [0n].map((offset, index) => ({
-								offset,
-								seqNo: BigInt(index + 1),
-								data: bytes(String(offset)),
-							})),
-						})
-					}
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({
+						partitionSessionId: 1n,
+						partitionId: 10n,
+						committedOffset: 0n,
+					})
 				}
-			},
-			async updateOffsetsInTransaction(request) {
-				txOffsetRequests.push(request)
-				return create(UpdateOffsetsInTransactionResponseSchema, {
-					operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
-				})
-			},
-		}
-	)
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					yield readResponse({
+						partitionSessionId: 1n,
+						messages: [0n].map((offset, index) => ({
+							offset,
+							seqNo: BigInt(index + 1),
+							data: bytes(String(offset)),
+						})),
+					})
+				}
+			}
+		},
+		async updateOffsetsInTransaction(request) {
+			txOffsetRequests.push(request)
+			return create(UpdateOffsetsInTransactionResponseSchema, {
+				operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
+			})
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -203,43 +185,37 @@ test('routes UpdateOffsetsInTransaction to the transaction session node', async 
 
 test('preserves tracked read offsets when the reader closes before the tx commit', async (tc) => {
 	let txOffsetRequests: UpdateOffsetsInTransactionRequest[] = []
-	using server = createTopicTestServer()
-	server.add(
-		{
-			streamRead: TopicServiceDefinition.streamRead,
-			updateOffsetsInTransaction: TopicServiceDefinition.updateOffsetsInTransaction,
-		},
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({
-							partitionSessionId: 1n,
-							partitionId: 10n,
-							committedOffset: 0n,
-						})
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						yield readResponse({
-							partitionSessionId: 1n,
-							messages: [0n].map((offset, index) => ({
-								offset,
-								seqNo: BigInt(index + 1),
-								data: bytes(String(offset)),
-							})),
-						})
-					}
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({
+						partitionSessionId: 1n,
+						partitionId: 10n,
+						committedOffset: 0n,
+					})
 				}
-			},
-			async updateOffsetsInTransaction(request) {
-				txOffsetRequests.push(request)
-				return create(UpdateOffsetsInTransactionResponseSchema, {
-					operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
-				})
-			},
-		}
-	)
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					yield readResponse({
+						partitionSessionId: 1n,
+						messages: [0n].map((offset, index) => ({
+							offset,
+							seqNo: BigInt(index + 1),
+							data: bytes(String(offset)),
+						})),
+					})
+				}
+			}
+		},
+		async updateOffsetsInTransaction(request) {
+			txOffsetRequests.push(request)
+			return create(UpdateOffsetsInTransactionResponseSchema, {
+				operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
+			})
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -258,44 +234,38 @@ test('preserves tracked read offsets when the reader closes before the tx commit
 test('keeps the transaction consumer registered at reader creation', async (tc) => {
 	let consumer: string | undefined
 	let txOffsetRequests: UpdateOffsetsInTransactionRequest[] = []
-	using server = createTopicTestServer()
-	server.add(
-		{
-			streamRead: TopicServiceDefinition.streamRead,
-			updateOffsetsInTransaction: TopicServiceDefinition.updateOffsetsInTransaction,
-		},
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						consumer = clientMessage.value.consumer
-						yield initResponse()
-						yield startPartitionSession({
-							partitionSessionId: 1n,
-							partitionId: 10n,
-							committedOffset: 0n,
-						})
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						yield readResponse({
-							partitionSessionId: 1n,
-							messages: [0n].map((offset, index) => ({
-								offset,
-								seqNo: BigInt(index + 1),
-								data: bytes(String(offset)),
-							})),
-						})
-					}
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					consumer = clientMessage.value.consumer
+					yield initResponse()
+					yield startPartitionSession({
+						partitionSessionId: 1n,
+						partitionId: 10n,
+						committedOffset: 0n,
+					})
 				}
-			},
-			async updateOffsetsInTransaction(request) {
-				txOffsetRequests.push(request)
-				return create(UpdateOffsetsInTransactionResponseSchema, {
-					operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
-				})
-			},
-		}
-	)
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					yield readResponse({
+						partitionSessionId: 1n,
+						messages: [0n].map((offset, index) => ({
+							offset,
+							seqNo: BigInt(index + 1),
+							data: bytes(String(offset)),
+						})),
+					})
+				}
+			}
+		},
+		async updateOffsetsInTransaction(request) {
+			txOffsetRequests.push(request)
+			return create(UpdateOffsetsInTransactionResponseSchema, {
+				operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
+			})
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -312,50 +282,44 @@ test('keeps the transaction consumer registered at reader creation', async (tc) 
 })
 
 test('cancels a pending transaction-offset request with the commit hook signal', async (tc) => {
-	let entered = withResolvers<void>()
-	let cancelled = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let cancelled = Promise.withResolvers<void>()
 	let txOffsetRequests: UpdateOffsetsInTransactionRequest[] = []
-	using server = createTopicTestServer()
-	server.add(
-		{
-			streamRead: TopicServiceDefinition.streamRead,
-			updateOffsetsInTransaction: TopicServiceDefinition.updateOffsetsInTransaction,
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({
+						partitionSessionId: 1n,
+						partitionId: 10n,
+						committedOffset: 0n,
+					})
+				}
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					yield readResponse({
+						partitionSessionId: 1n,
+						messages: [0n].map((offset, index) => ({
+							offset,
+							seqNo: BigInt(index + 1),
+							data: bytes(String(offset)),
+						})),
+					})
+				}
+			}
 		},
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({
-							partitionSessionId: 1n,
-							partitionId: 10n,
-							committedOffset: 0n,
-						})
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						yield readResponse({
-							partitionSessionId: 1n,
-							messages: [0n].map((offset, index) => ({
-								offset,
-								seqNo: BigInt(index + 1),
-								data: bytes(String(offset)),
-							})),
-						})
-					}
-				}
-			},
-			async updateOffsetsInTransaction(request, context) {
-				txOffsetRequests.push(request)
-				entered.resolve()
-				try {
-					await abortable(context.signal, new Promise<never>(() => {}))
-				} finally {
-					if (context.signal.aborted) cancelled.resolve()
-				}
-				return create(UpdateOffsetsInTransactionResponseSchema)
-			},
-		}
-	)
+		async updateOffsetsInTransaction(request, context) {
+			txOffsetRequests.push(request)
+			entered.resolve()
+			try {
+				await abortable(context.signal, new Promise<never>(() => {}))
+			} finally {
+				if (context.signal.aborted) cancelled.resolve()
+			}
+			return create(UpdateOffsetsInTransactionResponseSchema)
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,

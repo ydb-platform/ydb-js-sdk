@@ -82,7 +82,7 @@ await sql`INSERT INTO t(id, ts, meta) VALUES (${new Uint64(1n)}, ${new Timestamp
 
 Native JS types (number, string, boolean, Date) with fromJs are typically enough; special classes help enforce format/range.
 
-Use raw mode for `Variant` results, including Variant values inside containers. Call `session.execute(text, parameters, { raw: true })` or `.raw()` on a tagged query. Raw cells preserve the protobuf `Ydb.Value`, and `QueryClient` result-set `columns[].type` preserves the schema.
+`Variant` results, including nested values, require raw mode: `session.execute(text, parameters, { raw: true })` or `.raw()` on a tagged query. Ordinary result conversion rejects them. Raw cells preserve the protobuf `Ydb.Value`; `QueryClient` result-set `columns[].type` preserves the schema. The SDK does not expose typed `Variant` values or resolve ambiguous wire representations.
 
 ## fromJs and toJs
 
@@ -93,12 +93,18 @@ const ydbVal = fromJs({ a: 1, b: [true, false] })
 console.log(toJs(ydbVal)) // { a: 1, b: [true, false] }
 ```
 
+## Temporal result conversion
+
+Buffered and streamed queries return Temporal objects for dates, timestamps and intervals, including values nested in containers. A YDB Timestamp becomes a `Temporal.Instant` with exact microsecond precision. Raw queries return protobuf cells. TzDate and TzDate32 stay typed SDK values to preserve both the date and zone.
+
+On Node.js 22 and 24, launch the application with `node --harmony-temporal app.js`. Node.js 26 and supported Bun releases provide Temporal by default. An application can also supply its own global polyfill before reading temporal results. See [setup and the result type mapping](https://github.com/ydb-platform/ydb-js-sdk/tree/main/packages/value#temporal-setup).
+
 ## Inspecting a result column type
 
 ```ts
 import { toJsonString } from '@bufbuild/protobuf'
 import { TypeSchema } from '@ydbjs/api/value'
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient } from '@ydbjs/query'
 
 await using client = new QueryClient(driver)
 let result = await client.retrySession((session) => session.execute('SELECT 1 AS a'))

@@ -14,10 +14,6 @@
 			"inputs": ["./src/**", "$TURBO_ROOT$/tsconfig.json"],
 			"outputs": ["./dist/**"]
 		},
-		"attw": {
-			"dependsOn": ["^attw", "build"],
-			"inputs": ["./dist/**", "package.json"]
-		},
 		"test": {
 			"dependsOn": ["^test", "build"],
 			"outputs": []

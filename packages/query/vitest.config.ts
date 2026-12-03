@@ -10,8 +10,8 @@ export default defineProject({
 						color: 'yellow',
 					},
 					include: ['src/**/*.test.ts'],
-					execArgv: ['--expose-gc'],
 					environment: 'node',
+					execArgv: ['--expose-gc', '--harmony-temporal'],
 				},
 			},
 			{
@@ -22,6 +22,7 @@ export default defineProject({
 					},
 					include: ['tests/**/*.test.ts'],
 					environment: 'node',
+					execArgv: ['--harmony-temporal'],
 					testTimeout: 30000,
 					globalSetup: '../../vitest.setup.ydb.ts',
 				},

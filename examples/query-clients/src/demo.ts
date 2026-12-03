@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 
 import { Driver } from '@ydbjs/core'
-import { query } from '@ydbjs/query'
-import { QueryClient, type QueryPart } from '@ydbjs/query/client'
+import { QueryClient, type QueryPart, query } from '@ydbjs/query'
 
 type Row = { id: bigint }
 

@@ -1,5 +1,5 @@
 import { create } from '@bufbuild/protobuf'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { RollbackTransactionResponseSchema, SessionStateSchema } from '@ydbjs/api/query'
 import { expect, test } from 'vitest'
@@ -8,8 +8,8 @@ import { QueryClient } from './client.ts'
 import { onAbort, startClientServer } from './client.fixtures.ts'
 
 test('caller cancellation interrupts the first attach response and releases acquisition capacity', async (tc) => {
-	let entered = withResolvers<AbortSignal>()
-	let stopped = withResolvers<void>()
+	let entered = Promise.withResolvers<AbortSignal>()
+	let stopped = Promise.withResolvers<void>()
 	let sessions: string[] = []
 	using server = await startClientServer({
 		async *attachSession(request, context) {
@@ -64,8 +64,8 @@ test('caller cancellation interrupts the first attach response and releases acqu
 })
 
 test('caller cancellation during begin prevents the transaction body and retries', async (tc) => {
-	let entered = withResolvers<AbortSignal>()
-	let stopped = withResolvers<void>()
+	let entered = Promise.withResolvers<AbortSignal>()
+	let stopped = Promise.withResolvers<void>()
 	using server = await startClientServer({
 		async beginTransaction(_request, context) {
 			entered.resolve(context.signal)
@@ -113,10 +113,10 @@ test('caller cancellation during begin prevents the transaction body and retries
 })
 
 test('caller cancellation during commit preserves uncertainty while close drains rollback', async (tc) => {
-	let commitEntered = withResolvers<AbortSignal>()
-	let commitStopped = withResolvers<void>()
-	let rollbackEntered = withResolvers<AbortSignal>()
-	let finishRollback = withResolvers<void>()
+	let commitEntered = Promise.withResolvers<AbortSignal>()
+	let commitStopped = Promise.withResolvers<void>()
+	let rollbackEntered = Promise.withResolvers<AbortSignal>()
+	let finishRollback = Promise.withResolvers<void>()
 
 	using server = await startClientServer({
 		async commitTransaction(_request, context) {

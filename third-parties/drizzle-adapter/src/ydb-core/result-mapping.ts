@@ -1,9 +1,8 @@
 import { Column } from 'drizzle-orm/column'
 import { is } from 'drizzle-orm/entity'
-import { SQL } from 'drizzle-orm/sql/sql'
+import { type DriverValueDecoder, SQL } from 'drizzle-orm/sql/sql'
 import { Subquery } from 'drizzle-orm/subquery'
 import { Table, getTableName } from 'drizzle-orm/table'
-import type { YdbColumn } from './columns/common.js'
 
 export type YdbSelectedField = {
 	path: string[]
@@ -11,32 +10,6 @@ export type YdbSelectedField = {
 }
 
 export type YdbSelectedFieldsOrdered = YdbSelectedField[]
-
-// A remote executor can expose data on a class prototype. Object.prototype itself supplies no columns.
-function hasRowField(row: Record<string, unknown>, key: string): boolean {
-	if (!Object.hasOwn(Object.prototype, key)) return key in row
-	for (
-		let source: object | null = row;
-		source && source !== Object.prototype;
-		source = Object.getPrototypeOf(source)
-	) {
-		if (Object.hasOwn(source, key)) return true
-	}
-	return false
-}
-
-export function assignRowField(row: Record<string, unknown>, key: string, value: unknown): void {
-	if (key === '__proto__') {
-		Object.defineProperty(row, key, {
-			value,
-			enumerable: true,
-			writable: true,
-			configurable: true,
-		})
-	} else {
-		row[key] = value
-	}
-}
 
 function getRowObjectValue(
 	row: Record<string, unknown>,
@@ -47,22 +20,22 @@ function getRowObjectValue(
 	let pathKey = path[path.length - 1]
 
 	if (is(field, Column)) {
-		if (hasRowField(row, field.name)) {
+		if (Object.hasOwn(row, field.name)) {
 			return row[field.name]
 		}
 
-		if (pathKey && hasRowField(row, pathKey)) {
+		if (pathKey && Object.hasOwn(row, pathKey)) {
 			return row[pathKey]
 		}
 	} else if (is(field, SQL.Aliased)) {
-		if (hasRowField(row, field.fieldAlias)) {
+		if (Object.hasOwn(row, field.fieldAlias)) {
 			return row[field.fieldAlias]
 		}
 
-		if (pathKey && hasRowField(row, pathKey)) {
+		if (pathKey && Object.hasOwn(row, pathKey)) {
 			return row[pathKey]
 		}
-	} else if (pathKey && hasRowField(row, pathKey)) {
+	} else if (pathKey && Object.hasOwn(row, pathKey)) {
 		return row[pathKey]
 	}
 
@@ -101,6 +74,14 @@ export function orderSelectedFields(
 	}, [])
 }
 
+export function getFieldDecoder(field: unknown): DriverValueDecoder<unknown, unknown> {
+	if (is(field, Column)) return field
+	if (is(field, Subquery)) field = field._.sql
+	else if (!is(field, SQL)) field = (field as SQL.Aliased).sql
+	// Drizzle stores mapWith() on SQL.decoder and omits that field from its declarations.
+	return (field as { decoder: DriverValueDecoder<unknown, unknown> }).decoder
+}
+
 export function mapResultRow<TResult>(
 	columns: YdbSelectedFieldsOrdered,
 	row: unknown[] | Record<string, unknown>,
@@ -110,29 +91,19 @@ export function mapResultRow<TResult>(
 	let rowValues = rowToArray(columns, row)
 
 	let result = columns.reduce<Record<string, any>>((current, { path, field }, columnIndex) => {
-		let decoder: { mapFromDriverValue(value: unknown): unknown }
-
-		if (is(field, Column)) {
-			decoder = field as unknown as YdbColumn
-		} else if (is(field, SQL)) {
-			decoder = (field as any).decoder
-		} else if (is(field, Subquery)) {
-			decoder = (field as any)._.sql.decoder
-		} else {
-			decoder = (field as any).sql.decoder
-		}
+		let decoder = getFieldDecoder(field)
 
 		let node = current
 		for (let [pathChunkIndex, pathChunk] of path.entries()) {
 			if (pathChunkIndex < path.length - 1) {
-				if (!Object.hasOwn(node, pathChunk)) {
-					assignRowField(node, pathChunk, {})
+				if (!(pathChunk in node)) {
+					node[pathChunk] = Object.create(null)
 				}
 				node = node[pathChunk]
 			} else {
 				let rawValue = rowValues[columnIndex]
 				let value = rawValue === null ? null : decoder.mapFromDriverValue(rawValue)
-				assignRowField(node, pathChunk, value)
+				node[pathChunk] = value
 
 				if (joinsNotNullableMap && is(field, Column) && path.length === 2) {
 					let objectName = path[0]!
@@ -150,7 +121,7 @@ export function mapResultRow<TResult>(
 		}
 
 		return current
-	}, {})
+	}, Object.create(null))
 
 	if (joinsNotNullableMap && Object.keys(nullifyMap).length > 0) {
 		for (let [objectName, tableName] of Object.entries(nullifyMap)) {

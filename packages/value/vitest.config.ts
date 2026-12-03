@@ -5,5 +5,6 @@ export default defineProject({
 		name: 'value',
 		include: ['src/**/*.test.ts'],
 		environment: 'node',
+		execArgv: ['--harmony-temporal'],
 	},
 })

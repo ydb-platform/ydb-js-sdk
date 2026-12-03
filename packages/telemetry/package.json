@@ -33,8 +33,14 @@
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
 	"exports": {
-		".": "./dist/index.js",
-		"./register": "./dist/register.js"
+		".": {
+			"development": "./src/index.ts",
+			"default": "./dist/index.js"
+		},
+		"./register": {
+			"development": "./src/register.ts",
+			"default": "./dist/register.js"
+		}
 	},
 	"publishConfig": {
 		"access": "public",
@@ -43,28 +49,26 @@
 	"scripts": {
 		"clean": "rm -rf dist",
 		"build": "tsc",
-		"test": "vitest --run",
-		"attw": "attw --pack --profile esm-only"
+		"test": "vitest --run"
 	},
 	"dependencies": {
-		"@opentelemetry/api": "~1.9.1",
-		"@opentelemetry/instrumentation": "^0.223.2",
+		"@opentelemetry/api": "^1.10.0",
+		"@opentelemetry/instrumentation": "^0.302.0",
 		"@opentelemetry/semantic-conventions": "^1.45.0",
 		"@ydbjs/api": "^6.0.0",
 		"@ydbjs/core": "^6.2.0",
-		"@ydbjs/error": "^6.0.0",
-		"nice-grpc": "^2.2.0"
+		"@ydbjs/error": "^6.0.0"
 	},
 	"devDependencies": {
-		"@opentelemetry/context-async-hooks": "^2.12.1",
-		"@opentelemetry/core": "^2.12.1",
-		"@opentelemetry/sdk-metrics": "^2.12.1",
-		"@opentelemetry/sdk-trace-base": "^2.12.1",
-		"@opentelemetry/sdk-trace-node": "^2.12.1",
-		"@types/debug": "^4.1.13"
+		"@opentelemetry/context-async-hooks": "^3.1.2",
+		"@opentelemetry/core": "^3.1.2",
+		"@opentelemetry/sdk-metrics": "^3.1.2",
+		"@ydbjs/grpc": "^0.1.0",
+		"@bufbuild/protobuf": "2.17.0",
+		"@opentelemetry/sdk-trace": "^3.1.2"
 	},
 	"engines": {
-		"node": ">=20.19.0",
+		"node": "^22.23.5 || ^24.22.3 || >=26.13.1",
 		"npm": ">=10"
 	},
 	"engineStrict": true

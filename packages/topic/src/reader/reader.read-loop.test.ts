@@ -1,15 +1,10 @@
-import {
-	createTopicTestServer,
-	readService,
-	waitForPeerCancellation,
-} from './test-server.fixtures.ts'
-import { abortable, withResolvers } from '@ydbjs/abortable'
-import { Codec } from '@ydbjs/api/topic'
+import { abortable } from '@ydbjs/abortable'
+import { Codec, TopicServiceDefinition } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
-
+import { Server } from '@ydbjs/grpc'
 import { expect, test } from 'vitest'
 
-import { createTopicReader } from './reader.ts'
+import { createTopicReader } from './index.ts'
 import {
 	initResponse,
 	readResponse,
@@ -22,8 +17,8 @@ let bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
 let text = (payload: Uint8Array): string => new TextDecoder().decode(payload)
 
 test('rejects a zero read limit', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage } of requests) {
 				if (clientMessage.case === 'initRequest') {
@@ -56,8 +51,8 @@ test('rejects a zero read limit', async (tc) => {
 
 test('delivers a large batch of tiny messages without overflowing the argument stack', async (tc) => {
 	let count = 150_000
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage } of requests) {
 				if (clientMessage.case === 'initRequest') {
@@ -94,8 +89,8 @@ test('delivers a large batch of tiny messages without overflowing the argument s
 })
 
 test('rejects a negative read limit', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage } of requests) {
 				if (clientMessage.case === 'initRequest') {
@@ -128,8 +123,8 @@ test('rejects a negative read limit', async (tc) => {
 
 test('redelivers messages dequeued by an aborted read()', async (tc) => {
 	let grants: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage } of requests) {
 				if (clientMessage.case === 'initRequest') {
@@ -199,8 +194,8 @@ test('redelivers messages dequeued by an aborted read()', async (tc) => {
 
 test('preserves the remaining slices when a read is aborted between yields', async (tc) => {
 	let grants: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage } of requests) {
 				if (clientMessage.case === 'initRequest') {
@@ -260,12 +255,12 @@ test('preserves the remaining slices when a read is aborted between yields', asy
 })
 
 test('drops revoked slices and releases their response credit once between yields', async (tc) => {
-	let revoke = withResolvers<void>()
-	let stopped = withResolvers<void>()
-	let nextResponse = withResolvers<void>()
+	let revoke = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
+	let nextResponse = Promise.withResolvers<void>()
 	let grants: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			let started = 0
 			for await (let { clientMessage } of requests) {
@@ -345,8 +340,8 @@ test('drops revoked slices and releases their response credit once between yield
 })
 
 test('retains shared response credit until its live partition finishes after a stop', async (tc) => {
-	let revoke = withResolvers<void>()
-	let stopped = withResolvers<void>()
+	let revoke = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	let response = readResponse({
 		partitionSessionId: 1n,
 		bytesSize: 400n,
@@ -368,8 +363,8 @@ test('retains shared response credit until its live partition finishes after a s
 	}
 	response.serverMessage.value.partitionData.push(second.serverMessage.value.partitionData[0]!)
 	let grants: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			let started = 0
 			for await (let { clientMessage } of requests) {
@@ -428,11 +423,11 @@ test('retains shared response credit until its live partition finishes after a s
 })
 
 test('accepts an oversized response and replenishes the full server-reported bytes', async (tc) => {
-	let sendFirst = withResolvers<void>()
-	let sendSecond = withResolvers<void>()
+	let sendFirst = Promise.withResolvers<void>()
+	let sendSecond = Promise.withResolvers<void>()
 	let grants: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			for await (let { clientMessage } of requests) {
 				if (clientMessage.case === 'initRequest') {
@@ -495,8 +490,8 @@ test('returns the server response size once after all 100 message batches are de
 	let maxBufferBytes = 8n * 1024n * 1024n
 	let responseBytes = 10n * 1024n * 1024n
 	let grants: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage } of requests) {
 				if (clientMessage.case === 'initRequest') {
@@ -542,8 +537,8 @@ test('returns the server response size once after all 100 message batches are de
 })
 
 test('resumes a split response across partition groups without repeating messages or credit', async (tc) => {
-	let revoke = withResolvers<void>()
-	let stopped = withResolvers<void>()
+	let revoke = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	let response = readResponse({
 		partitionSessionId: 1n,
 		bytesSize: 500n,
@@ -565,8 +560,8 @@ test('resumes a split response across partition groups without repeating message
 	}
 	response.serverMessage.value.partitionData.push(second.serverMessage.value.partitionData[0]!)
 	let grants: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			let started = 0
 			for await (let { clientMessage } of requests) {
@@ -630,10 +625,10 @@ test('resumes a split response across partition groups without repeating message
 })
 
 test('rejects a batch when its codec destroys the reader during decoding', async (tc) => {
-	let cancelled = withResolvers<void>()
+	let cancelled = Promise.withResolvers<void>()
 	let grants: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			context.signal.addEventListener('abort', () => cancelled.resolve(), { once: true })
 			for await (let { clientMessage } of requests) {
@@ -656,7 +651,6 @@ test('rejects a batch when its codec destroys the reader during decoding', async
 					})
 				}
 			}
-			await waitForPeerCancellation(context.signal)
 		},
 	})
 	let port = await server.listen('127.0.0.1:0')
@@ -694,7 +688,7 @@ test('rejects a batch when its codec destroys the reader during decoding', async
 })
 
 test('releases response credit at the batch limit before a stopped trailing partition', async (tc) => {
-	let stopped = withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	let response = readResponse({
 		partitionSessionId: 1n,
 		bytesSize: 300n,
@@ -716,8 +710,8 @@ test('releases response credit at the batch limit before a stopped trailing part
 	}
 	response.serverMessage.value.partitionData.push(second.serverMessage.value.partitionData[0]!)
 	let grants: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			let started = 0
 			for await (let { clientMessage } of requests) {

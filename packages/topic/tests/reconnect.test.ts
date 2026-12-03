@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
 	CreateTopicRequestSchema,
 	DescribeTopicRequestSchema,
@@ -5,7 +6,6 @@ import {
 	DropTopicRequestSchema,
 	TopicServiceDefinition,
 } from '@ydbjs/api/topic'
-import { randomUUID } from 'node:crypto'
 import { channel } from 'node:diagnostics_channel'
 import { once } from 'node:events'
 import { type Socket, createConnection, createServer } from 'node:net'
@@ -17,7 +17,7 @@ import { expect, inject, test } from 'vitest'
 
 import type { TopicMessage } from '../src/message.ts'
 import { createTopicReader } from '../src/reader/index.ts'
-import { TopicWriter } from '@ydbjs/topic'
+import { createTopicWriter } from '../src/writer/index.ts'
 
 test(
 	'reconciles writes and commits after TCP disconnects with server responses withheld',
@@ -76,7 +76,7 @@ test(
 				writerEvents.unsubscribe(onWriterReconnect)
 			},
 		}
-		await using writer = new TopicWriter(driver, { topic: topic.path, producer: 'producer' })
+		await using writer = createTopicWriter(driver, { topic: topic.path, producer: 'producer' })
 		await using reader = createTopicReader(driver, { topic: topic.path, consumer: 'consumer' })
 		let committed = new Set<number>()
 		let commitInterrupted = false
@@ -162,7 +162,7 @@ test(
 		using driver = new Driver(fault.endpoint, { 'ydb.sdk.enable_discovery': false })
 		await driver.ready(tc.signal)
 		let acknowledged: bigint[] = []
-		using writer = new TopicWriter(driver, {
+		using writer = createTopicWriter(driver, {
 			topic: topic.path,
 			producer: 'producer',
 			onAck: (seqNo) => acknowledged.push(seqNo),

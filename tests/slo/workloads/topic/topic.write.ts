@@ -2,30 +2,25 @@ import { workerData } from 'node:worker_threads'
 
 import { ValueType } from '@opentelemetry/api'
 import { Driver } from '@ydbjs/core'
-import { TopicWriter } from '@ydbjs/topic'
+import { createTopicWriter } from '@ydbjs/topic/writer'
 
 import { installSafetyHandlers } from '../../lib/safety.ts'
 import { meterProvider } from '../../lib/telemetry.ts'
-import { RateLimiter } from '../../lib/rate-limiter.ts'
-import { type WorkerData, abortOnStop } from '../../lib/worker-api.ts'
+import { type WorkerData, abortOnStop, runPaced } from '../../lib/worker-api.ts'
 
 installSafetyHandlers()
 
 let { name, params } = workerData as WorkerData
-let rps = Number(params['rps'] ?? 100)
+let rps = parseInt(params['rps'] ?? '100', 10)
 let topic = params['topic'] ?? 'slo-topic'
-let partitions = Number(params['partitions'] ?? 10)
-let size = Number(params['size'] ?? 128)
-
-if (!Number.isSafeInteger(rps) || rps <= 0) throw new RangeError('rps must be a positive integer')
-if (!Number.isSafeInteger(partitions) || partitions <= 0)
-	throw new RangeError('partitions must be a positive integer')
-if (!Number.isSafeInteger(size) || size < 0)
-	throw new RangeError('size must be a non-negative integer')
+let partitions = parseInt(params['partitions'] ?? '10', 10)
+let size = parseInt(params['size'] ?? '128', 10)
 
 let ctrl = new AbortController()
 
-// RSS is process-wide; the heap gauges describe this worker isolate.
+// Process-memory gauge (same shape as the kv workloads): rss is process-wide,
+// heapUsed is this worker's isolate — the long-run leak signal. Op-level metrics
+// stay out: the topic chaos signal is binary (ordering either holds or the run fails).
 meterProvider
 	.getMeter('topic-write-meter')
 	.createObservableGauge('sdk_memory_usage', {
@@ -46,39 +41,42 @@ meterProvider
 	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
 	await driver.ready()
 
-	using _ = abortOnStop(ctrl)
-	let writers: TopicWriter[] = []
-	try {
-		// Pin each producer to a single partition so its sequence can be checked in read order.
-		for (let i = 0; i < partitions; i++) {
-			writers.push(
-				new TopicWriter(driver, { topic, producer: `w-${i}`, partitionId: BigInt(i) })
-			)
+	// One writer per partition, each a unique producer id pinned to its partition, so
+	// every producer emits a single ordered auto-seqno stream on one partition. The
+	// reader verifies that stream's contiguity. No op-level telemetry here — the topic
+	// chaos signal is binary (see topic.read); metrics are meaningless once ordering
+	// breaks. The process-memory gauge above is orthogonal (leak observation).
+	let writers = Array.from({ length: partitions }, (_, i) =>
+		createTopicWriter(driver, {
+			topic,
+			producer: `w-${i}`,
+			partitionId: BigInt(i),
+		})
+	)
+	// Hard-stop every writer on scope exit, even if runPaced throws.
+	using _writers = { [Symbol.dispose]: () => writers.forEach((w) => w.destroy()) }
+
+	let payload = new Uint8Array(size)
+	let round = 0
+
+	async function writeOp(): Promise<void> {
+		try {
+			// write() is fire-and-forget; the writer reconnects transparently under
+			// chaos. A throw means it failed FATALLY (didn't survive) — crash so the
+			// supervisor restarts us, and a persistent failure exhausts the restart cap.
+			writers[round % partitions]!.write(payload)
+			round += 1
+		} catch (err) {
+			if (ctrl.signal.aborted) return
+			console.error('[topic.write] fatal write error:', err)
+			process.exit(1)
 		}
-		let limiter = new RateLimiter(rps)
-		let payload = new Uint8Array(size)
-		let next = 0
-		console.info(
-			'[topic.write] %d producers at %d RPS total (topic=%s)',
-			partitions,
-			rps,
-			topic
-		)
-		while (!ctrl.signal.aborted) {
-			try {
-				// oxlint-disable-next-line no-await-in-loop -- One pacing permit admits one write across all producers.
-				await limiter.wait(ctrl.signal)
-			} catch (error) {
-				if (ctrl.signal.aborted) break
-				throw error
-			}
-			writers[next]!.write(payload)
-			next = (next + 1) % writers.length
-		}
-		await Promise.all(writers.map((writer) => writer.close()))
-	} finally {
-		for (let writer of writers) writer.destroy()
 	}
+
+	console.info('[topic.write] %d producers at %d RPS total (topic=%s)', partitions, rps, topic)
+
+	using _ = abortOnStop(ctrl)
+	await runPaced(rps, writeOp, ctrl.signal)
 }
 
 process.exit(0)

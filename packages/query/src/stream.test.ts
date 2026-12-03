@@ -1,6 +1,4 @@
-import { withResolvers as deferred } from '@ydbjs/abortable'
 import { expect, test, vi } from 'vitest'
-import { Metadata } from 'nice-grpc'
 import { abortable } from '@ydbjs/abortable'
 
 import { type QueryPart, QueryStream, type QuerySummary } from './stream.ts'
@@ -10,10 +8,10 @@ function part(id = 1): QueryPart<{ id: number }> {
 }
 
 test('return aborts a pending read and waits for source cleanup', async (tc) => {
-	let entered = deferred<AbortSignal>()
-	let cleanupStarted = deferred<void>()
-	let cleanup = deferred<void>()
-	let read = deferred<void>()
+	let entered = Promise.withResolvers<AbortSignal>()
+	let cleanupStarted = Promise.withResolvers<void>()
+	let cleanup = Promise.withResolvers<void>()
+	let read = Promise.withResolvers<void>()
 	let onFinish = vi.fn()
 	await using stream = new QueryStream(
 		async function* (signal) {
@@ -45,8 +43,8 @@ test('return aborts a pending read and waits for source cleanup', async (tc) => 
 
 test('external cancellation closes a stream paused at yield without another read', async (tc) => {
 	let caller = new AbortController()
-	let cleanup = deferred<void>()
-	let finished = deferred<void>()
+	let cleanup = Promise.withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	let reason = new Error('caller cancelled')
 	let onFinish = vi.fn(() => finished.resolve())
 	await using stream = new QueryStream(
@@ -70,7 +68,7 @@ test('external cancellation closes a stream paused at yield without another read
 })
 
 test('successful EOF publishes the summary and leaves subsequent reads finished', async (tc) => {
-	let summary: QuerySummary = { metadata: Metadata({ 'x-test': 'complete' }) }
+	let summary: QuerySummary = { metadata: { 'x-test': ['complete'] } }
 	let onFinish = vi.fn()
 	await using stream = new QueryStream(
 		async function* (_signal, complete) {
@@ -118,8 +116,8 @@ test('a failed read preserves its error on later reads and closes the source', a
 })
 
 test('a second pending next is rejected without disturbing the active read', async (tc) => {
-	let entered = deferred<void>()
-	let read = deferred<void>()
+	let entered = Promise.withResolvers<void>()
+	let read = Promise.withResolvers<void>()
 	await using stream = new QueryStream(
 		async function* (signal) {
 			entered.resolve()
@@ -164,8 +162,8 @@ test('a pre-aborted signal rejects before the source starts', async () => {
 })
 
 test('throw aborts a pending read and preserves the supplied error', async (tc) => {
-	let entered = deferred<AbortSignal>()
-	let read = deferred<void>()
+	let entered = Promise.withResolvers<AbortSignal>()
+	let read = Promise.withResolvers<void>()
 	let cleanup = vi.fn()
 	let reason = new Error('consumer failed')
 	await using stream = new QueryStream(
@@ -190,9 +188,9 @@ test('throw aborts a pending read and preserves the supplied error', async (tc) 
 })
 
 test('completion metadata is not published before successful generator cleanup', async (tc) => {
-	let completing = deferred<void>()
-	let cleanup = deferred<void>()
-	let summary: QuerySummary = { metadata: Metadata({ 'x-test': 'complete' }) }
+	let completing = Promise.withResolvers<void>()
+	let cleanup = Promise.withResolvers<void>()
+	let summary: QuerySummary = { metadata: { 'x-test': ['complete'] } }
 	await using stream = new QueryStream(
 		async function* (_signal, complete) {
 			try {
@@ -217,7 +215,7 @@ test('completion metadata is not published before successful generator cleanup',
 
 test('failed generator cleanup does not expose a successful summary', async (tc) => {
 	let failure = new Error('cleanup failed')
-	let summary: QuerySummary = { metadata: Metadata({ 'x-test': 'complete' }) }
+	let summary: QuerySummary = { metadata: { 'x-test': ['complete'] } }
 	await using stream = new QueryStream(
 		async function* (_signal, complete) {
 			try {

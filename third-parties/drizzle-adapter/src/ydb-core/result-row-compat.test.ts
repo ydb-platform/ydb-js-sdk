@@ -9,17 +9,15 @@ test('maps an alias through a remote object row without selecting an inherited O
 	let db = drizzle(async () => ({ rows: [{ returned: 'name' }] }))
 	let [row] = await db.select({ group: { title: records.title } }).from(records)
 	expect(row).toEqual({ group: { title: 'name' } })
-	expect(Object.getPrototypeOf(row)).toBe(Object.prototype)
-	expect(Object.getPrototypeOf(Object.getOwnPropertyDescriptor(row, 'group')!.value)).toBe(
-		Object.prototype
-	)
+	expect(Object.getPrototypeOf(row)).toBeNull()
+	expect(Object.getPrototypeOf(Object.getOwnPropertyDescriptor(row, 'group')!.value)).toBeNull()
 })
 
-test('retains explicit columns on a remote row prototype', async () => {
+test('uses only own columns of a remote row and ignores its prototype', async () => {
 	let remote = Object.assign(Object.create({ toString: 'inherited column' }), {
 		returned: 'fallback',
 	})
 	let db = drizzle(async () => ({ rows: [remote] }))
 	let [row] = await db.select({ title: records.title }).from(records)
-	expect(row).toEqual({ title: 'inherited column' })
+	expect(row).toEqual({ title: 'fallback' })
 })

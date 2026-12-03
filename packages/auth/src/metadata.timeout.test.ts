@@ -2,7 +2,7 @@ import { channel, tracingChannel } from 'node:diagnostics_channel'
 import { once } from 'node:events'
 import { type ServerResponse, createServer } from 'node:http'
 
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { expect, test, vi } from 'vitest'
 
 import { MetadataCredentialsProvider } from './metadata.ts'
@@ -11,7 +11,7 @@ let providerFailures = channel('ydb:auth.provider.failed')
 
 // A local endpoint keeps response timing under test control without replacing fetch.
 test('cancels initiating and joining waits without cancelling the shared metadata fetch', async (tc) => {
-	let started = withResolvers<ServerResponse>()
+	let started = Promise.withResolvers<ServerResponse>()
 	let requests = 0
 	await using server = createServer((_request, response) => {
 		requests++
@@ -70,7 +70,7 @@ test('rejects an already cancelled token request without contacting metadata', a
 })
 
 test('bounds a shared metadata fetch by its own timeout after all callers cancel', async (tc) => {
-	let started = withResolvers<ServerResponse>()
+	let started = Promise.withResolvers<ServerResponse>()
 	let requests = 0
 	await using server = createServer((_request, response) => {
 		requests++
@@ -112,7 +112,7 @@ test('observes refresh failure after cancellation from a diagnostic subscriber',
 	let provider = new MetadataCredentialsProvider({ endpoint: `http://127.0.0.1:${address.port}` })
 	let caller = new AbortController()
 	let reason = new Error('Caller cancelled from a diagnostic subscriber')
-	let failed = withResolvers<unknown>()
+	let failed = Promise.withResolvers<unknown>()
 	let trace = tracingChannel('tracing:ydb:auth.token.fetch')
 	let onStart = (message: unknown) => {
 		if ((message as { provider: string }).provider === 'metadata') caller.abort(reason)

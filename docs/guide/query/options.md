@@ -28,7 +28,7 @@ The type argument is a tuple of row types, with one entry per result set; it doe
 Streaming keeps its row type argument: `session.stream<Row>()` yields parts with `rows`, `columns`, `truncated` and `resultSetIndex` inside the retry callback.
 
 ```ts
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient } from '@ydbjs/query'
 
 type UserRow = { id: bigint }
 type CountRow = { count: bigint }

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import * as http2 from 'node:http2'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,49 +9,37 @@ import { create } from '@bufbuild/protobuf'
 import { anyPack } from '@bufbuild/protobuf/wkt'
 import { AuthServiceDefinition, LoginResponseSchema, LoginResultSchema } from '@ydbjs/api/auth'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
-import { createServer } from 'nice-grpc'
-import { ServerCredentials } from '@grpc/grpc-js'
-import { expect, test } from 'vitest'
+import { RpcError, Server, type ServerOptions, Status } from '@ydbjs/grpc'
+import { expect, test, vi } from 'vitest'
 
 import { StaticCredentialsProvider } from './static.ts'
 
-function loginServer(tls?: { key: Buffer; cert: Buffer }) {
+vi.mock('node:http2', { spy: true })
+
+function loginServer(options?: ServerOptions) {
 	let requests: Array<{ user: string; password: string }> = []
-	let server = createServer()
-	server.add(
-		{ login: AuthServiceDefinition.login },
-		{
-			async login(request) {
-				requests.push({ user: request.user, password: request.password })
-				return create(LoginResponseSchema, {
-					operation: {
-						ready: true,
-						status: StatusIds_StatusCode.SUCCESS,
-						result: anyPack(
-							LoginResultSchema,
-							create(LoginResultSchema, { token: 'endpoint-token' })
-						),
-					},
-				})
-			},
-		}
-	)
-	let credentials = tls
-		? ServerCredentials.createSsl(null, [{ private_key: tls.key, cert_chain: tls.cert }], false)
-		: ServerCredentials.createInsecure()
-	return {
-		requests,
-		listen(address: string) {
-			return server.listen(address, credentials)
+	let server = new Server(options)
+	server.add(AuthServiceDefinition, {
+		async login(request) {
+			requests.push({ user: request.user, password: request.password })
+			return create(LoginResponseSchema, {
+				operation: {
+					ready: true,
+					status: StatusIds_StatusCode.SUCCESS,
+					result: anyPack(
+						LoginResultSchema,
+						create(LoginResultSchema, { token: 'endpoint-token' })
+					),
+				},
+			})
 		},
-		[Symbol.dispose]() {
-			server.forceShutdown()
-		},
-	}
+	})
+	return { server, requests }
 }
 
 test.for(['http', 'grpc'])('authenticates at the configured %s endpoint', async (protocol, tc) => {
-	using peer = loginServer()
+	let { server, requests } = loginServer()
+	using peer = server
 	let port = await peer.listen('127.0.0.1:0')
 	let provider = new StaticCredentialsProvider(
 		{ username: 'test-user', password: 'test-password' },
@@ -58,7 +47,7 @@ test.for(['http', 'grpc'])('authenticates at the configured %s endpoint', async 
 	)
 
 	expect(await provider.getToken(true, tc.signal)).toBe('endpoint-token')
-	expect(peer.requests).toEqual([{ user: 'test-user', password: 'test-password' }])
+	expect(requests).toEqual([{ user: 'test-user', password: 'test-password' }])
 })
 
 test('authenticates through the configured Unix socket', async (tc) => {
@@ -68,7 +57,8 @@ test('authenticates through the configured Unix socket', async (tc) => {
 			return rm(this.path, { recursive: true, force: true })
 		},
 	}
-	using peer = loginServer()
+	let { server, requests } = loginServer()
+	using peer = server
 	let endpoint = `unix://${join(files.path, 'auth.sock')}`
 	await peer.listen(endpoint)
 	let provider = new StaticCredentialsProvider(
@@ -77,7 +67,7 @@ test('authenticates through the configured Unix socket', async (tc) => {
 	)
 
 	expect(await provider.getToken(true, tc.signal)).toBe('endpoint-token')
-	expect(peer.requests).toHaveLength(1)
+	expect(requests).toHaveLength(1)
 })
 
 test.for(['grpcs', 'grpc', 'GRPC', 'gRpC', ' grpc'])(
@@ -113,16 +103,39 @@ test.for(['grpcs', 'grpc', 'GRPC', 'gRpC', ' grpc'])(
 			{ signal: tc.signal }
 		)
 		let ca = await readFile(certificate)
-		using peer = loginServer({ key: await readFile(key), cert: ca })
+		let { server, requests } = loginServer({ tls: { key: await readFile(key), cert: ca } })
+		using peer = server
 		let port = await peer.listen('127.0.0.1:0')
 		let provider = new StaticCredentialsProvider(
 			{ username: 'test-user', password: 'test-password' },
 			`${protocol}://127.0.0.1:${port}`,
 			{ ca },
-			{ 'grpc.ssl_target_name_override': 'ydb.test' }
+			{ tls: { servername: 'ydb.test' } }
 		)
 
 		expect(await provider.getToken(true, tc.signal)).toBe('endpoint-token')
-		expect(peer.requests).toHaveLength(1)
+		expect(requests).toHaveLength(1)
 	}
 )
+
+// Capture the transport authority without binding a well-known port.
+test('preserves explicit port 80 when enabling TLS for a grpc endpoint', async (tc) => {
+	let failure = new RpcError(Status.INVALID_ARGUMENT, 'Connection intercepted')
+	using connect = vi.spyOn(http2, 'connect').mockImplementation(() => {
+		throw failure
+	})
+	connect.mockClear()
+	let provider = new StaticCredentialsProvider(
+		{ username: 'test-user', password: 'test-password' },
+		'grpc://localhost:80',
+		{ minVersion: 'TLSv1.2' }
+	)
+
+	let token = provider.getToken(true, tc.signal)
+
+	await expect(token).rejects.toBe(failure)
+	expect(connect).toHaveBeenCalledOnce()
+	let [authority, options] = connect.mock.calls[0]!
+	expect(String(authority)).toBe('https://localhost:80/')
+	expect(options).toMatchObject({ minVersion: 'TLSv1.2' })
+})

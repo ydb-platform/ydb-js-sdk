@@ -9,7 +9,7 @@ description: 'YDB VectorStore for LangChain.js: KNN search, metadata filtering, 
 
 ## Installation
 
-Requires Node.js `>=20.19.0`.
+Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 
 ```bash
 npm install @ydbjs/langchain @langchain/core@^1.1.29
@@ -72,13 +72,11 @@ driver.close()
 
 ### Sharing a QueryClient
 
-Use `@ydbjs/query` 6.4 or later in the v6 line for the `@ydbjs/query/client` entry point.
-
 Pass `queryClient` to use the same session pool for vector searches and other application queries. The application owns the shared client and its driver. Close all stores first, then the client, then the driver. With `await using`, declaring them in the order below handles cleanup on scope exit.
 
 ```typescript
 import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient } from '@ydbjs/query'
 
 using driver = new Driver('grpc://localhost:2136/local')
 await using queryClient = new QueryClient(driver)
@@ -122,6 +120,7 @@ let ids = await store.addDocuments([
 The `ids` array must contain one non-empty string per document.
 For example, `store.addDocuments([doc], { ids: [''] })` rejects before embedding or schema initialization.
 `addVectors` also checks `options.ids` before schema initialization.
+When `options.ids` is omitted, the store also validates `Document.id` before schema initialization. In `addDocuments` this happens before embedding.
 
 ```typescript
 await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
@@ -130,12 +129,12 @@ await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
 
 Inserting the same ID replaces the document (`UPSERT`). This also applies to IDs supplied by LangChain `index()` with a `RecordManager`.
 
-`addDocuments` calls the embedding model once with all input texts. `batchSize` limits the number of documents in each YDB write and defaults to 32.
+`batchSize` limits both embedding requests and YDB write batches and defaults to 32 documents.
 Batches run sequentially and commit separately.
 If a later batch fails, earlier writes remain.
 Generated UUIDs stay fixed across internal write retries. Supply stable IDs when retrying a failed call, since a new call generates new UUIDs.
 
-For precomputed embeddings, `addVectors` and `similaritySearchVectorWithScore` accept `number[]` and `Float32Array` vectors. Set `indexVectorDimension` to the dimension produced by your model when enabling a vector index. Use a table with compatible embeddings when changing models.
+Embeddings must be non-empty, contain finite Float32 values, and have a consistent dimension within an ingestion call. With an index, ingestion and query vectors must match `indexVectorDimension`. Without an index, the store does not infer the dimension of existing rows; use a table with compatible embeddings when changing models.
 
 ## Similarity Search
 
@@ -149,6 +148,8 @@ let scored = await store.similaritySearchWithScore('query text', 4)
 // Search using a pre-computed embedding vector
 let vectorResults = await store.similaritySearchVectorWithScore(queryVector, 4)
 ```
+
+With `k: 0`, search returns an empty array without embedding or accessing the table. A null or invalid score returned by YDB causes an error rather than being converted to zero.
 
 ## Metadata Filtering
 
@@ -228,7 +229,7 @@ await store.drop()
 
 `deleteAll` must be a boolean. With `deleteAll: true`, the store deletes all rows.
 An empty `ids` array without `deleteAll: true` issues no queries.
-If an existing document was saved with `Document.id: ''`, use `store.delete({ ids: [''] })` to remove that row.
+When `ids` is supplied, `delete()` rejects invalid IDs before schema initialization.
 
 ## Column Name Overrides
 

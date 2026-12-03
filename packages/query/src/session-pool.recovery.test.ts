@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { channel } from 'node:diagnostics_channel'
 import { create } from '@bufbuild/protobuf'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import {
 	CreateSessionResponseSchema,
@@ -11,7 +11,7 @@ import {
 } from '@ydbjs/api/query'
 import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
-import { createServer } from 'nice-grpc'
+import { Server } from '@ydbjs/grpc'
 
 import { SessionPool, SessionPoolFullError, type SessionPoolOptions } from './session-pool.ts'
 
@@ -28,51 +28,44 @@ async function startQueryServer() {
 	let createCount = 0
 	let deleteCount = 0
 
-	let server = createServer()
-	server.add(
-		{
-			createSession: QueryServiceDefinition.createSession,
-			attachSession: QueryServiceDefinition.attachSession,
-			deleteSession: QueryServiceDefinition.deleteSession,
+	let server = new Server()
+	server.add(QueryServiceDefinition, {
+		async createSession(_request, ctx) {
+			let id = ++createCount
+			let response = Promise.withResolvers<StatusIds_StatusCode>()
+			let cancelled = new Promise<void>((resolve) => {
+				if (ctx.signal.aborted) resolve()
+				else ctx.signal.addEventListener('abort', () => resolve(), { once: true })
+			})
+			let request = { signal: ctx.signal, cancelled, resolve: response.resolve }
+
+			if (waiting) {
+				let resolve = waiting
+				waiting = undefined
+				resolve(request)
+			} else {
+				requests.push(request)
+			}
+
+			let status = await abortable(ctx.signal, response.promise)
+			return create(CreateSessionResponseSchema, {
+				status,
+				sessionId: `recovery-${id}`,
+				nodeId: 0n,
+			})
 		},
-		{
-			async createSession(_request, ctx) {
-				let id = ++createCount
-				let response = withResolvers<StatusIds_StatusCode>()
-				let cancelled = new Promise<void>((resolve) => {
-					if (ctx.signal.aborted) resolve()
-					else ctx.signal.addEventListener('abort', () => resolve(), { once: true })
-				})
-				let request = { signal: ctx.signal, cancelled, resolve: response.resolve }
-
-				if (waiting) {
-					let resolve = waiting
-					waiting = undefined
-					resolve(request)
-				} else {
-					requests.push(request)
-				}
-
-				let status = await abortable(ctx.signal, response.promise)
-				return create(CreateSessionResponseSchema, {
-					status,
-					sessionId: `recovery-${id}`,
-					nodeId: 0n,
-				})
-			},
-			async *attachSession(_request, ctx) {
-				yield create(SessionStateSchema, { status: StatusIds_StatusCode.SUCCESS })
-				await new Promise<void>((resolve) => {
-					if (ctx.signal.aborted) return resolve()
-					ctx.signal.addEventListener('abort', () => resolve(), { once: true })
-				})
-			},
-			async deleteSession() {
-				deleteCount++
-				return create(DeleteSessionResponseSchema, { status: StatusIds_StatusCode.SUCCESS })
-			},
-		}
-	)
+		async *attachSession(_request, ctx) {
+			yield create(SessionStateSchema, { status: StatusIds_StatusCode.SUCCESS })
+			await new Promise<void>((resolve) => {
+				if (ctx.signal.aborted) return resolve()
+				ctx.signal.addEventListener('abort', () => resolve(), { once: true })
+			})
+		},
+		async deleteSession() {
+			deleteCount++
+			return create(DeleteSessionResponseSchema, { status: StatusIds_StatusCode.SUCCESS })
+		},
+	})
 
 	let port = await server.listen('127.0.0.1:0')
 	let driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
@@ -92,14 +85,14 @@ async function startQueryServer() {
 			let request = requests.shift()
 			if (request) return Promise.resolve(request)
 
-			let next = withResolvers<CreateRequest>()
+			let next = Promise.withResolvers<CreateRequest>()
 			waiting = next.resolve
 			return abortable(signal, next.promise)
 		},
 
 		[Symbol.dispose]() {
 			driver.close()
-			server.forceShutdown()
+			server[Symbol.dispose]()
 		},
 	}
 }

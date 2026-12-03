@@ -2,7 +2,7 @@ import { channel } from 'node:diagnostics_channel'
 
 import { create } from '@bufbuild/protobuf'
 import { anyPack } from '@bufbuild/protobuf/wkt'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import {
 	DiscoveryServiceDefinition,
 	ListEndpointsResponseSchema,
@@ -11,12 +11,11 @@ import {
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { QueryServiceDefinition } from '@ydbjs/api/query'
 import { Driver } from '@ydbjs/core'
-import { createServer } from 'nice-grpc'
+import { Server } from '@ydbjs/grpc'
 import { expect, test, vi } from 'vitest'
 
 import { onAbort, resultPart, startClientServer, statusPart } from './client.fixtures.ts'
-import { query } from './index.ts'
-import { QueryClient } from './client.ts'
+import { QueryClient, query } from './index.ts'
 
 // Only timeout delivery is controlled; readiness, sessions and RPCs use the real transport.
 function controlledTimeout(milliseconds: number) {
@@ -42,42 +41,35 @@ function controlledTimeout(milliseconds: number) {
 test.for(['abort', 'timeout'] as const)(
 	'query %s during readiness leaves shared discovery usable',
 	async (mode, tc) => {
-		let server = createServer()
-		tc.onTestFinished(() => server.forceShutdown())
-		let entered = withResolvers<AbortSignal>()
-		let release = withResolvers<void>()
+		using server = new Server()
+		let entered = Promise.withResolvers<AbortSignal>()
+		let release = Promise.withResolvers<void>()
 		let creates = 0
 		let port = 0
-		server.add(
-			{ listEndpoints: DiscoveryServiceDefinition.listEndpoints },
-			{
-				async listEndpoints(_request, context) {
-					entered.resolve(context.signal)
-					await abortable(context.signal, release.promise)
-					return create(ListEndpointsResponseSchema, {
-						operation: {
-							ready: true,
-							status: Status.SUCCESS,
-							result: anyPack(
-								ListEndpointsResultSchema,
-								create(ListEndpointsResultSchema, {
-									endpoints: [{ address: '127.0.0.1', port, nodeId: 1 }],
-								})
-							),
-						},
-					})
-				},
-			}
-		)
-		server.add(
-			{ createSession: QueryServiceDefinition.createSession },
-			{
-				createSession() {
-					creates++
-					throw new Error('session acquisition before readiness')
-				},
-			}
-		)
+		server.add(DiscoveryServiceDefinition, {
+			async listEndpoints(_request, context) {
+				entered.resolve(context.signal)
+				await abortable(context.signal, release.promise)
+				return create(ListEndpointsResponseSchema, {
+					operation: {
+						ready: true,
+						status: Status.SUCCESS,
+						result: anyPack(
+							ListEndpointsResultSchema,
+							create(ListEndpointsResultSchema, {
+								endpoints: [{ address: '127.0.0.1', port, nodeId: 1 }],
+							})
+						),
+					},
+				})
+			},
+		})
+		server.add(QueryServiceDefinition, {
+			createSession() {
+				creates++
+				throw new Error('session acquisition before readiness')
+			},
+		})
 		port = await server.listen('127.0.0.1:0')
 		using driver = new Driver(`grpc://127.0.0.1:${port}/local`)
 		using client = new QueryClient(driver)
@@ -115,9 +107,9 @@ test.for(['abort', 'timeout'] as const)(
 test('cancelling a queued operation leaves the active sibling and its session usable', async (tc) => {
 	using server = await startClientServer()
 	using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
-	let entered = withResolvers<void>()
-	let release = withResolvers<void>()
-	let waiting = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let release = Promise.withResolvers<void>()
+	let waiting = Promise.withResolvers<void>()
 	let queued = channel('ydb:query.session.waiter.enqueued')
 	let listener = (event: unknown) => {
 		if ((event as { driver: unknown }).driver === server.driver.identity) waiting.resolve()
@@ -166,7 +158,7 @@ test('caller cancellation interrupts QueryClient backoff without another callbac
 	})
 	using client = new QueryClient(server.driver)
 	let caller = new AbortController()
-	let waiting = withResolvers<void>()
+	let waiting = Promise.withResolvers<void>()
 	let callbacks = 0
 	let operation = client
 		.retrySession(
@@ -197,8 +189,8 @@ test('caller cancellation interrupts QueryClient backoff without another callbac
 
 test('one operation timeout covers retries and reaches the active RPC', async (tc) => {
 	using timeout = controlledTimeout(1007)
-	let entered = withResolvers<void>()
-	let stopped = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	let executions = 0
 	using server = await startClientServer({
 		async *executeQuery(_request, context) {
@@ -235,8 +227,8 @@ test('one operation timeout covers retries and reaches the active RPC', async (t
 
 test('statement timeout cancels its RPC without cancelling the caller or retrying the scope', async (tc) => {
 	using timeout = controlledTimeout(1007)
-	let entered = withResolvers<void>()
-	let stopped = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	let executions = 0
 	using server = await startClientServer({
 		async *executeQuery(_request, context) {

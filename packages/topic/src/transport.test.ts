@@ -1,7 +1,5 @@
-import { AnonymousCredentialsProvider } from '@ydbjs/auth/anonymous'
-import { createTopicTestServer } from './reader/test-server.fixtures.ts'
 import { create } from '@bufbuild/protobuf'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import {
 	type StreamReadMessage_FromClient,
@@ -11,7 +9,7 @@ import {
 } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
 import { AsyncQueue } from '@ydbjs/fsm/queue'
-
+import { Server } from '@ydbjs/grpc'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -84,7 +82,7 @@ for (let [name, make] of Object.entries(transports)) {
 		`${name} stops waiting for a $0 token when destroyed`,
 		async (outcome) => {
 			using fixture = make()
-			let token = withResolvers<string>()
+			let token = Promise.withResolvers<string>()
 			let tokenError = new Error('Late token failure')
 			using acquisition = vi
 				.spyOn(fixture.driver, 'token', 'get')
@@ -96,12 +94,10 @@ for (let [name, make] of Object.entries(transports)) {
 			let refresh = fixture.transport.sendUpdateToken().then(
 				() => {
 					settled = true
-					return undefined
 				},
 				(error: unknown) => {
 					settled = true
 					failure = error
-					return undefined
 				}
 			)
 			fixture.transport.destroy(new Error('Transport stopped'))
@@ -127,7 +123,7 @@ for (let [name, make] of Object.entries(transports)) {
 
 	test(`${name} discards a token resolved after its stream was replaced`, async () => {
 		using fixture = make()
-		let oldToken = withResolvers<string>()
+		let oldToken = Promise.withResolvers<string>()
 		vi.spyOn(fixture.driver, 'token', 'get')
 			.mockReturnValueOnce(oldToken.promise)
 			.mockResolvedValue('current-token')
@@ -150,8 +146,8 @@ for (let [name, make] of Object.entries(transports)) {
 
 	test(`${name} keeps current token acquisition pending when an old refresh fails`, async () => {
 		using fixture = make()
-		let oldToken = withResolvers<string>()
-		let currentToken = withResolvers<string>()
+		let oldToken = Promise.withResolvers<string>()
+		let currentToken = Promise.withResolvers<string>()
 		let token = vi
 			.spyOn(fixture.driver, 'token', 'get')
 			.mockReturnValueOnce(oldToken.promise)
@@ -253,7 +249,7 @@ for (let [name, make] of Object.entries(transports)) {
 
 	test(`${name} does not open a stream after close interrupts driver readiness`, async () => {
 		using fixture = make()
-		let ready = withResolvers<void>()
+		let ready = Promise.withResolvers<void>()
 		vi.spyOn(fixture.driver, 'ready').mockReturnValue(ready.promise)
 		let createClient = vi.spyOn(fixture.driver, 'createClient')
 		fixture.connect()
@@ -271,43 +267,37 @@ test.for(['reader', 'writer'] as const)(
 	async (name, tc) => {
 		let streams: AbortSignal[] = []
 		let tokens: string[] = []
-		let updated = withResolvers<void>()
-		using server = createTopicTestServer()
-		server.add(
-			{
-				streamRead: TopicServiceDefinition.streamRead,
-				streamWrite: TopicServiceDefinition.streamWrite,
+		let updated = Promise.withResolvers<void>()
+		using server = new Server()
+		server.add(TopicServiceDefinition, {
+			async *streamRead(requests, context) {
+				streams.push(context.signal)
+				for await (let request of requests) {
+					let message = request.clientMessage
+					if (message.case === 'initRequest') yield readInit()
+					else if (message.case === 'updateTokenRequest') {
+						tokens.push(message.value.token)
+						updated.resolve()
+					}
+				}
 			},
-			{
-				async *streamRead(requests, context) {
-					streams.push(context.signal)
-					for await (let request of requests) {
-						let message = request.clientMessage
-						if (message.case === 'initRequest') yield readInit()
-						else if (message.case === 'updateTokenRequest') {
-							tokens.push(message.value.token)
-							updated.resolve()
-						}
+			async *streamWrite(requests, context) {
+				streams.push(context.signal)
+				for await (let request of requests) {
+					let message = request.clientMessage
+					if (message.case === 'initRequest') yield writeInit(0n)
+					else if (message.case === 'updateTokenRequest') {
+						tokens.push(message.value.token)
+						updated.resolve()
 					}
-				},
-				async *streamWrite(requests, context) {
-					streams.push(context.signal)
-					for await (let request of requests) {
-						let message = request.clientMessage
-						if (message.case === 'initRequest') yield writeInit(0n)
-						else if (message.case === 'updateTokenRequest') {
-							tokens.push(message.value.token)
-							updated.resolve()
-						}
-					}
-				},
-			}
-		)
+				}
+			},
+		})
 		let port = await server.listen('127.0.0.1:0')
 		let getToken = vi.fn<() => Promise<string>>().mockResolvedValue('initial-token')
 		using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 			'ydb.sdk.enable_discovery': false,
-			credentialsProvider: Object.assign(new AnonymousCredentialsProvider(), { getToken }),
+			credentialsProvider: { getToken },
 		})
 		let transport =
 			name === 'reader'

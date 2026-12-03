@@ -1,6 +1,6 @@
 # @ydbjs/error
 
-[![error coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=error)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/error)
+[![error coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/main/graph/badge.svg?component=error)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/main/packages/error)
 
 The `@ydbjs/error` package provides utilities for handling YDB-specific errors in JavaScript/TypeScript applications. It simplifies error classification and provides detailed error messages for better debugging and troubleshooting.
 
@@ -20,7 +20,7 @@ npm install @ydbjs/error@6.0.0-alpha.2
 
 ## Usage
 
-`TransactionCompletionError` from `@ydbjs/query/client` means the database commit succeeded but a completion hook failed. Its `committed` field is `true`, and `cause` contains the original hook error. Replaying the transaction would repeat work already committed.
+`TransactionCompletionError` from `@ydbjs/error` means the database commit succeeded but a completion hook failed. Its `committed` field is `true`, and `cause` contains the original hook error. Replaying the transaction would repeat work already committed.
 
 ### Handling YDB Errors
 

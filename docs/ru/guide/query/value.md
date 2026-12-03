@@ -82,7 +82,7 @@ await sql`INSERT INTO t(id, ts, meta) VALUES (${new Uint64(1n)}, ${new Timestamp
 
 Обычно достаточно нативных JS типов (number, string, boolean, Date) и fromJs — он корректно выведет типы. Специальные классы пригодятся для явного контроля формата/диапазона.
 
-Значения `Variant`, в том числе внутри контейнеров, читайте в режиме `raw`. Передайте `{ raw: true }` в `session.execute(text, parameters, { raw: true })` или вызовите `.raw()` для запроса с тегом `sql`. Ячейка содержит protobuf-сообщение `Ydb.Value`, а тип колонки доступен в `result.resultSets[0].columns`.
+Значения `Variant`, в том числе внутри контейнеров, читаются в режиме `raw`. Передайте `{ raw: true }` в `session.execute(text, parameters, options)` или вызовите `.raw()` у запроса, созданного тегом `sql`. Ячейка содержит protobuf-сообщение `Ydb.Value`, а тип колонки доступен в `result.resultSets[0].columns`.
 
 ## fromJs и toJs
 
@@ -93,12 +93,18 @@ const ydbVal = fromJs({ a: 1, b: [true, false] })
 console.log(toJs(ydbVal)) // { a: 1, b: [true, false] }
 ```
 
+## Результаты в формате Temporal
+
+Обычные и потоковые запросы возвращают объекты Temporal для дат, меток времени и интервалов, в том числе внутри контейнеров. Например, YDB Timestamp превращается в `Temporal.Instant` с точностью до микросекунды. В режиме raw возвращаются исходные protobuf-ячейки. `TzDate` и `TzDate32` остаются значениями SDK, которые сохраняют дату и зону.
+
+На Node.js 22 и 24 запускайте приложение командой `node --harmony-temporal app.js`. На Node.js 26 и поддерживаемых версиях Bun флаг не нужен. Приложение также может подключить собственный полифил до чтения временных значений. [Настройка и соответствие типов](https://github.com/ydb-platform/ydb-js-sdk/tree/main/packages/value#temporal-setup).
+
 ## Тип колонки в результате запроса
 
 ```ts
 import { toJsonString } from '@bufbuild/protobuf'
 import { TypeSchema } from '@ydbjs/api/value'
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient } from '@ydbjs/query'
 
 await using client = new QueryClient(driver)
 let result = await client.retrySession((session) => session.execute('SELECT 1 AS a'))

@@ -1,14 +1,14 @@
 import { runInNewContext } from 'node:vm'
 import { WireType } from '@bufbuild/protobuf/wire'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { Syntax } from '@ydbjs/api/query'
 import { Bytes, Int32 } from '@ydbjs/value/primitive'
 import { expect, test } from 'vitest'
 
 import { resultPart, startClientServer, statusPart } from './client.fixtures.ts'
-import { query } from './index.ts'
-import { QueryClient } from './client.ts'
+import { QueryClient, query } from './index.ts'
+import { encodeParameters } from './parameters.ts'
 
 test('a tagged query replays foreign-realm bytes and unknown protobuf fields unchanged', async (tc) => {
 	let attempts = 0
@@ -59,6 +59,15 @@ test('a tagged query replays foreign-realm bytes and unknown protobuf fields unc
 	}
 })
 
+test('query parameter encoding rejects an out-of-range protobuf scalar', () => {
+	let input = new Int32(1)
+	input.encode().value = { case: 'int32Value', value: 2 ** 31 }
+
+	expect(() => {
+		encodeParameters({ input })
+	}).toThrow(/out of range/)
+})
+
 test('a tagged retry preserves encoded text and options when it replaces a session', async (tc) => {
 	let attempts = 0
 	using server = await startClientServer({
@@ -71,7 +80,7 @@ test('a tagged retry preserves encoded text and options when it replaces a sessi
 	let statement = sql`SELECT ${42} AS id`.pool('original').signal(tc.signal)
 
 	statement.on('retry', () => {
-		statement.parameter('p0', new Int32(99))
+		statement.parameter('p0', 99)
 		statement.pool('changed')
 		statement.syntax(Syntax.PG)
 	})
@@ -84,7 +93,7 @@ test('a tagged retry preserves encoded text and options when it replaces a sessi
 	for (let request of server.executions) {
 		expect(request.query).toMatchObject({
 			case: 'queryContent',
-			value: { text: 'DECLARE $p0 AS Int32;\nSELECT $p0 AS id', syntax: Syntax.YQL_V1 },
+			value: { text: 'SELECT $p0 AS id', syntax: Syntax.YQL_V1 },
 		})
 		expect(request.poolId).toBe('original')
 		expect(request.parameters.$p0!.value!.value).toEqual({ case: 'int32Value', value: 42 })
@@ -95,8 +104,8 @@ test('a tagged query encodes its inputs before waiting for a session', async (tc
 	using server = await startClientServer()
 	await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
 	let sql = query(client)
-	let acquired = withResolvers<void>()
-	let release = withResolvers<void>()
+	let acquired = Promise.withResolvers<void>()
+	let release = Promise.withResolvers<void>()
 	let payload = Buffer.from([1, 2, 3])
 
 	let busy = client.retrySession({ signal: tc.signal }, async (_session, signal) => {
@@ -112,7 +121,7 @@ test('a tagged query encodes its inputs before waiting for a session', async (tc
 	})
 
 	payload.fill(9)
-	statement.parameter('p0', new Bytes(Buffer.from([7])))
+	statement.parameter('p0', Buffer.from([7]))
 	release.resolve()
 
 	await busy

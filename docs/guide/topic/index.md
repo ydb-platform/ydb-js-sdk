@@ -40,8 +40,8 @@ await using reader = t.createReader({
   consumer: 'svc-a',
 })
 
-for await (const batch of reader.read({ limit: 100, waitMs: 1000 })) {
-  if (!batch.length) continue
+for await (const batch of reader.read({ limit: 100, batchWindowMs: 1000 })) {
+  if (!batch.length) continue // periodic tick without blocking the loop
   // process batch
   await reader.commit(batch)
 }
@@ -121,7 +121,7 @@ await using reader = t.createReader({
   consumer: 'svc-a',
 })
 
-for await (const batch of reader.read({ waitMs: 500 })) {
+for await (const batch of reader.read({ batchWindowMs: 500 })) {
   // process messages from both topics, filtered partitions
 }
 ```
@@ -157,7 +157,7 @@ await using reader = t.createReader({
   },
   consumer: 'svc-a',
 })
-for await (const batch of reader.read({ waitMs: 500 })) {
+for await (const batch of reader.read({ batchWindowMs: 500 })) {
   // process recent events only
 }
 ```

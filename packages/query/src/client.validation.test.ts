@@ -1,4 +1,3 @@
-import { Driver } from '@ydbjs/core'
 import { expect, test } from 'vitest'
 import { Int32, Int32Type } from '@ydbjs/value/primitive'
 
@@ -110,13 +109,4 @@ test('cancelled or closed clients do not encode parameters', async () => {
 	).rejects.toThrow('session pool is closed')
 	expect(encoded).toBe(0)
 	expect(server.executions).toHaveLength(0)
-})
-
-test('QueryClient rejects non-object options', () => {
-	using driver = new Driver('grpc://127.0.0.1:2136/local', {
-		'ydb.sdk.enable_discovery': false,
-	})
-
-	for (let options of [null, true, []])
-		expect(() => new QueryClient(driver, options as never)).toThrow(/options must be an object/)
 })

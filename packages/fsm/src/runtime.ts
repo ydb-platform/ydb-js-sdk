@@ -1,14 +1,13 @@
-import { withResolvers } from '@ydbjs/abortable'
 import { linkSignals } from '@ydbjs/abortable'
 
 import { AsyncQueue } from './queue.js'
 import type {
+	EffectRuntime,
 	IngestHandle,
 	MachineEffect,
 	MachineEvent,
 	MachineRuntime,
 	RuntimeOptions,
-	TransitionRuntime,
 } from './types.js'
 
 // What HookRuntime needs from its owning Runtime; the Runtime class never leaves
@@ -20,8 +19,12 @@ type HookHost<S, E extends MachineEvent, O> = {
 	dispatch(event: E): void
 }
 
-// Transitions receive a read-only lifecycle view. The v6 effect handle also supports ingest and shutdown.
-class HookRuntime<S, E extends MachineEvent, O> implements TransitionRuntime<S, E, O> {
+// The runtime handle passed to transitions and effect handlers. Hooks have no
+// lifecycle access: a machine terminates by returning `final` from a transition,
+// and an effect that hits an unrecoverable error throws (destroying the machine).
+// Handing hooks the full runtime would invite `await runtime.close()` from inside
+// the drain loop — a structural promise-cycle deadlock.
+class HookRuntime<S, E extends MachineEvent, O> implements EffectRuntime<S, E, O> {
 	#host: HookHost<S, E, O>
 
 	constructor(host: HookHost<S, E, O>) {
@@ -52,7 +55,11 @@ class Runtime<
 	E extends MachineEvent,
 	FX extends MachineEffect,
 	O,
-> implements MachineRuntime<S, LC, E, O> {
+>
+	// Deliberately NOT an EffectRuntime: hooks must receive the HookRuntime view,
+	// whose close() cannot deadlock the drain loop they run in.
+	implements MachineRuntime<S, LC, E, O>
+{
 	#ac = new AbortController()
 
 	#state: S
@@ -131,7 +138,7 @@ class Runtime<
 		signal?: AbortSignal
 	): IngestHandle {
 		if (this.#stopped) {
-			throw new Error('runtime is not accepting new ingests')
+			throw new Error('Runtime is not accepting new ingests')
 		}
 
 		let ac = new AbortController()
@@ -306,7 +313,7 @@ class Runtime<
 
 	#waitForDrain(): Promise<void> {
 		if (!this.#drainCompletion) {
-			let { promise, resolve } = withResolvers<void>()
+			let { promise, resolve } = Promise.withResolvers<void>()
 			this.#drainCompletion = promise
 			this.#resolveDrainCompletion = resolve
 		}
@@ -385,7 +392,7 @@ class Runtime<
 
 					// Keep the await boundary; a drain-local cache cannot retain caller context beyond this drain.
 					// oxlint-disable-next-line no-await-in-loop
-					await (handler(this.#ctx, effect as never, this) ??
+					await (handler(this.#ctx, effect as never, this.#hookRuntime) ??
 						(completedEffect ??= Promise.resolve()))
 				}
 				effects = this.#advanceToEffects()

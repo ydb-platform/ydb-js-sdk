@@ -86,7 +86,7 @@ let delayFor = function delayFor(ctx: FullCtx, which: GlobalTimerName): number {
 		case 'start_timeout':
 			return DEFAULT_START_TIMEOUT_MS
 		case 'retry_backoff':
-			return ctx.retryDelayMs ?? backoffDelay(ctx.attempts)
+			return backoffDelay(ctx.attempts)
 		case 'recovery_window':
 			return ctx.recoveryWindowMs
 		case 'flush_tick':
@@ -152,18 +152,7 @@ let finalize = function finalize(ctx: FullCtx, reason: unknown): void {
 // timers with equal-jitter backoff, and transport-output → writer-event mapping.
 // The returned machine is the only handle the facade drives; every side effect
 // (sockets, timers, token refresh) fires from the effect handlers wired here.
-export interface WriterPolicy {
-	beforeConnect?: () => void
-	softBufferLimit?: boolean
-	allowManualSwitch?: boolean
-	retryDelay?: (error: unknown) => number | undefined
-}
-
-export function createWriterRuntime(
-	driver: Driver,
-	options: TopicWriterOptions,
-	policy?: WriterPolicy
-): WriterRuntime {
+export function createWriterRuntime(driver: Driver, options: TopicWriterOptions): WriterRuntime {
 	let initParams: InitParams = {
 		path: options.topic,
 		producerId: options.producer!,
@@ -194,9 +183,6 @@ export function createWriterRuntime(
 		{
 			maxInflightCount: options.maxInflightCount ?? DEFAULT_MAX_INFLIGHT_COUNT,
 			maxBatchBytes: MAX_BATCH_BYTES,
-			...(policy?.softBufferLimit && options.maxBufferBytes !== undefined
-				? { flushBytes: options.maxBufferBytes }
-				: {}),
 		},
 		{
 			retryOnSchemeError: options.retryOnSchemeError ?? false,
@@ -204,9 +190,6 @@ export function createWriterRuntime(
 			codec,
 		}
 	)
-
-	if (policy?.retryDelay) ctx.retryDelay = policy.retryDelay
-	if (policy?.allowManualSwitch) ctx.allowManualSwitch = true
 
 	let machine = createMachineRuntime<
 		WriterState,
@@ -231,7 +214,6 @@ export function createWriterRuntime(
 		effects: {
 			'writer.effect.transport.connect': (fullCtx, effect) => {
 				dbg.log('connect (getLastSeqNo=%s)', effect.getLastSeqNo)
-				policy?.beforeConnect?.()
 				fullCtx.transport.connect(effect.getLastSeqNo)
 			},
 
