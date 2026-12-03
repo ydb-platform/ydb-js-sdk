@@ -262,7 +262,7 @@ let interval64Base = customType<{
 		return 'Interval64'
 	},
 	toDriver(value) {
-		return new YdbInterval64(typeof value === 'number' ? BigInt(value) : value)
+		return new YdbInterval64(value)
 	},
 	fromDriver(value) {
 		if (typeof value === 'bigint' || typeof value === 'number') return value

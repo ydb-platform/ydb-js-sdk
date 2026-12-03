@@ -1,9 +1,8 @@
 import { Column } from 'drizzle-orm/column'
 import { is } from 'drizzle-orm/entity'
-import { SQL } from 'drizzle-orm/sql/sql'
+import { type DriverValueDecoder, SQL } from 'drizzle-orm/sql/sql'
 import { Subquery } from 'drizzle-orm/subquery'
 import { Table, getTableName } from 'drizzle-orm/table'
-import type { YdbColumn } from './columns/common.js'
 
 export type YdbSelectedField = {
 	path: string[]
@@ -75,11 +74,12 @@ export function orderSelectedFields(
 	}, [])
 }
 
-export function getFieldDecoder(field: unknown): { mapFromDriverValue(value: unknown): unknown } {
-	if (is(field, Column)) return field as unknown as YdbColumn
-	if (is(field, SQL)) return (field as any).decoder
-	if (is(field, Subquery)) return (field as any)._.sql.decoder
-	return (field as any).sql.decoder
+export function getFieldDecoder(field: unknown): DriverValueDecoder<unknown, unknown> {
+	if (is(field, Column)) return field
+	if (is(field, Subquery)) field = field._.sql
+	else if (!is(field, SQL)) field = (field as SQL.Aliased).sql
+	// Drizzle stores mapWith() on SQL.decoder and omits that field from its declarations.
+	return (field as { decoder: DriverValueDecoder<unknown, unknown> }).decoder
 }
 
 export function mapResultRow<TResult>(

@@ -259,6 +259,14 @@ test('encodes typed values on insert', () => {
 	expect(query.params[25]).toBe('Rarity')
 })
 
+test('interval64 requires bigint for microseconds outside the safe number range', () => {
+	let column = typesTable.interval64Value
+	expect(() => column.mapToDriverValue(Number.MAX_SAFE_INTEGER + 1)).toThrow(RangeError)
+	expect(column.mapToDriverValue(9_007_199_254_740_993n)).toEqual(
+		new YdbInterval64(9_007_199_254_740_993n)
+	)
+})
+
 test('rejects invalid decimal definitions', () => {
 	expect(() =>
 		toQuery(

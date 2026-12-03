@@ -260,24 +260,6 @@ function getOffsetClause(config: YdbRelationalAnyConfig): number | undefined {
 	return offset
 }
 
-function getExtrasSelection(
-	tableConfig: TableRelationalConfig,
-	config: YdbRelationalAnyConfig,
-	tableAlias: string
-): Array<{ tsKey: string; field: SQL.Aliased }> {
-	if (!config.extras) {
-		return []
-	}
-
-	let aliasedColumns = getAliasedColumns(tableConfig, tableAlias)
-	let extras =
-		typeof config.extras === 'function'
-			? config.extras(aliasedColumns as Record<string, YdbColumn>, { sql: yql })
-			: config.extras
-
-	return Object.entries(extras).map(([tsKey, field]) => ({ tsKey, field }))
-}
-
 function buildRelationFilter(columns: YdbColumn[], tuples: unknown[][]): SQL {
 	if (columns.length === 0) {
 		throw new Error('YDB relational relation filter requires at least one column')
@@ -460,7 +442,6 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 	}: YdbExecuteLevelOptions): YdbFlatQueryPlan {
 		let selectedRelations = this.#getSelectedRelations(tableConfig, config)
 		let selectedColumnKeys = getSelectedColumnKeys(tableConfig, config)
-		let selectedExtras = getExtrasSelection(tableConfig, config, tableAlias)
 
 		let hiddenColumnAliases = new Map<YdbColumn, string>()
 		let visibleEntries: YdbVisibleSelectionEntry[] = selectedColumnKeys.map((tsKey, index) => {
@@ -469,12 +450,18 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 			hiddenColumnAliases.set(column, alias)
 			return { tsKey, alias, field: aliasedTableColumn(column, tableAlias), decoder: column }
 		})
-		for (let [index, { tsKey, field }] of selectedExtras.entries()) {
-			visibleEntries.push({
-				tsKey,
-				alias: `__ydb_e${index}`,
-				field: mapColumnsInAliasedSQLToAlias(field, tableAlias),
-				decoder: getFieldDecoder(field),
+		if (config.extras) {
+			let extras =
+				typeof config.extras === 'function'
+					? config.extras(getAliasedColumns(tableConfig, tableAlias), { sql: yql })
+					: config.extras
+			Object.entries(extras).forEach(([tsKey, field], index) => {
+				visibleEntries.push({
+					tsKey,
+					alias: `__ydb_e${index}`,
+					field: mapColumnsInAliasedSQLToAlias(field, tableAlias),
+					decoder: getFieldDecoder(field),
+				})
 			})
 		}
 
