@@ -4,26 +4,30 @@ Thanks for your interest in contributing! This monorepo contains multiple `@ydbj
 
 ## Prerequisites
 
-- Node.js 22.12 or newer on the 22, 24 or 26 release lines, npm >= 10
+- Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`, npm >= 10
 - Docker (for integration/e2e tests using local YDB)
 
 ## Setup
 
 ```bash
-git clone --branch v6 https://github.com/ydb-platform/ydb-js-sdk.git
+git clone https://github.com/ydb-platform/ydb-js-sdk.git
 cd ydb-js-sdk
 npm ci
 ```
 
-The root installation covers SDK development, tests, and examples. Examples stay in the workspace graph so Changesets updates their SDK dependency ranges. Documentation is also a workspace on v6.
+The root installation covers SDK development, tests, and examples. Examples stay in the workspace graph so Changesets updates their SDK dependency ranges. Documentation and protobuf generation have separate dependencies.
 
 ```bash
 # Documentation
+npm ci --prefix docs
 npm run dev --prefix docs
 npm run build --prefix docs
 
 # Run an example from the workspace
 npm start --workspace=@ydbjs/examples-query
+
+# Installs the generator dependencies before regenerating the API
+npm run generate --workspace=@ydbjs/api
 ```
 
 ## Development
@@ -50,10 +54,10 @@ Run the same Query transaction and Topic offset tests on both releases, includin
 
 ## Release Process
 
-We use Changesets to manage versions and changelogs. The v6 release workflow runs Changesets on Node.js 24. Use Node.js 24 for local release rehearsals.
+We use Changesets to manage versions and changelogs.
 
 - Add a changeset: `npx @changesets/cli`
-- Changesets opens a release PR against `v6`. See [Releasing](./RELEASING.md) to review and publish a v6 update.
+- See [Releasing](./RELEASING.md) for v6 releases, v7 previews and the stable v7 cutover.
 
 ## Running Local YDB for Tests
 

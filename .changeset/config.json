@@ -1,11 +1,11 @@
 {
-	"$schema": "https://unpkg.com/@changesets/config@3.1.1/schema.json",
+	"$schema": "https://unpkg.com/@changesets/config@4.0.1/schema.json",
 	"changelog": ["@changesets/changelog-github", { "repo": "ydb-platform/ydb-js-sdk" }],
 	"commit": false,
 	"fixed": [],
 	"linked": [],
 	"access": "public",
-	"baseBranch": "v6",
+	"baseBranch": "main",
 	"updateInternalDependencies": "patch",
 	"ignore": ["@ydbjs/examples-*"]
 }
