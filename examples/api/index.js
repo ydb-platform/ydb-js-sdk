@@ -11,8 +11,6 @@
  * 2. Запустите: npm start
  */
 
-import assert from 'node:assert/strict'
-import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { anyUnpack } from '@bufbuild/protobuf/wkt'
 import {
 	DiscoveryServiceDefinition,
@@ -34,64 +32,57 @@ let driver = new Driver(connectionString, {
 
 console.log('🔗 Подключение к YDB:', connectionString)
 
-try {
-	await driver.ready()
-	console.log('✅ Подключение установлено')
+await driver.ready()
+console.log('✅ Подключение установлено')
 
-	let discovery = driver.createClient(DiscoveryServiceDefinition)
+let discovery = driver.createClient(DiscoveryServiceDefinition)
 
-	// Получаем endpoint'ы
-	console.log("\n📡 Доступные endpoint'ы:")
-	{
-		let response = await discovery.listEndpoints({ database: driver.database })
-		assert.equal(response.operation?.status, StatusIds_StatusCode.SUCCESS)
-		let endpoints = anyUnpack(response.operation.result, ListEndpointsResultSchema)
+// Получаем endpoint'ы
+console.log("\n📡 Доступные endpoint'ы:")
+{
+	let response = await discovery.listEndpoints({ database: driver.database })
+	let endpoints = anyUnpack(response.operation.result, ListEndpointsResultSchema)
 
-		console.log(`   Всего: ${endpoints?.endpoints?.length || 0}`)
-		endpoints?.endpoints?.forEach((endpoint, index) => {
-			let ssl = endpoint?.ssl ? ' (SSL)' : ''
-			console.log(`   ${index + 1}. ${endpoint?.address}:${endpoint?.port}${ssl}`)
+	console.log(`   Всего: ${endpoints?.endpoints?.length || 0}`)
+	endpoints?.endpoints?.forEach((endpoint, index) => {
+		let ssl = endpoint?.ssl ? ' (SSL)' : ''
+		console.log(`   ${index + 1}. ${endpoint?.address}:${endpoint?.port}${ssl}`)
+	})
+}
+
+// Получаем информацию о пользователе
+console.log('\n🆔 Информация о пользователе:')
+{
+	let response = await discovery.whoAmI({})
+	let whoAmI = anyUnpack(response.operation.result, WhoAmIResultSchema)
+
+	console.log(`   Пользователь: ${whoAmI?.user || 'анонимный'}`)
+	console.log(`   Группы: ${whoAmI?.groups?.join(', ') || 'нет'}`)
+}
+
+// Просматриваем структуру базы данных
+console.log('\n📁 Содержимое базы данных:')
+{
+	let scheme = driver.createClient(SchemeServiceDefinition)
+	let response = await scheme.listDirectory({ path: driver.database })
+	let directoryResult = anyUnpack(response.operation.result, ListDirectoryResultSchema)
+
+	console.log(`   Путь: ${driver.database}`)
+	console.log(`   Владелец: ${directoryResult?.self?.owner || 'неизвестно'}`)
+	console.log(`   Объектов: ${directoryResult?.children?.length || 0}`)
+
+	if (directoryResult?.children) {
+		let sortedChildren = [...directoryResult.children].sort((a, b) =>
+			(a?.name || '').localeCompare(b?.name || '')
+		)
+
+		sortedChildren.forEach((child, index) => {
+			let name = child?.name || 'неизвестно'
+			let isSystem = name.startsWith('.sys') ? ' 🔧' : ''
+			console.log(`   ${index + 1}. ${name} (тип: ${child?.type || 'неизвестно'})${isSystem}`)
 		})
 	}
-
-	// Получаем информацию о пользователе
-	console.log('\n🆔 Информация о пользователе:')
-	{
-		let response = await discovery.whoAmI({})
-		assert.equal(response.operation?.status, StatusIds_StatusCode.SUCCESS)
-		let whoAmI = anyUnpack(response.operation.result, WhoAmIResultSchema)
-
-		console.log(`   Пользователь: ${whoAmI?.user || 'анонимный'}`)
-		console.log(`   Группы: ${whoAmI?.groups?.join(', ') || 'нет'}`)
-	}
-
-	// Просматриваем структуру базы данных
-	console.log('\n📁 Содержимое базы данных:')
-	{
-		let scheme = driver.createClient(SchemeServiceDefinition)
-		let response = await scheme.listDirectory({ path: driver.database })
-		assert.equal(response.operation?.status, StatusIds_StatusCode.SUCCESS)
-		let directoryResult = anyUnpack(response.operation.result, ListDirectoryResultSchema)
-
-		console.log(`   Путь: ${driver.database}`)
-		console.log(`   Владелец: ${directoryResult?.self?.owner || 'неизвестно'}`)
-		console.log(`   Объектов: ${directoryResult?.children?.length || 0}`)
-
-		if (directoryResult?.children) {
-			let sortedChildren = [...directoryResult.children].sort((a, b) =>
-				(a?.name || '').localeCompare(b?.name || '')
-			)
-
-			sortedChildren.forEach((child, index) => {
-				let name = child?.name || 'неизвестно'
-				let isSystem = name.startsWith('.sys') ? ' 🔧' : ''
-				console.log(
-					`   ${index + 1}. ${name} (тип: ${child?.type || 'неизвестно'})${isSystem}`
-				)
-			})
-		}
-	}
-} finally {
-	driver.close()
 }
+
+driver.close()
 console.log('\n✅ Готово!')

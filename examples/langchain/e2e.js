@@ -4,10 +4,11 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { json } from 'node:stream/consumers'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
-test('searches and deletes documents using embeddings from an OpenAI-compatible endpoint', async (t) => {
-	let server = createServer(async (request, response) => {
+test('searches and deletes documents using embeddings from an OpenAI-compatible endpoint', async () => {
+	await using server = createServer(async (request, response) => {
 		assert.equal(request.url, '/v1/embeddings')
 		let { input, encoding_format } = await json(request)
 		let texts = Array.isArray(input) ? input : [input]
@@ -23,9 +24,8 @@ test('searches and deletes documents using embeddings from an OpenAI-compatible 
 	})
 	await once(server.listen(0, '127.0.0.1'), 'listening')
 
-	t.after(() => server[Symbol.asyncDispose]())
-
-	let { stdout } = await promisify(execFile)(process.execPath, ['index.js'], {
+	let example = fileURLToPath(new URL('./index.js', import.meta.url))
+	let { stdout } = await promisify(execFile)(process.execPath, [example], {
 		env: {
 			...process.env,
 			OPENAI_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,

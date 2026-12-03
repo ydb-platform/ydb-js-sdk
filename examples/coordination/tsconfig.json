@@ -1,12 +1,3 @@
 {
-	"compilerOptions": {
-		"allowJs": true,
-		"target": "ES2022",
-		"lib": ["ES2022", "ESNext.Disposable"],
-		"module": "NodeNext",
-		"outDir": "dist",
-		"skipLibCheck": true,
-		"types": []
-	},
-	"include": ["*.js"]
+	"extends": "../tsconfig.runtime.json"
 }

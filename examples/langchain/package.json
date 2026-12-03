@@ -7,14 +7,18 @@
 		"access": "restricted"
 	},
 	"scripts": {
-		"start": "node index.js",
-		"dev": "DEBUG=ydbjs:* node index.js",
-		"test": "node --test e2e.js"
+		"build": "tsc -p tsconfig.json",
+		"start": "npm run build --silent && node dist/index.js",
+		"dev": "npm run build --silent && DEBUG=ydbjs:* node dist/index.js",
+		"test": "npm run build --silent && node --test dist/e2e.js"
 	},
 	"dependencies": {
 		"@langchain/openai": "^1.0.0",
 		"@ydbjs/langchain": "*",
 		"@langchain/core": "^1.1.48"
+	},
+	"devDependencies": {
+		"typescript": "^6.0.3"
 	},
 	"engines": {
 		"node": ">=20.19.0",
