@@ -62,7 +62,7 @@ await q
 
 ```ts
 // Array of values (column order)
-const vals = await sql`SELECT 1 AS a, 2 AS b`.values()
+const [vals] = await sql`SELECT 1 AS a, 2 AS b`.values()
 console.log(vals) // [ [1, 2] ]
 
 // Raw Ydb.Value
