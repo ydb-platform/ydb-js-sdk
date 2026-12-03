@@ -62,10 +62,8 @@ await driver.ready()
 
 let sql = query(driver)
 
-// 4. Wrap the workload in a user-created span. The propagation middleware in
-//    `@ydbjs/core` reads `context.active()` on every outgoing RPC and injects
-//    W3C `traceparent` / `tracestate` headers — so the server sees this trace
-//    id and any future server-side instrumentation can correlate.
+// SDK spans use the application span as their parent. The registered
+// propagator carries the current trace context and baggage to YDB.
 let tracer = trace.getTracer('ydb-telemetry-example')
 
 await tracer.startActiveSpan('demo.workload', async (span) => {

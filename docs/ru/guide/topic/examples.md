@@ -61,7 +61,9 @@ await sql.begin(async (tx, signal) => {
   })
 
   for await (const batch of reader.read({ signal })) {
-    // обработка внутри транзакции
+    if (!batch.length) continue
+    // Обработать одну пачку в транзакции.
+    break
   }
 
   const writer = createTopicTxWriter(tx, driver, {

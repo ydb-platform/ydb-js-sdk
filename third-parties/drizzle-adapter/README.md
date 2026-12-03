@@ -35,6 +35,7 @@ Requires Node.js 20.19+ and `drizzle-orm@^0.45.2`.
 
 - **Driver ownership**: `createDrizzle({ connectionString })` owns the driver and closes it with `db.$client.close?.()`. Pass `{ driver }` to share an existing `YdbDriver` with other YDB clients.
 - **Query execution**: all builders go through `YdbSession`, which uses the same driver/pool as `@ydbjs/query` under the hood.
+- **Result records**: mapped rows and nested selection groups are ordinary JavaScript objects. Selected names such as `__proto__` and `constructor` are own properties. Use `Object.hasOwn(row, name)` to check field presence.
 - **Migrations**: `migrate()` records every applied migration in a YDB table; with `migrationLock` enabled, parallel deploy jobs coordinate through a lock table instead of racing.
 
 ## Usage
@@ -251,7 +252,7 @@ await migrate(db, {
 
 Use `bytes()` for binary `String`, `text()` for `Utf8`.
 
-`date()`, `datetime()`, `timestamp()` and the `currentUtc*` helpers return JavaScript `Date` values. Date-only columns use UTC midnight. `interval()` returns a number of microseconds. A remote executor can supply these values as SDK wrappers or native JavaScript values.
+`date()`, `datetime()`, `timestamp()` and the `currentUtc*` helpers return JavaScript `Date` values. Date-only columns use UTC midnight. Timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`. A remote executor can supply these values as SDK wrappers or native JavaScript values.
 
 ## Error Handling
 

@@ -78,7 +78,7 @@ const options: RetryConfig = {
 - `onRetry` ((ctx) => void): Hook called before each retry attempt.
 - `signal` (AbortSignal): Optional signal to support cancellation.
 
-The default policy retries gRPC `INTERNAL` and `UNAVAILABLE` only for idempotent operations. Either status can arrive after the server applied the request.
+Server gRPC `ABORTED` and `RESOURCE_EXHAUSTED` statuses are retryable. The default policy retries gRPC `INTERNAL` and `UNAVAILABLE` only for idempotent operations. Either status can arrive after the server applied the request.
 
 Aborting `signal` always stops the retry loop without consulting the retry predicate, even when its reason looks retryable. The rejection preserves `signal.reason`, including cancellation during backoff. `onRetry` runs before every subsequent attempt, including attempts with zero backoff.
 
@@ -256,7 +256,7 @@ channel('ydb:retry.exhausted').subscribe((msg) => {
 
 ### ⚠️ Subscribers must be safe
 
-**`node:diagnostics_channel` invokes subscribers synchronously.** Any exception thrown inside a subscriber propagates up the call stack and **will** disrupt the SDK — a buggy retry subscriber can break the very operation it observes. `@ydbjs/retry` does **not** wrap subscribers; wrap them yourself:
+Node.js runs diagnostics subscribers synchronously. An exception thrown by a subscriber triggers an `uncaughtException` and can terminate the process. Catch errors inside the subscriber. [Node.js diagnostics_channel](https://nodejs.org/api/diagnostics_channel.html#channelsubscribeonmessage)
 
 ```ts
 tracingChannel('tracing:ydb:retry.attempt').subscribe({

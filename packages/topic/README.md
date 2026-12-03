@@ -26,6 +26,8 @@ npm install @ydbjs/topic
 
 Requires Node.js >= 20.19.
 
+Contributing? The internal state machines are mapped in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Getting Started
 
 Two ways to use the client:
@@ -115,6 +117,8 @@ const source = {
 }
 ```
 
+Buffered messages remain encoded until `read()` selects them for delivery. `maxBufferBytes` limits server read credit, not decompressed memory or RSS; use `read({ limit })` to bound the number of messages decoded for one batch. A clean `close()` preserves the unread tail. `destroy()` synchronously stops the reader transport and timers, rejects pending operations, and discards unread data; the reader cannot be reused. Terminal errors also discard unread data. Decoding errors surface when the affected message is read.
+
 ### Reading and committing
 
 ```ts
@@ -127,12 +131,13 @@ for await (const batch of reader.read({ limit: 100, waitMs: 1000 })) {
   // Handle messages
   for (const m of batch) doSomething(m)
 
-  // Option A (simple): await commit for each batch
   await reader.commit(batch)
 }
 ```
 
 Always handle the promise returned by `reader.commit()`. Commit the processed batch together. `onCommittedOffset` observes confirmed offsets.
+
+`commit()` calls made synchronously in the same JavaScript turn are combined into one microtask batch and return the same promise. The first supplied message for each partition extends the v6 commit cursor through its offset. Committing only the last message of a consecutive batch therefore acknowledges earlier messages in that batch.
 
 ## Writer
 
@@ -142,12 +147,14 @@ Always handle the promise returned by `reader.commit()`. Commit the processed ba
 - `tx?`: `TX` — transaction to write within
 - `producer?`: `string` — producer id (auto‑generated if omitted)
 - `codec?`: `CompressionCodec` — compression (default RAW; built‑ins: RAW, GZIP, ZSTD)
-- `maxBufferBytes?`: `bigint` — writer buffer cap (default 256 MiB)
+- `maxBufferBytes?`: `bigint` — when set on the factory writer, triggers sending a partial batch as the threshold is reached. The factory can admit more data while earlier writes are awaiting acknowledgment.
 - `maxInflightCount?`: `number` — max messages in‑flight (default 1000)
 - `flushIntervalMs?`: `number` — periodic flush tick (default 10ms)
 - `updateTokenIntervalMs?`: `number` — auth token refresh interval (default 60000)
 - `retryConfig?(signal)`: tune connection retry strategy
 - `onAck?(seqNo, status)`: callback on message acknowledgment
+
+`write()` rejects metadata larger than 4096 combined UTF-8 key and value bytes before copying it or changing sequence numbers. Acknowledgments and reconnect recovery release the reserved payload and metadata bytes.
 
 ### Writing messages
 
@@ -170,7 +177,9 @@ const seqNo = writer.write(payload)
 await writer.flush()
 ```
 
-`write()` accepts `Uint8Array` only. Encode your own objects/strings as needed.
+`write()` accepts `Uint8Array` only. Encode your own objects/strings as needed. With RAW, the writer may retain your buffer without copying it. The same unchanged buffer may be passed to multiple `write()` calls, including while earlier writes are awaiting acknowledgment. Do not change its bytes or detach its backing buffer until all writes using it are acknowledged through `onAck` or a completed `flush()` called after those writes. Metadata and timestamps are copied when `write()` accepts the message.
+
+The factory writer returns an admission-time `seqNo` from `write()`. The server watermark can change the number after a producer reconnects; use `onAck` or a flush of pending messages to observe confirmation. A write during a pending factory flush throws. With `new TopicWriter(...)`, `write()` returns `void` and `flush()` captures the writes accepted before that call.
 
 ## Transactions
 

@@ -34,7 +34,9 @@ YDB requires authentication for most operations. The credentials provider you ch
 
 ---
 
-The metadata and static providers share one refresh across concurrent callers. The signal passed to `getToken(force?, signal?)` cancels that caller's wait. Other callers can still receive and cache the result. A new refresh has a five-second timeout including retries. Static credentials allow a background refresh up to 30 seconds while the cached token is still usable.
+## Token refresh
+
+Static and metadata providers share a refresh across concurrent callers. The signal passed to `getToken(force?, signal?)` cancels that caller’s wait. Other callers can receive the result, and the provider can cache it. A new refresh has a five-second timeout including retries. Static credentials allow up to 30 seconds for a background refresh while the cached token is still usable. Cached reads and calls joining a refresh create no additional provider timeout.
 
 ## Usage
 
@@ -224,7 +226,7 @@ Retry-loop spans are emitted from `@ydbjs/retry` automatically (`tracing:ydb:ret
 
 ### ⚠️ Subscribers must be safe
 
-**`node:diagnostics_channel` invokes subscribers synchronously.** Any exception thrown inside a subscriber propagates up the call stack and **will** disrupt the SDK — a buggy subscriber can break a `getToken()` call. `@ydbjs/auth` does **not** wrap your subscribers; wrap them yourself in `try/catch`.
+Node.js runs diagnostics subscribers synchronously. An exception thrown by a subscriber triggers an `uncaughtException` and can terminate the process. Catch errors inside the subscriber. [Node.js diagnostics_channel](https://nodejs.org/api/diagnostics_channel.html#channelsubscribeonmessage)
 
 ### Stability
 

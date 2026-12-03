@@ -25,20 +25,14 @@ export type TopicWriterOptions = {
 	// How often to update the token for the writer.
 	// Default is 60 seconds.
 	updateTokenIntervalMs?: number
-	// Maximum size of the buffer in bytes.
-	// If the buffer exceeds this size, the writer will flush the buffer and send the messages to the topic.
-	// This is useful to avoid memory leaks and to ensure that the writer does not hold too many messages in memory.
-	// If not provided, the default buffer size is 256MiB.
+	// When supplied, the factory asks the FSM to send a partial batch at this compressed-payload threshold.
 	maxBufferBytes?: bigint
 	// Maximum number of messages that can be in flight at the same time.
 	// If the number of messages in flight exceeds this number, the writer will wait for some messages to be acknowledged before sending new messages.
 	// This is useful to avoid overwhelming the topic with too many messages at once.
 	// Default is 1000 messages.
 	maxInflightCount?: number
-	// The Interval in milliseconds to flush the buffer automatically.
-	// If not provided, the writer will not flush the buffer automatically.
-	// This is useful to ensure that the writer does not hold too many messages in memory.
-	// Default is 10ms.
+	// Maximum background wait for a partial batch. Default 10ms.
 	flushIntervalMs?: number
 	// Retry configuration for the writer.
 	retryConfig?(signal: AbortSignal): RetryConfig
@@ -48,7 +42,7 @@ export type TopicWriterOptions = {
 
 export interface TopicWriter extends AsyncDisposable {
 	// Write a message to the topic.
-	// Returns a promise that resolves to the sequence number of the message that was written to the topic.
+	// Returns an admission-time sequence number before the server may have reported its producer watermark.
 	write(
 		payload: Uint8Array,
 		extra?: {

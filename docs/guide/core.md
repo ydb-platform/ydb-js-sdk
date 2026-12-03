@@ -224,12 +224,9 @@ using driver = new Driver(process.env['YDB_CONNECTION_STRING']!, {
 await driver.ready()
 ```
 
-Tips:
+The timeout is created only when a new token request starts. A cached read or a caller joining the existing refresh creates no additional provider timeout. The refresh clears `#refreshPromise` on both success and failure, so a later call can try again. Providers with short-lived tokens can also start a refresh before expiry while continuing to return the current token.
 
-- Cache the token and refresh it proactively (like `StaticCredentialsProvider`).
-- Mind timeouts: `ydb.sdk.token_timeout_ms` in driver options.
-
-### Why AbortSignal matters and how to handle aborts
+### Token timeout and caller cancellation
 
 Before sending an RPC, the driver passes `getToken()` a signal bounded by the call's cancellation and `ydb.sdk.token_timeout_ms`. Once the token is ready the token timer is cleared and the RPC continues under the original call signal.
 

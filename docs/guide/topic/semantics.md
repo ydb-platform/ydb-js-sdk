@@ -8,8 +8,8 @@ title: Topic — Semantics
 
 - Streaming model: the server sends message batches over active partition sessions.
 - `read({ limit, waitMs, signal })` — async iterator of batches;
-  - `limit` — max messages per iteration (no limit by default).
-  - `waitMs` — max wait before returning an empty batch.
+  - `limit` caps the total messages returned by this `read()` iterator.
+  - `waitMs` sets the idle window. Each empty window yields `[]` and reading continues.
   - `signal` — cancel waiting/reading.
 - Commits: `commit(batch|msg)` — acknowledge processing on the server.
 - Hooks:
@@ -19,8 +19,13 @@ title: Topic — Semantics
 
 Buffering:
 
-- Internal buffer limited by `maxBufferBytes`.
+- `maxBufferBytes` sets server read credit in encoded bytes. The SDK refunds each response after its final message is consumed or discarded. Decoded payloads can use more memory.
 - `codecMap` controls payload decompression.
+
+Resilience:
+
+- On disconnect, the reader retains unconfirmed ranges for each topic and partition. After the new `StartPartitionSession` handshake it resends those ranges; pending `commit()` calls continue waiting for confirmation.
+- Set `recoveryWindowMs` to bound recovery time. The default is unbounded. Enable `retryOnSchemeError` when the reader should wait for a missing topic to be created.
 
 ## Writer
 
