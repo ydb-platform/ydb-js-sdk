@@ -11,6 +11,7 @@ export default defineProject({
 					},
 					include: ['./src/**/*.test.ts'],
 					environment: 'node',
+					execArgv: ['--expose-gc'],
 					benchmark: {
 						include: ['./src/**/*.bench.ts'],
 					},
@@ -24,6 +25,7 @@ export default defineProject({
 					},
 					include: ['./tests/**/*.test.ts'],
 					environment: 'node',
+					execArgv: ['--expose-gc'],
 					testTimeout: 15000,
 					globalSetup: '../../vitest.setup.ydb.ts',
 					benchmark: {
