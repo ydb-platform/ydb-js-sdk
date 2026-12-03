@@ -1,5 +1,7 @@
 # @ydbjs/query
 
+[![codecov](https://codecov.io/gh/ydb-platform/ydb-js-sdk/graph/badge.svg?component=query)](https://codecov.io/gh/ydb-platform/ydb-js-sdk)
+
 Читать на английском: [README.md](README.md)
 
 `@ydbjs/query` предоставляет теговый API и клиент для выполнения YQL строкой и управления транзакциями в YDB. Они используют общее преобразование параметров, пул сессий и обработку повторов.
