@@ -43,7 +43,8 @@
 		"./list": "./dist/list.js",
 		"./null": "./dist/null.js",
 		"./uuid": "./dist/uuid.js",
-		"./print": "./dist/print.js"
+		"./print": "./dist/print.js",
+		"./vector": "./dist/vector.js"
 	},
 	"publishConfig": {
 		"access": "public",
