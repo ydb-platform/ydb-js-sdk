@@ -46,19 +46,18 @@ test('rejects immediately when the signal is already aborted', async () => {
 })
 
 test('closes the session after callback resolves', async (tc) => {
-	let seenStatus: string | undefined
-	let result = await client.withSession(
+	let session = await client.withSession(
 		testNodePath,
-		async (session) => {
-			seenStatus = session.status
-			return 'callback-result'
+		async (current) => {
+			tc.onTestFinished(() => current.destroy())
+			expect(current.status).toBe('ready')
+			return current
 		},
 		{},
 		tc.signal
 	)
 
-	expect(seenStatus).toBe('ready')
-	expect(result).toBe('callback-result')
+	expect(session.status).toBe('closed')
 })
 
 test('closes the session even when callback throws', async (tc) => {
