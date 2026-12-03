@@ -22,6 +22,12 @@ import {
 	Yson as YdbYson,
 } from '@ydbjs/value/primitive'
 import { sql as yql } from 'drizzle-orm/sql/sql'
+import {
+	dateFromDriver,
+	datetimeFromDriver,
+	intervalFromDriver,
+	timestampFromDriver,
+} from '../temporal.js'
 import { customType } from './custom.js'
 
 function escapeYqlString(value: string): string {
@@ -178,6 +184,7 @@ let dateBase = customType<{ data: Date; driverData: YdbDate }>({
 	toDriver(value) {
 		return new YdbDate(value)
 	},
+	fromDriver: dateFromDriver,
 })
 
 let date32Base = customType<{ data: Date; driverData: Primitive }>({
@@ -199,6 +206,7 @@ let datetimeBase = customType<{ data: Date; driverData: YdbDatetime }>({
 	toDriver(value) {
 		return new YdbDatetime(value)
 	},
+	fromDriver: datetimeFromDriver,
 })
 
 let datetime64Base = customType<{ data: Date; driverData: Primitive }>({
@@ -220,6 +228,7 @@ let timestampBase = customType<{ data: Date; driverData: YdbTimestamp }>({
 	toDriver(value) {
 		return new YdbTimestamp(value)
 	},
+	fromDriver: timestampFromDriver,
 })
 
 let timestamp64Base = customType<{ data: Date; driverData: Primitive }>({
@@ -241,6 +250,7 @@ let intervalBase = customType<{ data: number; driverData: YdbInterval }>({
 	toDriver(value) {
 		return new YdbInterval(value)
 	},
+	fromDriver: intervalFromDriver,
 })
 
 let interval64Base = customType<{ data: bigint | number; driverData: Primitive }>({
