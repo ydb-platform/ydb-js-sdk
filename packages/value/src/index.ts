@@ -9,13 +9,14 @@ import {
 	isUint8Array,
 } from 'node:util/types'
 
-import { TZDate } from '@date-fns/tz'
+import { TZDate, tz } from '@date-fns/tz'
+import { parseISO } from 'date-fns'
 import * as Ydb from '@ydbjs/api/value'
 
-import { Dict } from './dict.js'
+import { Dict, DictType } from './dict.js'
 import { List, ListType } from './list.js'
-import { Null } from './null.js'
-import { Optional } from './optional.js'
+import { Null, NullType } from './null.js'
+import { Optional, OptionalType } from './optional.js'
 import {
 	Bool,
 	Bytes,
@@ -23,23 +24,50 @@ import {
 	Double,
 	DoubleType,
 	Float,
+	FloatType,
 	Int32,
 	Int64,
+	Int64Type,
 	Primitive,
 	PrimitiveType,
 	Text,
 	TzDatetime,
 	Uint64,
+	Uint64Type,
 	Uuid,
 } from './primitive.js'
 import { Struct, StructType } from './struct.js'
-import { Tuple } from './tuple.js'
+import { Tuple, TupleType } from './tuple.js'
 import { type Type, TypeKind } from './type.js'
 import { uuidFromBigInts } from './uuid.js'
 import type { Value } from './value.js'
 
-class DoubleList extends List<Double> {
-	override readonly type = new ListType(new DoubleType())
+class TypedList<T extends Value = Value> extends List<T> {
+	override readonly type: ListType
+
+	constructor(itemType: Type) {
+		super()
+		this.type = new ListType(itemType)
+	}
+}
+
+class TypedDict extends Dict {
+	override readonly type: DictType
+
+	constructor(type: DictType) {
+		super()
+		this.type = type
+	}
+}
+
+function numericList<N extends number | bigint, V extends Value>(
+	values: Iterable<N>,
+	type: Type,
+	Item: new (value: N) => V
+): List<V> {
+	let result = new TypedList<V>(type)
+	for (let value of values) result.items.push(new Item(value))
+	return result
 }
 
 export type JSValue =
@@ -56,16 +84,75 @@ export type JSValue =
 	| Map<JSValue, JSValue>
 	| { [key: string]: JSValue }
 
+// Empty containers have no values from which to infer the declared schema.
+function typeFromWire(wire: Ydb.Type | undefined): Type | undefined {
+	if (!wire) return undefined
+	let type = wire.type
+	switch (type.case) {
+		case 'typeId':
+			return new PrimitiveType(type.value)
+		case 'nullType':
+			return new NullType()
+		case 'optionalType': {
+			let item = typeFromWire(type.value.item)
+			return item && new OptionalType(item)
+		}
+		case 'listType': {
+			let item = typeFromWire(type.value.item)
+			return item && new ListType(item)
+		}
+		case 'dictType': {
+			let key = typeFromWire(type.value.key)
+			let payload = typeFromWire(type.value.payload)
+			return key && payload && new DictType(key, payload)
+		}
+		case 'tupleType': {
+			let types = type.value.elements.map(typeFromWire)
+			return types.every((item) => item !== undefined) ? new TupleType(types) : undefined
+		}
+		case 'structType': {
+			let types = type.value.members.map((member) => typeFromWire(member.type))
+			return types.every((item) => item !== undefined)
+				? new StructType(
+						type.value.members.map((member) => member.name),
+						types,
+						true
+					)
+				: undefined
+		}
+		default:
+			return undefined
+	}
+}
+
+function decodeOptional(wire: Ydb.Value, itemType: Ydb.Type, declaredItem?: Type): Optional<Type> {
+	if (wire.value.case === 'nullFlagValue') {
+		return new Optional(null, declaredItem ?? typeFromWire(itemType) ?? new NullType())
+	}
+	let item = wire.value.case === 'nestedValue' ? wire.value.value : wire
+	return new Optional(
+		itemType.type.case === 'optionalType'
+			? decodeOptional(
+					item,
+					itemType.type.value.item!,
+					declaredItem instanceof OptionalType ? declaredItem.itemType : undefined
+				)
+			: decodeValue(item, itemType, declaredItem)
+	)
+}
+
 export function fromYdb(value: Ydb.Value, type: Ydb.Type): Value {
+	return decodeValue(value, type)
+}
+
+function decodeValue(value: Ydb.Value, type: Ydb.Type, declared?: Type): Value {
 	switch (type.type.case) {
 		case 'typeId':
-			let pValue = new Primitive({ value: value.value }, new PrimitiveType(type.type.value))
-			if (value.high128) {
-				//@ts-expect-error
-				// Not all primitive types have a high128 property.
-				// Do not use this property unless you are sure it exists.
-				pValue.high128 = value.high128
-			}
+			let pValue: Value = new Primitive(
+				{ value: value.value, high128: value.high128 },
+				new PrimitiveType(type.type.value)
+			)
+			if (value.high128) pValue.high128 = value.high128
 
 			return pValue
 		case 'listType': {
@@ -74,7 +161,7 @@ export function fromYdb(value: Ydb.Value, type: Ydb.Type): Value {
 				itemType.type.case === 'typeId' &&
 				itemType.type.value === Ydb.Type_PrimitiveTypeId.DOUBLE
 			) {
-				let list = new DoubleList()
+				let list = new TypedList<Double>(new DoubleType())
 				for (let item of value.items) {
 					if (item.value.case !== 'doubleValue')
 						throw new TypeError('Expected a Double list item')
@@ -82,33 +169,56 @@ export function fromYdb(value: Ydb.Value, type: Ydb.Type): Value {
 				}
 				return list
 			}
-			return new List(...value.items.map((item) => fromYdb(item, itemType)))
+			let itemSchema = declared instanceof ListType ? declared.item : typeFromWire(itemType)
+			let list = itemSchema && new TypedList(itemSchema)
+			let items = list?.items ?? []
+			for (let item of value.items) items.push(decodeValue(item, itemType, itemSchema))
+			return list ?? new List(...items)
 		}
-		case 'tupleType':
+		case 'tupleType': {
+			let elements = type.type.value.elements
 			return new Tuple(
-				...value.items.map((v, i) =>
-					fromYdb(v, (type.type.value as unknown as Ydb.TupleType).elements[i]!)
+				...value.items.map((item, index) =>
+					decodeValue(
+						item,
+						elements[index]!,
+						declared instanceof TupleType ? declared.elements[index] : undefined
+					)
 				)
 			)
+		}
 		case 'dictType': {
-			let dict: [Value, Value][] = []
-			for (let i = 0; i < value.pairs.length; i++) {
-				let pair = value.pairs[i]!
-				dict.push([
-					fromYdb(pair.key!, type.type.value.key!),
-					fromYdb(pair.payload!, (type.type.value as unknown as Ydb.DictType).payload!),
+			let schema = declared ?? typeFromWire(type)
+			let dict = schema instanceof DictType ? new TypedDict(schema) : undefined
+			let pairs: [Value, Value][] = dict?.pairs ?? []
+			for (let pair of value.pairs) {
+				pairs.push([
+					decodeValue(pair.key!, type.type.value.key!, dict?.type.key),
+					decodeValue(pair.payload!, type.type.value.payload!, dict?.type.value),
 				])
 			}
-			return new Dict(...dict)
+			return dict ?? new Dict(...pairs)
 		}
 		case 'structType': {
-			let struct: { [key: string]: Value } = {}
-			for (let i = 0; i < value.items.length; i++) {
-				let member = (type.type.value as unknown as Ydb.StructType).members[i]!
-				struct[member.name] = fromYdb(value.items[i]!, member.type!)
+			let record: Record<string, Value> = {}
+			for (let [i, item] of value.items.entries()) {
+				let member = type.type.value.members[i]!
+				record[member.name] = decodeValue(
+					item,
+					member.type!,
+					declared instanceof StructType ? declared.types[i] : undefined
+				)
 			}
-
-			return new Struct(struct)
+			if (declared instanceof StructType) {
+				// A container's declared member order must also order the encoded cells.
+				let members = new StructType(
+					declared.names,
+					declared.names.map((name) => record[name]!.type),
+					true
+				)
+				return new Struct(record, members)
+			}
+			return new Struct(record)
 		}
 		case 'nullType':
 			return new Null()
@@ -117,10 +227,93 @@ export function fromYdb(value: Ydb.Value, type: Ydb.Type): Value {
 				return new Null()
 			}
 
-			return new Optional(fromYdb(value, type.type.value.item!))
+			return decodeOptional(
+				value,
+				type.type.value.item!,
+				declared instanceof OptionalType ? declared.itemType : undefined
+			)
 	}
 
 	throw new Error('Unsupported value.')
+}
+
+function objectValue(native: Extract<JSValue, object>): Value | undefined {
+	if ('type' in native && 'encode' in native && typeof native.encode === 'function') {
+		return native as unknown as Value
+	}
+
+	if (isDate(native)) {
+		return new Datetime(native)
+	}
+
+	if (native instanceof TZDate) {
+		return new TzDatetime(native)
+	}
+
+	if (isUint8Array(native)) {
+		return new Bytes(native)
+	}
+
+	if (isFloat32Array(native)) {
+		return numericList(native, new FloatType(), Float)
+	}
+
+	if (isFloat64Array(native)) {
+		return numericList(native, new DoubleType(), Double)
+	}
+
+	if (isBigInt64Array(native)) {
+		return numericList(native, new Int64Type(), Int64)
+	}
+
+	if (isBigUint64Array(native)) {
+		return numericList(native, new Uint64Type(), Uint64)
+	}
+
+	if (isSet(native)) {
+		return new Tuple(...Array.from(native, fromJs))
+	}
+
+	if (isMap(native)) {
+		let pairs: [Value, Value][] = []
+
+		for (let [key, value] of native.entries()) {
+			pairs.push([fromJs(key as JSValue), fromJs(value as JSValue)])
+		}
+
+		return new Dict(...pairs)
+	}
+	return undefined
+}
+
+function fromArray(inputs: JSValue[]): List {
+	let values: Value[] = []
+	let structs: { records: Record<string, Value>[]; fields: Map<string, Type> } | undefined
+	for (let input of inputs) {
+		if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+			values.push(fromJs(input))
+			continue
+		}
+		let known = objectValue(input)
+		if (known) {
+			values.push(known)
+			continue
+		}
+		structs ??= { records: [], fields: new Map() }
+		let record: Record<string, Value> = {}
+		for (let key in input) {
+			let field = new Optional(fromJs((input as Record<string, JSValue>)[key]!))
+			if (!structs.fields.has(key)) structs.fields.set(key, field.type)
+			record[key] = field
+		}
+		structs.records.push(record)
+	}
+
+	if (structs) {
+		let type = new StructType([...structs.fields.keys()], [...structs.fields.values()])
+		for (let record of structs.records) values.push(new Struct(record, type))
+	}
+	return new List(...values)
 }
 
 /**
@@ -161,119 +354,9 @@ export function fromJs(native: JSValue): Value {
 				return new Null()
 			}
 
-			// Check if the object is already a YDB Value
-			if (
-				typeof native === 'object' &&
-				native !== null &&
-				'type' in native &&
-				'encode' in native &&
-				typeof (native as any).encode === 'function'
-			) {
-				return native as unknown as Value
-			}
-
-			if (isDate(native)) {
-				return new Datetime(native)
-			}
-
-			if (native instanceof TZDate) {
-				return new TzDatetime(native)
-			}
-
-			if (isUint8Array(native)) {
-				return new Bytes(native)
-			}
-
-			if (isFloat32Array(native)) {
-				return new List(...Array.from(native, (v) => new Float(v)))
-			}
-
-			if (isFloat64Array(native)) {
-				let list = new DoubleList()
-				for (let item of native) list.items.push(new Double(item))
-				return list
-			}
-
-			if (isBigInt64Array(native)) {
-				return new List(...Array.from(native, (v) => new Int64(v)))
-			}
-
-			if (isBigUint64Array(native)) {
-				return new List(...Array.from(native, (v) => new Uint64(v)))
-			}
-
-			if (isSet(native)) {
-				return new Tuple(...Array.from(native, fromJs))
-			}
-
-			if (isMap(native)) {
-				let pairs: [Value, Value][] = []
-
-				for (let [key, value] of native.entries()) {
-					pairs.push([fromJs(key as JSValue), fromJs(value as JSValue)])
-				}
-
-				return new Dict(...pairs)
-			}
-
-			if (Array.isArray(native)) {
-				let values: Value[] = []
-				let structs: [string, Value][][] = []
-
-				for (let i = 0; i < native.length; i++) {
-					if (
-						typeof native[i] === 'object' &&
-						!Array.isArray(native[i]) &&
-						native[i] !== null
-					) {
-						let element = native[i] as { [key: string]: JSValue }
-
-						let struct: [string, Value][] = []
-						for (let key in element) {
-							let value = fromJs(element[key]!)
-							struct.push([key, value])
-						}
-
-						structs.push(struct)
-						continue
-					}
-
-					values.push(fromJs(native[i]!))
-				}
-
-				if (structs.length > 0) {
-					let structNames: string[] = []
-					let structNamesSet: Set<string> = new Set()
-					let structTypes: Type[] = []
-					let structValues: { [key: string]: Value }[] = []
-
-					for (let struct of structs) {
-						let record: { [key: string]: Value } = {}
-
-						for (let [key, value] of struct) {
-							value = new Optional(value)
-
-							if (!structNamesSet.has(key)) {
-								structNames.push(key)
-								structTypes.push(value.type)
-
-								structNamesSet.add(key)
-							}
-
-							record[key] = value
-						}
-
-						structValues.push(record)
-					}
-
-					let structTypeDef = new StructType(structNames, structTypes)
-					for (let struct of structValues) {
-						values.push(new Struct(struct, structTypeDef))
-					}
-				}
-
-				return new List(...values)
-			}
+			if (Array.isArray(native)) return fromArray(native)
+			let known = objectValue(native)
+			if (known) return known
 
 			let struct: { [key: string]: Value } = {}
 			for (let [k, v] of Object.entries(native)) {
@@ -325,9 +408,8 @@ export function toJs(value: Value): JSValue {
 				case Ydb.Type_PrimitiveTypeId.TZ_DATE:
 				case Ydb.Type_PrimitiveTypeId.TZ_DATETIME:
 				case Ydb.Type_PrimitiveTypeId.TZ_TIMESTAMP: {
-					let [dateStr, tz] = ((value as Primitive).value as string).split(',')
-
-					return new TZDate(dateStr!, tz!)
+					let [text, zone] = ((value as Primitive).value as string).split(',')
+					return parseISO(text!, { in: tz(zone!) })
 				}
 			}
 			break
