@@ -8,13 +8,6 @@ import { Int32Type } from '@ydbjs/value/primitive'
 import { Struct, StructType } from '@ydbjs/value/struct'
 
 type WireRow = Record<string, WireValue>
-type DateCollectionsRow = {
-	dates: Temporal.Instant[]
-	maps: Map<string, number>[]
-	bytes: Uint8Array[]
-	doubles: number[]
-}
-
 function createDriver() {
 	return new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 }
@@ -93,31 +86,6 @@ test('typed nested optional and missing own struct fields survive parameter bind
 	)
 	expect(wire.resultSets[0]!.columns[0]!.type).toEqual(optional.type.encode())
 	expect(wire.resultSets[0]!.rows[0]!.value).toEqual(optional.encode())
-})
-
-test('tagged parameters accept Date inputs and project them as instants inside collections', async (tc) => {
-	using driver = createDriver()
-	await using sql = query(driver)
-	let dates = [new Date('2025-01-01T00:00:00Z')]
-	let maps = [new Map([['a', 1]])]
-	let bytes = [Uint8Array.of(1, 2, 3)]
-	let doubles = new Float64Array([16777217, Math.PI])
-
-	let result = await sql<
-		[DateCollectionsRow]
-	>`SELECT ${dates} AS dates, ${maps} AS maps, ${bytes} AS bytes, ${doubles} AS doubles`.signal(
-		tc.signal
-	)
-	let row = result[0]![0]!
-
-	expect(row.dates.map((instant) => instant.epochNanoseconds)).toEqual([
-		BigInt(dates[0]!.getTime()) * 1_000_000n,
-	])
-	expect(row.maps).toEqual(maps)
-	expect(row.doubles).toEqual([...doubles])
-	expect(row.bytes).toHaveLength(1)
-	expect(row.bytes[0]).toBeInstanceOf(Uint8Array)
-	expect([...row.bytes[0]!]).toEqual([...bytes[0]!])
 })
 
 test('own column names and raw protobuf cells are preserved by both query APIs', async (tc) => {

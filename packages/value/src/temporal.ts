@@ -2,15 +2,6 @@
 
 export type TimezonePrecision = 'date' | 'datetime' | 'timestamp'
 
-export function getTemporal(): typeof Temporal {
-	let temporal = globalThis.Temporal
-	if (!temporal)
-		throw new Error(
-			'Temporal is not available; initialize globalThis.Temporal in your application'
-		)
-	return temporal
-}
-
 function requireTemporalType(value: unknown, name: string): void {
 	if (Object.prototype.toString.call(value) !== `[object Temporal.${name}]`)
 		throw new TypeError(`Expected Temporal.${name}; convert the input explicitly`)
@@ -73,6 +64,7 @@ function timezoneParts(text: string) {
 	// YDB uses historical years; Temporal uses astronomical years including zero.
 	if (year < 0) year++
 	if (/^[+-]/.test(zone!)) throw new RangeError('YDB dates require an IANA timezone')
+	let subsecond = Number((fraction ?? '').padEnd(6, '0'))
 	return {
 		year,
 		month: Number(monthText),
@@ -80,8 +72,8 @@ function timezoneParts(text: string) {
 		hour: Number(hourText ?? 0),
 		minute: Number(minuteText ?? 0),
 		second: Number(secondText ?? 0),
-		millisecond: Number((fraction ?? '').padEnd(6, '0').slice(0, 3)),
-		microsecond: Number((fraction ?? '').padEnd(6, '0').slice(3)),
+		millisecond: Math.floor(subsecond / 1000),
+		microsecond: subsecond % 1000,
 		timeZone: zone!,
 		fraction,
 		hasTime: hourText !== undefined,
@@ -89,7 +81,7 @@ function timezoneParts(text: string) {
 }
 
 function timezoneDate(parts: ReturnType<typeof timezoneParts>): Temporal.ZonedDateTime {
-	return getTemporal().ZonedDateTime.from(parts, { disambiguation: 'reject', overflow: 'reject' })
+	return Temporal.ZonedDateTime.from(parts, { disambiguation: 'reject', overflow: 'reject' })
 }
 
 export function parseTimezoneDate(text: string): Temporal.ZonedDateTime {

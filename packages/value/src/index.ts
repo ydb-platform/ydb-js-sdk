@@ -46,7 +46,7 @@ import {
 } from './primitive.js'
 import { Struct, StructType } from './struct.js'
 import type { Tagged } from './tagged.js'
-import { getTemporal, parseTimezoneDate } from './temporal.js'
+import { parseTimezoneDate } from './temporal.js'
 import { Tuple } from './tuple.js'
 import { type Type, TypeKind } from './type.js'
 import { uuidFromBigInts } from './uuid.js'
@@ -288,10 +288,9 @@ export function toJs(value: Value): JSValue {
 					return uuidFromBigInts((value as Uuid).value as bigint, (value as Uuid).high128)
 				case Ydb.Type_PrimitiveTypeId.DATE:
 				case Ydb.Type_PrimitiveTypeId.DATE32: {
-					let temporal = getTemporal()
 					// The full YDB Date32 range fits Date, with exact UTC day boundaries.
 					let date = new Date(((value as Primitive).value as number) * 86_400_000)
-					return new temporal.PlainDate(
+					return new Temporal.PlainDate(
 						date.getUTCFullYear(),
 						date.getUTCMonth() + 1,
 						date.getUTCDate()
@@ -300,20 +299,18 @@ export function toJs(value: Value): JSValue {
 				case Ydb.Type_PrimitiveTypeId.DATETIME:
 				case Ydb.Type_PrimitiveTypeId.DATETIME64: {
 					let seconds = (value as Primitive).value as number | bigint
-					return getTemporal().Instant.fromEpochNanoseconds(
-						BigInt(seconds) * 1_000_000_000n
-					)
+					return Temporal.Instant.fromEpochNanoseconds(BigInt(seconds) * 1_000_000_000n)
 				}
 				case Ydb.Type_PrimitiveTypeId.TIMESTAMP:
 				case Ydb.Type_PrimitiveTypeId.TIMESTAMP64: {
 					let microseconds = (value as Primitive).value as bigint
-					return getTemporal().Instant.fromEpochNanoseconds(microseconds * 1000n)
+					return Temporal.Instant.fromEpochNanoseconds(microseconds * 1000n)
 				}
 				case Ydb.Type_PrimitiveTypeId.INTERVAL:
 				case Ydb.Type_PrimitiveTypeId.INTERVAL64: {
 					let microseconds = BigInt((value as Primitive).value as number | bigint)
 					// Each Number component stays exact across the complete Interval64 range.
-					return getTemporal().Duration.from({
+					return Temporal.Duration.from({
 						seconds: Number(microseconds / 1_000_000n),
 						microseconds: Number(microseconds % 1_000_000n),
 					})

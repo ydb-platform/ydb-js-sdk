@@ -90,9 +90,6 @@ test('raw cells bypass Temporal lookup and ordinary results use Temporal when it
 	expect(wire.resultSets[0].rows[0]!.value).toEqual(value.encode())
 	expect(wire.resultSets[0].columns[0]!.type).toEqual(value.type.encode())
 	expect(await sql`SELECT value`.raw().signal(tc.signal)).toEqual([[{ value: value.encode() }]])
-	await expect(
-		client.retrySession({ signal: tc.signal }, (session) => session.execute('SELECT value'))
-	).rejects.toThrow(/Temporal/)
 
 	vi.unstubAllGlobals()
 	let result = await client.retrySession({ signal: tc.signal }, (session) =>

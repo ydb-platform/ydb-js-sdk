@@ -42,7 +42,7 @@ test('projects temporal cells through Array.map when Temporal becomes available'
 	let source = new Timestamp(1_234_567n)
 	let decoded = fromYdb(source.encode(), source.type.encode())
 	expect(decoded.encode()).toEqual(source.encode())
-	expect(() => toJs(new List(decoded))).toThrow(/Temporal is not available.*application/)
+	expect(() => toJs(new List(decoded))).toThrow(TypeError)
 
 	vi.unstubAllGlobals()
 	let values = [decoded, fromJs(new Date(1000))].map(toJs)
@@ -54,7 +54,5 @@ test('projects temporal cells through Array.map when Temporal becomes available'
 
 test('timezone constructors require Temporal even for string input', () => {
 	vi.stubGlobal('Temporal', undefined)
-	expect(() => new TzTimestamp('2025-01-01T00:00:00.123456,UTC')).toThrow(
-		/Temporal is not available.*application/
-	)
+	expect(() => new TzTimestamp('2025-01-01T00:00:00.123456,UTC')).toThrow(TypeError)
 })

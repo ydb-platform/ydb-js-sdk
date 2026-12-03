@@ -6,6 +6,7 @@ import { Interval, TzTimestamp, Uuid } from '@ydbjs/value/primitive'
 
 type TemporalCollectionsRow = {
 	dates: Temporal.PlainDate[]
+	instants: Temporal.Instant[]
 	maps: Map<string, number>[]
 	bytes: Uint8Array[]
 	doubles: number[]
@@ -20,23 +21,27 @@ function createDriver() {
 	return new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 }
 
-test('tagged parameters preserve nested Temporal dates, maps, bytes and doubles', async (tc) => {
+test('tagged collection parameters distinguish JavaScript Date from Temporal.PlainDate', async (tc) => {
 	using driver = createDriver()
 	await using sql = query(driver)
 	let dates = [Temporal.PlainDate.from('2025-01-01')]
+	let instants = [new Date('1970-01-01T00:00:02Z')]
 	let maps = [new Map([['a', 1]])]
 	let bytes = [Uint8Array.of(1, 2, 3)]
 	let doubles = new Float64Array([16777217, Math.PI])
 
-	let result = await sql<
-		[TemporalCollectionsRow]
-	>`SELECT ${dates} AS dates, ${maps} AS maps, ${bytes} AS bytes, ${doubles} AS doubles`.signal(
-		tc.signal
-	)
+	let result = await sql<[TemporalCollectionsRow]>`
+		SELECT ${dates} AS dates, ${instants} AS instants, ${maps} AS maps,
+			${bytes} AS bytes, ${doubles} AS doubles
+	`.signal(tc.signal)
 	let row = result[0]![0]!
 
 	expect(row.dates).toHaveLength(1)
-	expect(Temporal.PlainDate.compare(row.dates[0]!, dates[0]!)).toBe(0)
+	expect(row.dates[0]).toBeInstanceOf(Temporal.PlainDate)
+	expect(row.dates[0]!.toString()).toBe('2025-01-01')
+	expect(row.instants).toHaveLength(1)
+	expect(row.instants[0]).toBeInstanceOf(Temporal.Instant)
+	expect(row.instants[0]!.epochNanoseconds).toBe(2_000_000_000n)
 	expect(row.maps).toEqual(maps)
 	expect(row.doubles).toEqual([...doubles])
 	expect(row.bytes).toHaveLength(1)
