@@ -3,12 +3,13 @@ import { TZDate } from '@date-fns/tz'
 import * as Ydb from '@ydbjs/api/value'
 import { expect, test } from 'vitest'
 
-import { fromJs, fromYdb, toJs } from './index.js'
+import { type JSValue, fromJs, fromYdb, toJs } from './index.js'
 import { Null, NullType } from './null.js'
 import { List, ListType } from './list.js'
 import { Dict, DictType } from './dict.js'
-import { OptionalType } from './optional.js'
-import { Int32Type, TzTimestampType, Uuid } from './primitive.js'
+import { Optional, OptionalType } from './optional.js'
+import { Int32Type, Text, TzTimestampType, Uuid } from './primitive.js'
+import { Struct } from './struct.js'
 
 test('keeps absent optional values as Null and projects sparse records to ordinary objects', () => {
 	let missing = fromYdb(new Null().encode(), new OptionalType(new Int32Type()).encode())
@@ -28,6 +29,19 @@ test('keeps absent optional values as Null and projects sparse records to ordina
 	expect(dict.pairs[0]![1]).toBeInstanceOf(Null)
 	let rows = toJs(fromJs([{ a: 1 }, { b: 2 }])) as Array<unknown>
 	expect(Object.getPrototypeOf(rows[0])).toBe(Object.prototype)
+})
+
+test('preserves the order of plain records interleaved with explicit structs of the same type', () => {
+	let second = new Struct({ x: new Optional(new Text('second')) })
+	let input = [{ x: 'first' }, second, { x: 'third' }]
+	let list = fromJs(input as JSValue) as List
+	let wire = fromBinary(Ydb.ValueSchema, toBinary(Ydb.ValueSchema, list.encode()))
+	expect(toJs(fromYdb(wire, list.type.encode()))).toEqual([
+		{ x: 'first' },
+		{ x: 'second' },
+		{ x: 'third' },
+	])
+	expect(list.items[1]).toBe(second)
 })
 
 test('keeps the previous empty-container fallback for unsupported wire schemas', () => {

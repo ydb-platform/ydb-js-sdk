@@ -289,14 +289,15 @@ function objectValue(native: Extract<JSValue, object>): Value | undefined {
 function fromArray(inputs: JSValue[]): List {
 	let values: Value[] = []
 	let structs: { records: Record<string, Value>[]; fields: Map<string, Type> } | undefined
-	for (let input of inputs) {
+	for (let i = 0; i < inputs.length; i++) {
+		let input = inputs[i]!
 		if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-			values.push(fromJs(input))
+			values[i] = fromJs(input)
 			continue
 		}
 		let known = objectValue(input)
 		if (known) {
-			values.push(known)
+			values[i] = known
 			continue
 		}
 		structs ??= { records: [], fields: new Map() }
@@ -306,12 +307,14 @@ function fromArray(inputs: JSValue[]): List {
 			if (!structs.fields.has(key)) structs.fields.set(key, field.type)
 			record[key] = field
 		}
-		structs.records.push(record)
+		structs.records[i] = record
 	}
 
 	if (structs) {
 		let type = new StructType([...structs.fields.keys()], [...structs.fields.values()])
-		for (let record of structs.records) values.push(new Struct(record, type))
+		structs.records.forEach((record, i) => {
+			values[i] = new Struct(record, type)
+		})
 	}
 	return new List(...values)
 }
