@@ -313,7 +313,7 @@ export let partitionStatusResponse = function partitionStatusResponse(
 		issues: [],
 		serverMessage: {
 			case: 'partitionSessionStatusResponse',
-			value: { partitionSessionId, committedOffset, readOffset: committedOffset },
+			value: { partitionSessionId, committedOffset },
 		},
 	})
 }
