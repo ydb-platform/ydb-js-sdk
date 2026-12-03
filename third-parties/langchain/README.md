@@ -68,6 +68,10 @@ const store = YDBVectorStore.fromExistingTable(embeddings, {
 })
 ```
 
+With `dropExistingTable: true`, the store drops the table once before its first lazy creation. If creation fails after the drop was confirmed, the next operation retries `CREATE TABLE IF NOT EXISTS`. If the drop itself fails, subsequent operations that need the table return that error; call `drop()` explicitly to request deletion again.
+
+A successful `await store.drop()` consumes the initial drop option even on an unused store. The next operation creates the table if necessary, preserving any data written by another store in the meantime. Concurrent calls to `drop()` on the same store share the pending deletion. Finish outstanding reads and writes before deliberately dropping a table they use.
+
 ### Metadata filtering
 
 ```typescript
