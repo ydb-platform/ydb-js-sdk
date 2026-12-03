@@ -27,5 +27,6 @@ export function vectorToBytes(vector: number[] | Float32Array): Uint8Array {
  * as bound query parameters instead.
  */
 export function escJsonPathKey(value: string): string {
-	return value.replace(/'/g, "''")
+	// JSONPath is parsed after YQL has unescaped the surrounding string literal.
+	return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replaceAll('\0', '\\x00')
 }

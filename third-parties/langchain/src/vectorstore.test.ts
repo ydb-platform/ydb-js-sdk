@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest'
+import { withResolvers } from '@ydbjs/abortable'
 import { Driver, kRegisterLibrary } from '@ydbjs/core'
 import { QueryClient } from '@ydbjs/query/client'
 import { YDBDebugLogger } from '@ydbjs/debug'
@@ -300,4 +301,54 @@ test('addDocuments still embeds once and delegates ordinary arrays to an existin
 	expect(embedDocuments).toHaveBeenCalledTimes(1)
 	expect(embedDocuments).toHaveBeenCalledWith(['first', 'second'])
 	expect(dispatches).toBe(1)
+})
+
+test('requires a boolean before enabling an initial table drop', () => {
+	expect(
+		() =>
+			new YDBVectorStore(embeddings, {
+				driver: stubDriver,
+				// @ts-expect-error JavaScript applications can pass strings from configuration.
+				dropExistingTable: 'false',
+			})
+	).toThrow(/dropExistingTable must be a boolean/)
+})
+
+test('rejects a non-boolean deleteAll before requesting a session', async () => {
+	let client = new QueryClient(stubDriver)
+	using start = vi
+		.spyOn(client, 'retrySession')
+		.mockRejectedValue(new Error('unexpected schema operation'))
+	await using store = new YDBVectorStore(embeddings, { queryClient: client })
+	try {
+		// @ts-expect-error JavaScript applications can pass strings from configuration.
+		await expect(store.delete({ deleteAll: 'false' })).rejects.toThrow(
+			/deleteAll must be a boolean/
+		)
+		expect(start).not.toHaveBeenCalled()
+	} finally {
+		await client.close()
+	}
+})
+
+test('concurrent close calls observe the same pool cleanup failure', async () => {
+	let store = new YDBVectorStore(embeddings, { driver: stubDriver })
+	let gate = withResolvers<void>()
+	let failure = new Error('pool cleanup failed')
+	let original = QueryClient.prototype.close
+	using close = vi
+		.spyOn(QueryClient.prototype, 'close')
+		.mockImplementationOnce(async function (this: QueryClient) {
+			await original.call(this)
+			await gate.promise
+			throw failure
+		})
+	let result = Promise.allSettled([store.close(), store.close()])
+	gate.resolve()
+	expect(await result).toEqual([
+		{ status: 'rejected', reason: failure },
+		{ status: 'rejected', reason: failure },
+	])
+	await store.close()
+	expect(close).toHaveBeenCalledTimes(1)
 })
