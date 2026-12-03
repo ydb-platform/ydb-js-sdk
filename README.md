@@ -1,8 +1,8 @@
 # YDB JavaScript SDK
 
-[![Docs](https://ydb.js.org/)](https://ydb.js.org/)
+[![Docs](https://ydb.js.org/)](https://ydb.js.org/) [![codecov](https://codecov.io/gh/ydb-platform/ydb-js-sdk/graph/badge.svg)](https://ydb-appteam-sdk-reports.website.yandexcloud.net/ydb-js-sdk/coverage/)
 
-Modern, modular SDK for YDB in TypeScript/JavaScript. This branch carries compatible updates to v6. Follow [main](https://github.com/ydb-platform/ydb-js-sdk/tree/main) for v7 development.
+Modern, modular SDK for YDB in TypeScript/JavaScript. The `main` branch contains v7 development. For the stable SDK and its examples, see the [v6 branch](https://github.com/ydb-platform/ydb-js-sdk/tree/v6).
 
 - Type‑safe YQL queries with tagged templates
 - Automatic parameter binding and transactions
@@ -33,9 +33,11 @@ Modern, modular SDK for YDB in TypeScript/JavaScript. This branch carries compat
 
 ### 1) Install
 
-```sh
-npm install @ydbjs/core@6 @ydbjs/query@6
-```
+To try v7, copy the install commands for `@ydbjs/core` and `@ydbjs/query` from the commit’s **Continuous Releases** check or the pkg.pr.new comment on the PR. Install both packages from the same commit.
+The preview requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`. TypeScript projects require TypeScript 7 or later.
+
+Each push to `main` publishes its head commit with the short SHA as the package version. When a reviewer with write access approves the current head of a PR targeting `main`, the version includes the PR number, for example `123-abc1234`.
+If the same SHA is published again from another PR or from `main`, pkg.pr.new replaces the archive at that SHA’s URL.
 
 ### 2) Connect and Query
 
@@ -128,7 +130,7 @@ Copy the appropriate file to your project root to enable secure AI code generati
 - **Add a new service?** Use `@ydbjs/api` for gRPC definitions.
 - **Work with YDB types?** Use `@ydbjs/value`.
 - **Implement retries?** Use `@ydbjs/retry`.
-- **More examples?** See package docs, [local examples](./examples), or explore [ydb-js-examples](https://github.com/ydb-platform/ydb-js-examples) repository with comprehensive real-world examples.
+- **More examples?** See package docs, [local examples](https://github.com/ydb-platform/ydb-js-sdk/tree/main/examples), or explore [ydb-js-examples](https://github.com/ydb-platform/ydb-js-examples) repository with comprehensive real-world examples.
 
 ---
 
