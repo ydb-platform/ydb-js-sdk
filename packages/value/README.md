@@ -1,6 +1,6 @@
 # @ydbjs/value
 
-[![codecov](https://codecov.io/gh/ydb-platform/ydb-js-sdk/graph/badge.svg?component=value)](https://ydb-appteam-sdk-reports.website.yandexcloud.net/ydb-js-sdk/coverage/packages/value/)
+[![codecov](https://codecov.io/gh/ydb-platform/ydb-js-sdk/graph/badge.svg?component=value)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk)
 
 Create typed YDB parameters and read YDB results in JavaScript and TypeScript.
 `Type` describes the schema; `Value` holds data with that schema.

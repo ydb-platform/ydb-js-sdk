@@ -118,11 +118,15 @@ jobs:
         if: matrix.runtime == 'node' && matrix.name == 26
         continue-on-error: true
         env:
+          COVERAGE_BUCKET: ${{ secrets.COVERAGE_BUCKET }}
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: ru-central1
         run: |
-          bucket=ydb-appteam-sdk-reports
+          if [ -z "$COVERAGE_BUCKET" ]; then
+            exit 0
+          fi
+
           endpoint=https://storage.yandexcloud.net
 
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -131,11 +135,7 @@ jobs:
             path="ydb-js-sdk/"
           fi
 
-          aws --endpoint-url "$endpoint" s3 sync ./coverage "s3://$bucket/${path}coverage/" --delete
-
-          {
-            echo "### :bar_chart: [Coverage report](https://$bucket.website.yandexcloud.net/${path}coverage/)"
-          } >> "$GITHUB_STEP_SUMMARY"
+          aws --endpoint-url "$endpoint" s3 sync ./coverage "s3://$COVERAGE_BUCKET/${path}coverage/" --delete --only-show-errors
 
   bench:
     name: Bench (${{ matrix.name }})
