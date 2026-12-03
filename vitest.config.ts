@@ -10,6 +10,9 @@ if (process.env.CI === 'true') {
 	reporters = ['default', 'github-actions', ['junit', junit]]
 }
 
+// The standalone transport requires native Promise.withResolvers; legacy SDK packages support Node 20.
+let unsupportedTransport = typeof Promise.withResolvers === 'function' ? [] : ['packages/grpc/**']
+
 export default defineConfig({
 	test: {
 		reporters,
@@ -27,6 +30,7 @@ export default defineConfig({
 						'third-parties/*/src/**/*.test.ts',
 						'tests/slo/lib/**/*.test.ts',
 					],
+					exclude: unsupportedTransport,
 					environment: 'node',
 					execArgv: ['--expose-gc'],
 					benchmark: {
@@ -47,6 +51,7 @@ export default defineConfig({
 						'packages/*/tests/**/*.test.ts',
 						'third-parties/*/tests/**/*.test.ts',
 					],
+					exclude: unsupportedTransport,
 					environment: 'node',
 					execArgv: ['--expose-gc'],
 					globalSetup: './vitest.setup.ydb.ts',

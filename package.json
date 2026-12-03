@@ -20,6 +20,7 @@
 		"build": "turbo run build --output-logs=errors-only",
 		"attw": "turbo run attw",
 		"test": "vitest --run",
+		"test:grpc": "vitest --run --config vitest.grpc.config.ts",
 		"lint": "oxlint --fix",
 		"format": "oxfmt --write",
 		"version": "npx --yes --package=@changesets/cli@3.1.0 --package=@changesets/changelog-github@2.0.1 changeset version && npm install",

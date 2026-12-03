@@ -4,6 +4,15 @@ import { expect, test } from 'vitest'
 
 import { abortable, withResolvers } from './index.ts'
 
+test('returns the original promise without a signal', async () => {
+	let pending = withResolvers<string>()
+	let result = abortable(undefined, pending.promise)
+
+	expect(result).toBe(pending.promise)
+	pending.resolve('success')
+	await expect(result).resolves.toBe('success')
+})
+
 test('preserves a completed result when the signal aborts in the same turn', async () => {
 	let controller = new AbortController()
 	let result = abortable(controller.signal, Promise.resolve('success'))
