@@ -1,8 +1,8 @@
 import { channel } from 'node:diagnostics_channel'
 
-import { expect, inject, test } from 'vitest'
+import { afterAll, expect, inject, test } from 'vitest'
 
-import { abortable } from '@ydbjs/abortable'
+import { abortable, withResolvers } from '@ydbjs/abortable'
 import { Driver } from '@ydbjs/core'
 
 import { Session, SessionBusyError } from '../src/session.ts'
@@ -16,6 +16,7 @@ import { SessionLease, SessionPool, SessionPoolFullError } from '../src/session-
 let driver = new Driver(inject('connectionString'), {
 	'ydb.sdk.enable_discovery': false,
 })
+afterAll(() => driver.close())
 await driver.ready()
 
 /** Poll a condition until true or timeout — pool warm-up runs in the background. */
@@ -50,7 +51,7 @@ test('rejects new waiters once the wait queue hits the cap', async (tc) => {
 
 	let held = await pool.acquire(tc.signal)
 	let queued = channel('ydb:query.session.waiter.enqueued')
-	let full = Promise.withResolvers<void>()
+	let full = withResolvers<void>()
 	let count = 0
 	let onQueued = (event: unknown) => {
 		if ((event as { driver: unknown }).driver === driver.identity && ++count === 2)
@@ -86,12 +87,13 @@ test('throws SessionBusyError on a second concurrent claim', async (tc) => {
 		using _ = session.claim()
 		expect(() => session.claim()).toThrow(SessionBusyError)
 	} finally {
-		session.close('pool_close')
+		await session.close('pool_close')
 	}
 })
 
 test('releases the claim on dispose so a second claim succeeds', async (tc) => {
 	let session = await Session.open(driver, tc.signal)
+	tc.onTestFinished(() => session.close('pool_close'))
 
 	{
 		using _ = session.claim()
@@ -101,11 +103,11 @@ test('releases the claim on dispose so a second claim succeeds', async (tc) => {
 	expect(() => {
 		using _ = session.claim()
 	}).not.toThrow()
-	session.close('pool_close')
 })
 
 test('disposing a claim twice does not throw', async (tc) => {
 	let session = await Session.open(driver, tc.signal)
+	tc.onTestFinished(() => session.close('pool_close'))
 
 	let held = session.claim()
 	held[Symbol.dispose]()
@@ -114,7 +116,6 @@ test('disposing a claim twice does not throw', async (tc) => {
 	expect(() => {
 		using _ = session.claim()
 	}).not.toThrow()
-	session.close('pool_close')
 })
 
 test('warms the pool up to minSize on construction', async () => {
