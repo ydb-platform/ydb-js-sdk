@@ -212,7 +212,8 @@ Tips:
 
 ### Why AbortSignal matters and how to handle aborts
 
-- The driver passes a timed `signal` to `getToken()` (`ydb.sdk.token_timeout_ms`) so token retrieval won’t hang and blow overall SLA.
+- Before sending an RPC, the driver passes `getToken()` a signal bounded by the call's cancellation and `ydb.sdk.token_timeout_ms`. Once the token is ready the token timer is cleared and the RPC continues under the original call signal.
+- A provider that honors this signal ends the wait on timeout. A provider that ignores it can keep its own Promise pending, but returning a late token cannot dispatch the expired RPC.
 - Your provider must:
   - propagate this `signal` to network calls (fetch/gRPC/HTTP);
   - abort quickly when `signal.aborted` (typically throwing an `AbortError`).

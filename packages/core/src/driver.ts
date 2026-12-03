@@ -42,6 +42,7 @@ import {
 	DriverResponseError,
 } from './errors.js'
 import type { DriverHooks, EndpointInfo } from './hooks.js'
+import { withTokenTimeout } from './token-middleware.js'
 import { debug, getRegisteredClientMiddlewares } from './middleware.js'
 import { ConnectionPool } from './pool.js'
 import { detectRuntime } from './runtime.js'
@@ -449,7 +450,13 @@ export class Driver implements Disposable {
 		for (let mw of getRegisteredClientMiddlewares()) {
 			chain = composeClientMiddleware(chain, mw)
 		}
-		return composeClientMiddleware(chain, this.#credentialsProvider.middleware)
+		return composeClientMiddleware(
+			chain,
+			withTokenTimeout(
+				this.#credentialsProvider.middleware,
+				this.options['ydb.sdk.token_timeout_ms']!
+			)
+		)
 	}
 
 	#startDiscoveryLoop(): void {
