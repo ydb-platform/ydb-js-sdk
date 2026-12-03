@@ -1,7 +1,17 @@
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
+
+let reporters = [...configDefaults.reporters]
+let junitFile = process.env['JUNIT_OUTPUT_FILE']
+if (junitFile) {
+	reporters.push([
+		'junit',
+		{ outputFile: junitFile, addFileAttribute: true, includeConsoleOutput: false },
+	])
+}
 
 export default defineConfig({
 	test: {
+		reporters,
 		execArgv: ['--expose-gc'],
 		vmMemoryLimit: '300Mb',
 		projects: [

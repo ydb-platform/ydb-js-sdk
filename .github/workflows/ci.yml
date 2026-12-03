@@ -63,6 +63,7 @@ jobs:
         options: '-h localhost'
 
     env:
+      JUNIT_OUTPUT_FILE: test-results/junit.xml
       YDB_STATIC_CREDENTIALS_USER: root
       YDB_STATIC_CREDENTIALS_PASSWORD: 1234
       YDB_STATIC_CREDENTIALS_ENDPOINT: grpc://localhost:2136
@@ -79,3 +80,13 @@ jobs:
 
       - run: npm run build
       - run: npm run test
+
+      - name: Upload test results to Codecov
+        if: ${{ !cancelled() && hashFiles(env.JUNIT_OUTPUT_FILE) != '' }}
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: ${{ env.JUNIT_OUTPUT_FILE }}
+          disable_search: true
+          flags: node-${{ matrix.node-version }}
