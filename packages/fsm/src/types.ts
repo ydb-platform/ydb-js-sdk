@@ -59,12 +59,18 @@ export interface EffectRuntime<S, E extends MachineEvent, O> extends TransitionR
 /**
  * Value returned by a {@link TransitionFn} to describe what should happen next.
  *
- * Both fields are optional: omitting `state` keeps the current state,
- * omitting `effects` produces no side effects.
+ * All fields are optional: omitting `state` keeps the current state,
+ * omitting `effects` produces no side effects, omitting `final` keeps running.
  */
 export type TransitionResult<S, FX extends MachineEffect> = {
 	/** Next state to transition to. Omit to stay in the current state. */
 	state?: S
+	/**
+	 * Declares this transition terminal. No further events are accepted, and the
+	 * machine seals its output stream right after this transition's effects complete
+	 * (events already queued still drain first — a terminal state ignores them).
+	 * `reason` lands on {@link MachineRuntime.signal}'s abort reason.
+	 */
 	final?: { reason?: unknown }
 	/** List of effects to execute after the state is updated. */
 	effects?: FX[]
@@ -206,11 +212,12 @@ export interface MachineRuntime<S, LC, E extends MachineEvent, O>
 	/** Aborted when the machine is closed or destroyed. */
 	readonly signal: AbortSignal
 
-	/** Enqueues an event for processing. Ignored if the machine is closed or destroyed. */
+	/** Enqueues an event for processing. Ignored once the machine is closing, closed, or destroyed. */
 	dispatch(event: E): void
 	/**
 	 * Ingests an async iterable source, mapping each item to an event (or `null` to skip).
-	 * Stops automatically when the machine closes, the source ends, or the returned handle is disposed.
+	 * Stops accepting items when the machine closes or ingestion is cancelled.
+	 * Disposal waits for the source iteration to finish; the source must unblock any pending next().
 	 *
 	 * @throws If the machine is already closed or destroyed.
 	 */

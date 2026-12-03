@@ -7,6 +7,7 @@ export interface CompressionCodec {
 	decompress(payload: Uint8Array): Uint8Array
 }
 
+// Built-in ZSTD relies on node:zlib zstd support (Node.js 22.15+ / 23.8+).
 export function getCodec(codec: Codec): CompressionCodec {
 	switch (codec) {
 		case Codec.RAW:
