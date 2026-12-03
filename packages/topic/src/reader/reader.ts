@@ -10,7 +10,7 @@ import {
 	UpdateOffsetsInTransactionRequest_TopicOffsetsSchema,
 	UpdateOffsetsInTransactionRequest_TopicOffsets_PartitionOffsetsSchema,
 } from '@ydbjs/api/topic'
-import { linkSignals, withResolvers } from '@ydbjs/abortable'
+import { linkSignals } from '@ydbjs/abortable'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
@@ -176,7 +176,7 @@ export class TopicReader implements AsyncDisposable, Disposable {
 	#closed = false
 	#reading = false // read() is single-consumer
 	#scope: ReaderScope
-	#closedDeferred = withResolvers<void>()
+	#closedDeferred = Promise.withResolvers<void>()
 
 	constructor(driver: Driver, options: TopicReaderOptions, runtimeOptions?: { tx?: TX }) {
 		if (options.maxBufferBytes !== undefined && options.maxBufferBytes <= 0n) {
@@ -412,8 +412,9 @@ export class TopicReader implements AsyncDisposable, Disposable {
 							// oxlint-disable-next-line no-await-in-loop
 							result = await this.#chunks.take(waitSignal)
 						} catch (error) {
-							// An idle window yields an empty batch. The v6 facade ends a cancelled
-							// wait cleanly; queue failures still propagate to the reader.
+							// A user cancel propagates; the batch window elapsing just ends
+							// accumulation so an idle topic yields an empty batch. Anything
+							// else (a failed queue) is a real fault — rethrow it.
 							if (signal?.aborted) {
 								if (idleWindow) return
 								throw signal.reason
@@ -596,7 +597,7 @@ export class TopicReader implements AsyncDisposable, Disposable {
 	}
 
 	#createCommitBatch(): CommitBatch {
-		let completion = withResolvers<void>()
+		let completion = Promise.withResolvers<void>()
 		let batch: CommitBatch = {
 			messages: [],
 			completion,
@@ -666,7 +667,7 @@ export class TopicReader implements AsyncDisposable, Disposable {
 		let promises: Promise<void>[] = []
 		for (let [key, ranges] of byPartition) {
 			let waiterId = this.#nextWaiterId++
-			let waiter = withResolvers<void>()
+			let waiter = Promise.withResolvers<void>()
 			this.#waiters.set(waiterId, waiter)
 			this.#runtime.machine.dispatch({
 				type: 'reader.commit',

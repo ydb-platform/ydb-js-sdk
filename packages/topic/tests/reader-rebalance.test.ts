@@ -1,4 +1,3 @@
-import { TopicWriter } from '@ydbjs/topic'
 import {
 	CreateTopicRequestSchema,
 	DropTopicRequestSchema,
@@ -12,6 +11,7 @@ import { afterAll, afterEach, beforeEach, expect, inject, test } from 'vitest'
 import { Driver } from '@ydbjs/core'
 
 import { type TopicReader, createTopicReader } from '../src/reader/index.js'
+import { createTopicWriter } from '../src/writer/index.js'
 
 // First real-server rebalance coverage. A second read session on the same consumer
 // makes the server's read balancer move a partition away from the first session
@@ -94,7 +94,7 @@ let runReadLoop = function runReadLoop(
 ): void {
 	void (async () => {
 		try {
-			for await (let batch of reader.read({ waitMs: 200, signal })) {
+			for await (let batch of reader.read({ batchWindowMs: 200, signal })) {
 				for (let message of batch) {
 					received.add(Number(decoder.decode(message.payload)))
 				}
@@ -116,8 +116,8 @@ test(
 
 		// One writer pinned to each partition so traffic keeps flowing to both sides of
 		// the rebalance for the whole test.
-		await using writer0 = new TopicWriter(driver, { topic, producer: 'p0', partitionId: 0n })
-		await using writer1 = new TopicWriter(driver, { topic, producer: 'p1', partitionId: 1n })
+		await using writer0 = createTopicWriter(driver, { topic, producer: 'p0', partitionId: 0n })
+		await using writer1 = createTopicWriter(driver, { topic, producer: 'p1', partitionId: 1n })
 
 		let written = new Set<number>()
 		let nextId = 0

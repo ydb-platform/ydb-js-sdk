@@ -1,9 +1,9 @@
 import { expect, test } from 'vitest'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
-import { YDBError } from '@ydbjs/error'
-import { QueryClient, TransactionCompletionError } from '@ydbjs/query/client'
+import { TransactionCompletionError, YDBError } from '@ydbjs/error'
 
+import { QueryClient } from './client.ts'
 import { startClientServer } from './client.fixtures.ts'
 
 test.for(['rollback', 'close'] as const)(
@@ -12,8 +12,8 @@ test.for(['rollback', 'close'] as const)(
 		using server = await startClientServer()
 		using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
 		let caller = new AbortController()
-		let entered = withResolvers<void>()
-		let release = withResolvers<void>()
+		let entered = Promise.withResolvers<void>()
+		let release = Promise.withResolvers<void>()
 		let hook = () => {
 			entered.resolve()
 			return release.promise
@@ -48,7 +48,7 @@ test('cancellation after confirmed commit cannot request a surrounding callback 
 	using server = await startClientServer()
 	using client = new QueryClient(server.driver)
 	let caller = new AbortController()
-	let release = withResolvers<void>()
+	let release = Promise.withResolvers<void>()
 	let reason = new YDBError(Status.ABORTED, [])
 	try {
 		let result = client.retrySession(
@@ -75,7 +75,7 @@ test('nested scopes sharing cancellation cannot expose its reason as a retryable
 	using server = await startClientServer()
 	using client = new QueryClient(server.driver)
 	let caller = new AbortController()
-	let release = withResolvers<void>()
+	let release = Promise.withResolvers<void>()
 	let reason = new YDBError(Status.ABORTED, [])
 	let attempts = 0
 	try {

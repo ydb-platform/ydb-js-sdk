@@ -1,4 +1,3 @@
-import { TopicWriter } from '@ydbjs/topic'
 import {
 	AlterTopicRequestSchema,
 	CreateTopicRequestSchema,
@@ -13,6 +12,7 @@ import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
 
 import { createTopicReader } from '../src/reader/index.js'
+import { createTopicWriter } from '../src/writer/index.js'
 
 // Real-YDB coverage for topic schema-lifecycle interaction: how the reader / writer
 // behave when the topic does not exist yet (the server answers SCHEME_ERROR — not
@@ -52,7 +52,7 @@ let makeTopic = async function makeTopic(): Promise<void> {
 }
 
 let writeTwo = async function writeTwo(a: number, b: number): Promise<void> {
-	await using writer = new TopicWriter(driver, { topic, producer: `p-${a}` })
+	await using writer = createTopicWriter(driver, { topic, producer: `p-${a}` })
 	writer.write(new Uint8Array([a]))
 	writer.write(new Uint8Array([b]))
 	await writer.flush()
@@ -73,7 +73,7 @@ test('surfaces SCHEME_ERROR to a reader when the topic is missing', async (tc) =
 	using reader = createTopicReader(driver, { topic, consumer })
 	let caught: unknown
 	try {
-		// No waitMs: block for one chunk. The missing topic terminates the reader, which
+		// No batchWindowMs: block for one chunk. The missing topic terminates the reader, which
 		// closes the chunk queue → read() throws the terminal error (not an empty tick).
 		for await (let batch of reader.read({ signal: tc.signal })) {
 			void batch
@@ -88,7 +88,7 @@ test('surfaces SCHEME_ERROR to a reader when the topic is missing', async (tc) =
 test('rejects a writer flush with SCHEME_ERROR when the topic is missing', async () => {
 	// Not `await using`: after a terminal error close() rethrows it — destroy() is the
 	// non-throwing teardown for the failed-writer case.
-	let writer = new TopicWriter(driver, { topic, producer: 'p' })
+	let writer = createTopicWriter(driver, { topic, producer: 'p' })
 	writer.write(new Uint8Array([1]))
 	await expect(writer.flush()).rejects.toMatchObject({ code: StatusIds_StatusCode.SCHEME_ERROR })
 	writer.destroy()
@@ -100,7 +100,7 @@ test('waits for the topic to be created before reading with retryOnSchemeError',
 	let received: number[] = []
 	void (async () => {
 		try {
-			for await (let batch of reader.read({ waitMs: 200, signal: tc.signal })) {
+			for await (let batch of reader.read({ batchWindowMs: 200, signal: tc.signal })) {
 				for (let message of batch) received.push(message.payload[0]!)
 			}
 		} catch {
@@ -125,7 +125,7 @@ test('keeps reading after the topic is altered mid-stream', async (tc) => {
 	let readError: unknown
 	void (async () => {
 		try {
-			for await (let batch of reader.read({ waitMs: 200, signal: tc.signal })) {
+			for await (let batch of reader.read({ batchWindowMs: 200, signal: tc.signal })) {
 				for (let message of batch) received.push(message.payload[0]!)
 			}
 		} catch (error) {
@@ -167,7 +167,7 @@ test(
 		let readError: unknown
 		void (async () => {
 			try {
-				for await (let batch of reader.read({ waitMs: 200, signal: tc.signal })) {
+				for await (let batch of reader.read({ batchWindowMs: 200, signal: tc.signal })) {
 					for (let message of batch) received.push(message.payload[0]!)
 				}
 			} catch (error) {
@@ -207,7 +207,7 @@ test(
 	'waits for the topic to be created before writing with retryOnSchemeError',
 	{ timeout: 30_000 },
 	async () => {
-		await using writer = new TopicWriter(driver, {
+		await using writer = createTopicWriter(driver, {
 			topic,
 			producer: 'p',
 			retryOnSchemeError: true,

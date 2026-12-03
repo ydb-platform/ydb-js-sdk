@@ -1,10 +1,17 @@
 import * as assert from 'node:assert/strict'
-import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
 import * as tls from 'node:tls'
 
 import { create } from '@bufbuild/protobuf'
 import { anyUnpack } from '@bufbuild/protobuf/wkt'
-import { credentials } from '@grpc/grpc-js'
+import {
+	type ClientOptions,
+	type Metadata,
+	RpcError,
+	type ServiceClient,
+	type ServiceDefinition,
+	Status,
+	createServiceClient,
+} from '@ydbjs/grpc'
 import { abortable, linkSignals } from '@ydbjs/abortable'
 import {
 	DiscoveryServiceDefinition,
@@ -16,40 +23,50 @@ import type { CredentialsProvider } from '@ydbjs/auth'
 import { AnonymousCredentialsProvider } from '@ydbjs/auth/anonymous'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
-import { type RetryConfig, defaultRetryConfig, isRetryableError, retry } from '@ydbjs/retry'
-import {
-	type Channel,
-	type ChannelOptions,
-	type Client,
-	type ClientMiddleware,
-	type CompatServiceDefinition,
-	Metadata,
-	composeClientMiddleware,
-	createClientFactory,
-} from 'nice-grpc'
 
 import pkg from '../package.json' with { type: 'json' }
 
-import { BalancedChannel } from './channel.js'
+import { driverChannels } from './diagnostics.js'
+import { createRoutingTransport } from './routing.js'
 import { type Connection, GrpcConnection } from './conn.js'
 import type { DriverIdentity } from './driver-identity.js'
 import {
+	type DiscoveryResult,
+	type EndpointsRuntime,
+	type ListEndpoints,
+	createEndpointsRuntime,
+	mapDiscoveryResult,
+} from './endpoints/endpoints-runtime.js'
+import {
 	DriverCSDatabaseError,
 	DriverCSProtocolError,
+	DriverDegradedThresholdError,
 	DriverDiscoveryIntervalError,
 	DriverDiscoveryOptionsError,
 	DriverDiscoveryTimeoutError,
 	DriverResponseError,
 } from './errors.js'
-import type { DriverHooks, EndpointInfo } from './hooks.js'
-import { withTokenTimeout } from './token-middleware.js'
-import { debug, getRegisteredClientMiddlewares } from './middleware.js'
-import { ConnectionPool } from './pool.js'
+import { type DriverHooks, type EndpointInfo, safeHook } from './hooks.js'
+import { type MetadataHook, getRegisteredMetadataHooks } from './metadata-hooks.js'
 import { detectRuntime } from './runtime.js'
 
-let discoveryCh = tracingChannel<{ driver: DriverIdentity }>('tracing:ydb:driver.discovery')
-
 export type { DriverHooks, EndpointInfo }
+
+export type ClientTarget = {
+	nodeId: bigint
+	/** Never substitute a different node when the target is unavailable. */
+	hard?: boolean
+}
+
+export type PinnedClientTarget = ClientTarget & {
+	endpoint: {
+		host: string
+		port: number
+		location?: string
+		sslTargetNameOverride?: string
+		generation?: number
+	}
+}
 
 export type DriverOptions = {
 	/**
@@ -59,7 +76,7 @@ export type DriverOptions = {
 	 */
 	ssl?: tls.SecureContextOptions
 	secureOptions?: tls.SecureContextOptions | undefined
-	channelOptions?: ChannelOptions
+	transportOptions?: ClientOptions
 	credentialsProvider?: CredentialsProvider
 
 	/**
@@ -67,19 +84,6 @@ export type DriverOptions = {
 	 *
 	 * Hooks are synchronous, zero-cost when unused, and fire in the caller's
 	 * AsyncLocalStorage context so OpenTelemetry trace.getActiveSpan() works.
-	 *
-	 * @example
-	 * ```ts
-	 * hooks: {
-	 *   onCall(event) {
-	 *     let span = tracer.startSpan('ydb.rpc')
-	 *     return (complete) => { span.end() }
-	 *   },
-	 *   onPessimize(event) {
-	 *     console.warn('node pessimized', event.endpoint.address)
-	 *   },
-	 * }
-	 * ```
 	 */
 	hooks?: DriverHooks
 
@@ -92,18 +96,34 @@ export type DriverOptions = {
 	'ydb.sdk.discovery_interval_ms'?: number
 	'ydb.sdk.connection_idle_timeout_ms'?: number
 	'ydb.sdk.connection_idle_interval_ms'?: number
+	/**
+	 * @deprecated The endpoints engine has no fixed pessimization timer; a node
+	 * recovers on the next successful RPC or discovery round. Ignored.
+	 */
 	'ydb.sdk.connection_pessimization_timeout_ms'?: number
-}
-
-class EmptyDiscoveryResultError extends DriverResponseError {
-	constructor() {
-		super('ListEndpoints returned no endpoints.')
-	}
+	/**
+	 * Prefer local-DC endpoints (opt-in, soft — only reorders tiers, never pins).
+	 * @default false
+	 */
+	'ydb.sdk.locality_enabled'?: boolean
+	/**
+	 * Prefer PRIMARY/PROMOTED-pile endpoints in a bridge (2DC) cluster, falling
+	 * back to SYNCHRONIZED when the primary pile has no available node. Opt-in,
+	 * soft, and a no-op outside bridge mode. Takes precedence over
+	 * `ydb.sdk.locality_enabled` in bridge mode.
+	 * @default false
+	 */
+	'ydb.sdk.prefer_primary_pile'?: boolean
+	/**
+	 * Fraction of pessimized nodes (0..1) that forces an early rediscovery round.
+	 * @default 0.5
+	 */
+	'ydb.sdk.discovery_degraded_threshold'?: number
 }
 
 let dbg = loggers.driver
 
-function databaseFromUrl(url: URL): string {
+let databaseFromUrl = function databaseFromUrl(url: URL): string {
 	if (url.pathname && url.pathname !== '/') {
 		return url.pathname
 	}
@@ -113,6 +133,16 @@ function databaseFromUrl(url: URL): string {
 	}
 
 	return ''
+}
+
+function normalizeMetadata(input: Metadata = {}): Record<string, Metadata[string]> {
+	let metadata: Record<string, Metadata[string]> = Object.create(null)
+	for (let [name, value] of Object.entries(input)) {
+		let key = name.toLowerCase()
+		let previous = metadata[key]
+		metadata[key] = previous === undefined ? value : [previous, value].flat()
+	}
+	return metadata
 }
 
 export const kRegisterLibrary: unique symbol = Symbol('ydbjs.core.registerLibrary')
@@ -125,129 +155,98 @@ let defaultOptions: DriverOptions = {
 	'ydb.sdk.discovery_interval_ms': 60_000,
 	'ydb.sdk.connection_idle_timeout_ms': 300_000,
 	'ydb.sdk.connection_idle_interval_ms': 60_000,
-	'ydb.sdk.connection_pessimization_timeout_ms': 60_000,
 } as const satisfies DriverOptions
 
-let defaultChannelOptions: ChannelOptions = {
-	'grpc.primary_user_agent': `ydb-js-sdk/${pkg.version}`,
-	'grpc.secondary_user_agent': detectRuntime(),
-
-	'grpc.keepalive_time_ms': 10_000,
-	'grpc.keepalive_timeout_ms': 5_000,
-	'grpc.keepalive_permit_without_calls': 1,
-
-	'grpc.max_send_message_length': 64 * 1024 * 1024,
-	'grpc.max_receive_message_length': 64 * 1024 * 1024,
-
-	'grpc.max_reconnect_backoff_ms': 5_000,
-	'grpc.initial_reconnect_backoff_ms': 50,
-}
-
-if (!Promise.withResolvers) {
-	Promise.withResolvers = function <T>(): {
-		promise: Promise<T>
-		resolve: (value: T | PromiseLike<T>) => void
-		reject: (reason?: any) => void
-	} {
-		let resolve: (value: T | PromiseLike<T>) => void
-		let reject: (reason?: any) => void
-		let promise = new Promise<T>((res, rej) => {
-			resolve = res
-			reject = rej
-		})
-		return { promise, resolve: resolve!, reject: reject! }
-	}
+let defaultTransportOptions: ClientOptions = {
+	userAgent: `ydb-js-sdk/${pkg.version} ${detectRuntime()}`,
+	keepaliveIntervalMs: 10_000,
+	keepaliveTimeoutMs: 5_000,
+	maxSendBytes: 64 * 1024 * 1024,
+	maxReceiveBytes: 64 * 1024 * 1024,
 }
 
 export class Driver implements Disposable {
 	readonly cs: URL
 	readonly options: DriverOptions = {}
 
-	#pool: ConnectionPool
-	#ready: PromiseWithResolvers<void> = Promise.withResolvers<void>()
+	// The endpoints engine — owns discovery, balancing, pessimization, and all
+	// ydb:driver.* diagnostics. Undefined when discovery is disabled (the sole
+	// bootstrap connection is used directly).
+	#endpoints: EndpointsRuntime | undefined
 
-	// Single connection used when discovery is disabled or for the discovery
-	// client itself (always contacts the initial endpoint directly).
+	// Discovery and discovery-disabled calls use the bootstrap connection.
+	// The HTTP/2 session is opened by the first RPC.
 	#connection: Connection
-	#middleware: ClientMiddleware
-
-	#discoveryClient!: Client<typeof DiscoveryServiceDefinition>
-	#rediscoverTimer?: NodeJS.Timeout
-	// Aborted by close(); links into discovery signals so in-flight rounds
-	// stop ASAP and don't publish ready/failed after driver.closed.
-	#shutdown = new AbortController()
+	#metadataHooks: readonly MetadataHook[]
+	#closedController = new AbortController()
+	#discoveryClient: ServiceClient<typeof DiscoveryServiceDefinition> | undefined
 
 	#credentialsProvider: CredentialsProvider = new AnonymousCredentialsProvider()
 
 	#libraries: Set<string> = new Set()
 	#buildInfo: string = `ydb-js-sdk/${pkg.version}`
 
-	// Construction time, used for `driver.ready.duration` and `driver.closed.uptime`.
 	#initAt: number
 	#readyAt: number | undefined
 	#closed = false
 
-	// Referentially stable per driver instance — subscribers (telemetry
-	// registries, metric callbacks) key per-driver state by this reference.
-	// A new object per `get identity()` would shatter those keys and split
-	// every observable metric into one-shot series.
 	#identity!: DriverIdentity
 
 	constructor(connectionString: string, userOptions: Readonly<DriverOptions> = defaultOptions) {
-		dbg.log('Driver(connectionString: %s, options: %o)', connectionString, userOptions)
-
 		this.#initAt = performance.now()
-
-		// close() rejects #ready to unblock awaiters; silence unhandled
-		// rejection when no one observes the promise.
-		this.#ready.promise.catch(() => {})
 
 		this.cs = this.#parseConnectionString(connectionString)
 		this.options = this.#mergeOptions(userOptions)
+		let tokenTimeout = this.options['ydb.sdk.token_timeout_ms']!
+		if (!Number.isInteger(tokenTimeout) || tokenTimeout < 0 || tokenTimeout > 0xffffffff) {
+			throw new RangeError(
+				'ydb.sdk.token_timeout_ms must be an integer between 0 and 4294967295'
+			)
+		}
 		this.#assertDiscoveryTimings()
 
 		this.#identity = this.#buildIdentity()
 
-		let channelCredentials = this.#createChannelCredentials()
-
-		// The initial connection is always to the endpoint from the connection
-		// string. It is used for discovery and as the sole connection when
-		// discovery is disabled. GrpcConnection creates the channel eagerly but
-		// grpc-js starts it in IDLE — no TCP/TLS until the first RPC.
 		this.#connection = new GrpcConnection(
 			this.#initialEndpoint(),
-			channelCredentials,
-			this.options.channelOptions
+			this.options.transportOptions
 		)
 
 		if (this.options.credentialsProvider) {
 			this.#credentialsProvider = this.options.credentialsProvider
 		}
 
-		this.#middleware = this.#buildMiddleware()
-
-		this.#pool = new ConnectionPool({
-			hooks: this.options.hooks,
-			identity: this.identity,
-			channelOptions: this.options.channelOptions,
-			channelCredentials: channelCredentials,
-			idleTimeout: this.options['ydb.sdk.connection_idle_timeout_ms']!,
-			idleInterval: this.options['ydb.sdk.connection_idle_interval_ms']!,
-			pessimizationTimeout: this.options['ydb.sdk.connection_pessimization_timeout_ms']!,
-		})
+		this.#metadataHooks = [...getRegisteredMetadataHooks()]
 
 		if (this.options['ydb.sdk.enable_discovery'] === false) {
 			dbg.log('discovery disabled, using single endpoint')
-			this.#markReady()
+			this.#markReadyDisabled()
 		} else {
-			this.#startDiscoveryLoop()
+			// The endpoints runtime kicks the first discovery round itself and owns
+			// the rediscovery loop + all ydb:driver.* diagnostics.
+			this.#endpoints = createEndpointsRuntime({
+				identity: this.identity,
+				listEndpoints: this.#fetchEndpoints,
+				secure: this.isSecure || this.options.secureOptions !== undefined,
+				transportOptions: this.options.transportOptions,
+				hooks: this.options.hooks,
+				localityEnabled: this.options['ydb.sdk.locality_enabled'],
+				preferPrimaryPile: this.options['ydb.sdk.prefer_primary_pile'],
+				degradedThreshold: this.options['ydb.sdk.discovery_degraded_threshold'],
+				discoveryTimeoutMs: this.options['ydb.sdk.discovery_timeout_ms'],
+				discoveryIntervalMs: this.options['ydb.sdk.discovery_interval_ms'],
+				idleIntervalMs: this.options['ydb.sdk.connection_idle_interval_ms'],
+				// `connection_idle_timeout_ms` now bounds the grace a retired (dropped
+				// from discovery) channel is kept before reaping — the endpoints engine
+				// has no separate idle-active teardown.
+				retiredGraceMs: this.options['ydb.sdk.connection_idle_timeout_ms'],
+			})
 		}
 	}
 
 	get token(): Promise<string> {
-		let signal = AbortSignal.timeout(this.options['ydb.sdk.token_timeout_ms']!)
-
-		return this.#credentialsProvider.getToken(false, signal)
+		let signal = this.#closedController.signal
+		return signal.aborted ? Promise.reject(signal.reason) : this.#getRpcToken(signal)
 	}
 
 	get database(): string {
@@ -272,11 +271,8 @@ export class Driver implements Disposable {
 
 	/**
 	 * Stable identity stamped onto every `diagnostics_channel` payload so
-	 * subscribers can attribute events to a specific Driver instance without
-	 * any AsyncLocalStorage cooperation from the publisher.
-	 *
-	 * Returns the same frozen object for the lifetime of the driver —
-	 * subscribers may use it as a Map key for per-driver state.
+	 * subscribers can attribute events to a specific Driver instance. Returns the
+	 * same frozen object for the driver's lifetime — safe as a Map key.
 	 */
 	get identity(): DriverIdentity {
 		return this.#identity
@@ -289,7 +285,12 @@ export class Driver implements Disposable {
 		using linkedSignal = linkSignals(signal, AbortSignal.timeout(timeout))
 
 		try {
-			await abortable(linkedSignal.signal, this.#ready.promise)
+			linkedSignal.signal.throwIfAborted()
+			if (this.#closed) throw new Error('Driver is closed')
+			if (this.#endpoints) {
+				await this.#endpoints.pool.ready(linkedSignal.signal)
+			}
+			if (this.#closed) throw new Error('Driver is closed')
 
 			dbg.log('driver is ready')
 		} catch (error) {
@@ -299,76 +300,100 @@ export class Driver implements Disposable {
 	}
 
 	close(): void {
-		// Idempotent — mixing an explicit `driver.close()` with `using` /
-		// `Symbol.dispose` must not double-tear-down resources or double-fire
-		// lifecycle events.
 		if (this.#closed) return
 		this.#closed = true
 
-		clearInterval(this.#rediscoverTimer)
-
-		// Cancel any in-flight discovery so its callbacks bail out instead of
-		// publishing `ydb:driver.ready` / `ydb:driver.failed` after this point.
-		this.#shutdown.abort(new Error('driver closed'))
-
-		// Unblock anyone waiting on ready() — markReady/markFailed are now
-		// guarded by #closed and won't settle the latch.
-		this.#ready.reject(new Error('driver closed'))
-
-		this.#pool.close()
+		dbg.log('closing driver')
+		this.#closedController.abort(new Error('Driver is closed'))
 		this.#connection.close()
-
-		let uptime = this.#readyAt ? performance.now() - this.#readyAt : 0
-
-		dc('ydb:driver.closed').publish({ driver: this.identity, uptime })
-
-		dbg.log('closing driver (uptime %d ms)', uptime)
+		if (this.#endpoints) this.#endpoints.pool.close()
+		else this.#markClosedDisabled()
 	}
 
-	/**
-	 * Create a nice-grpc client for the given service.
-	 *
-	 * When discovery is enabled, each RPC is routed through a BalancedChannel
-	 * that acquires a connection from the pool exactly once per RPC.
-	 *
-	 * When discovery is disabled, the single initial connection is used directly
-	 * (no pool, no balancing).
-	 *
-	 * @param service   gRPC service definition
-	 * @param preferNodeId  Optional nodeId hint — route RPCs to this node when possible.
-	 */
-	createClient<Service extends CompatServiceDefinition>(
+	/** Create an async service client that borrows the driver's connections. */
+	createClient<Service extends ServiceDefinition>(
 		service: Service,
-		preferNodeId?: bigint
-	): Client<Service> {
-		dbg.log(`creating client for %s with preferNodeId %d`, service.fullName, preferNodeId)
+		target?: bigint | ClientTarget
+	): ServiceClient<Service> {
+		let nodeId = typeof target === 'bigint' ? target : target?.nodeId
+		let hard = typeof target === 'object' ? (target.hard ?? false) : false
+		let transport = createRoutingTransport(
+			this.#endpoints?.pool ?? this.#connection,
+			this.#prepareMetadata,
+			{ signal: this.#closedController.signal, hooks: this.options.hooks, nodeId, hard }
+		)
+		return createServiceClient(service, transport)
+	}
 
-		let channel = this.#connection.channel
-
-		if (this.options['ydb.sdk.enable_discovery'] === true) {
-			channel = new BalancedChannel(
-				this.#pool,
-				this.options.hooks,
-				preferNodeId
-			) as unknown as Channel
+	/** Wait for the endpoint pin to be published before exposing its client. */
+	async createPinnedClient<Service extends ServiceDefinition>(
+		service: Service,
+		target: PinnedClientTarget,
+		signal?: AbortSignal
+	): Promise<ServiceClient<Service> & Disposable> {
+		signal?.throwIfAborted()
+		if (this.#closed) {
+			throw new Error('Driver is closed')
 		}
 
-		return createClientFactory().use(this.#middleware).create(service, channel, {
-			'*': this.options.channelOptions,
-		})
+		let pool = this.#endpoints?.pool
+		if (!pool) {
+			throw new Error('Endpoint pinning requires discovery')
+		}
+
+		let nodeId = target.nodeId
+		let hard = target.hard ?? false
+		let pinned = pool.pin(nodeId, target.endpoint.host, target.endpoint.port, target.endpoint)
+
+		try {
+			await abortable(signal, pinned)
+
+			if (this.#closed) {
+				throw new Error('Driver is closed')
+			}
+
+			let client = this.createClient(service, { nodeId, hard })
+			let close = client.close.bind(client)
+			let disposed = false
+
+			client.close = () => {
+				if (disposed) {
+					return
+				}
+
+				disposed = true
+				close()
+				pool.invalidate(nodeId)
+			}
+
+			return Object.assign(client, { [Symbol.dispose]: () => client.close() })
+		} catch (error) {
+			pool.invalidate(nodeId)
+			throw error
+		}
 	}
 
 	[Symbol.dispose](): void {
 		this.close()
 	}
 
-	[Symbol.asyncDispose](): PromiseLike<void> {
-		return Promise.resolve(this.close())
+	#markReadyDisabled(): void {
+		this.#readyAt = performance.now()
+
+		let duration = this.#readyAt - this.#initAt
+		driverChannels.ready.publish({ driver: this.identity, duration })
+
+		dbg.log('driver ready (discovery disabled) in %d ms', duration)
+	}
+
+	#markClosedDisabled(): void {
+		let uptime = this.#readyAt ? performance.now() - this.#readyAt : 0
+		driverChannels.closed.publish({ driver: this.identity, uptime })
+
+		dbg.log('closing driver (uptime %d ms)', uptime)
 	}
 
 	#buildIdentity(): DriverIdentity {
-		// Drop `port` when the connection string has none rather than inventing
-		// a default — leaks fewer wrong values into telemetry.
 		let port = this.cs.port ? parseInt(this.cs.port, 10) : undefined
 		return Object.freeze({
 			database: this.database,
@@ -391,7 +416,12 @@ export class Driver implements Disposable {
 
 	#mergeOptions(userOptions: Readonly<DriverOptions>): DriverOptions {
 		let merged: DriverOptions = { ...defaultOptions, ...userOptions }
-		merged.channelOptions = { ...defaultChannelOptions, ...merged.channelOptions }
+		merged.secureOptions ??= merged.ssl
+		merged.transportOptions = {
+			...defaultTransportOptions,
+			...merged.transportOptions,
+			tls: { ...merged.transportOptions?.tls, ...merged.secureOptions },
+		}
 		return merged
 	}
 
@@ -402,6 +432,11 @@ export class Driver implements Disposable {
 		assert.ok(timeout > 0, new DriverDiscoveryTimeoutError(timeout))
 		assert.ok(interval > 0, new DriverDiscoveryIntervalError(interval))
 		assert.ok(timeout < interval, new DriverDiscoveryOptionsError())
+
+		let threshold = this.options['ydb.sdk.discovery_degraded_threshold']
+		if (threshold !== undefined) {
+			assert.ok(threshold > 0 && threshold <= 1, new DriverDegradedThresholdError(threshold))
+		}
 	}
 
 	#initialEndpoint() {
@@ -409,17 +444,8 @@ export class Driver implements Disposable {
 			address: this.cs.hostname,
 			nodeId: -1,
 			port: parseInt(this.cs.port || (this.isSecure ? '443' : '80'), 10),
-			ssl: this.isSecure,
+			ssl: this.isSecure || this.options.secureOptions !== undefined,
 		})
-	}
-
-	#createChannelCredentials() {
-		if ((this.options.secureOptions ??= this.options.ssl)) {
-			let secureContext = tls.createSecureContext(this.options.secureOptions)
-			return credentials.createFromSecureContext(secureContext)
-		}
-
-		return this.isSecure ? credentials.createSsl() : credentials.createInsecure()
 	}
 
 	[kRegisterLibrary](name: string, version: string): void {
@@ -429,158 +455,104 @@ export class Driver implements Disposable {
 		this.#buildInfo = `${this.#buildInfo};${entry}`
 	}
 
-	#buildMiddleware(): ClientMiddleware {
-		let stamp: ClientMiddleware = (call, options) => {
-			let metadata = Metadata(options.metadata)
-				.set('x-ydb-sdk-build-info', this.#buildInfo)
-				.set('x-ydb-database', this.database)
-				.set('x-ydb-application-name', this.application)
-
-			return call.next(call.request, Object.assign(options, { metadata }))
+	#prepareMetadata = async (
+		input: Metadata | undefined,
+		signal: AbortSignal
+	): Promise<Metadata> => {
+		let metadata = normalizeMetadata(input)
+		for (let hook of this.#metadataHooks) {
+			safeHook('metadata', hook, metadata)
+		}
+		if (this.#metadataHooks.length) {
+			metadata = normalizeMetadata(metadata)
 		}
 
-		// Order: debug (logging) → stamp (SDK / db / app headers) → any
-		// externally-registered middleware (e.g. @ydbjs/telemetry's W3C
-		// propagator) → auth (x-ydb-auth-ticket). Auth runs last so a token
-		// refresh that fires from inside another middleware still wins the
-		// final header set.
-		//
-		// The registry snapshot is taken at construction time — call
-		// `addClientMiddleware()` BEFORE `new Driver(...)` for it to apply.
-		let chain = composeClientMiddleware(debug, stamp)
-		for (let mw of getRegisteredClientMiddlewares()) {
-			chain = composeClientMiddleware(chain, mw)
+		let token = await this.#getRpcToken(signal)
+
+		metadata['x-ydb-sdk-build-info'] = this.#buildInfo
+		metadata['x-ydb-database'] = this.database
+		metadata['x-ydb-application-name'] = this.application
+		metadata['x-ydb-auth-ticket'] = token
+		return metadata
+	}
+
+	#getRpcToken(signal: AbortSignal): Promise<string> {
+		signal.throwIfAborted()
+		let tokenRequestDeadline = performance.now() + this.options['ydb.sdk.token_timeout_ms']!
+		let token: Promise<string>
+		try {
+			token = this.#credentialsProvider.getToken(false)
+		} catch (error) {
+			signal.throwIfAborted()
+			throw error
 		}
-		return composeClientMiddleware(
-			chain,
-			withTokenTimeout(
-				this.#credentialsProvider.middleware,
-				this.options['ydb.sdk.token_timeout_ms']!
-			)
-		)
-	}
 
-	#startDiscoveryLoop(): void {
-		let timeout = this.options['ydb.sdk.discovery_timeout_ms']!
-		let interval = this.options['ydb.sdk.discovery_interval_ms']!
-
-		dbg.log('discovery enabled, initial timeout %d ms, interval %d ms', timeout, interval)
-
-		this.#discovery(this.#discoverySignal(timeout)).then(
-			() => this.#markReady(),
-			(error) => this.#markFailed(error)
-		)
-
-		this.#rediscoverTimer = setInterval(() => {
-			if (this.#closed) return
-			this.#discovery(this.#discoverySignal(timeout)).catch((error) => {
-				dbg.log('background rediscovery failed: %O', error)
-			})
-		}, interval)
-
-		// Don't keep the process alive solely for rediscovery.
-		this.#rediscoverTimer.unref()
-	}
-
-	#discoverySignal(timeoutMs: number): AbortSignal {
-		// AbortSignal.any: closes when either the per-round timeout fires or
-		// the driver shuts down — whichever comes first.
-		return AbortSignal.any([this.#shutdown.signal, AbortSignal.timeout(timeoutMs)])
-	}
-
-	#markReady(): void {
-		// Discovery resolved after close() — drop the event so subscribers don't
-		// see `ready` after `closed`. ready() already rejected via shutdown signal.
-		if (this.#closed) return
-
-		this.#ready.resolve()
-
-		let duration = performance.now() - this.#initAt
-		dc('ydb:driver.ready').publish({ driver: this.identity, duration })
-
-		dbg.log('driver ready in %d ms', duration)
-	}
-
-	#markFailed(error: unknown): void {
-		// Same reason as #markReady — don't publish failure after `closed`.
-		if (this.#closed) return
-
-		this.#ready.reject(error)
-
-		let duration = performance.now() - this.#initAt
-		dc('ydb:driver.failed').publish({ driver: this.identity, duration, error })
-
-		dbg.log('driver init failed after %d ms: %O', duration, error)
-	}
-
-	async #discovery(signal: AbortSignal): Promise<void> {
-		await discoveryCh.tracePromise(() => this.#runDiscoveryRound(signal), {
-			driver: this.identity,
-		})
-	}
-
-	async #runDiscoveryRound(signal: AbortSignal): Promise<void> {
-		let started = performance.now()
-		let retryConfig: RetryConfig = {
-			...defaultRetryConfig,
-			idempotent: true,
-			signal,
-			retry: (error, idempotent) =>
-				error instanceof EmptyDiscoveryResultError || isRetryableError(error, idempotent),
-			onRetry: (ctx) => {
-				dbg.log('retrying discovery, attempt %d, error: %O', ctx.attempt, ctx.error)
-				this.#safeHook('onDiscoveryError', () =>
-					this.options.hooks?.onDiscoveryError?.({
-						error: ctx.error,
-						attempt: ctx.attempt,
-						duration: performance.now() - started,
-					})
+		return new Promise((resolve, reject) => {
+			let settled = false
+			let timer: ReturnType<typeof setTimeout> | undefined
+			let cleanup = () => {
+				settled = true
+				clearTimeout(timer)
+				signal.removeEventListener('abort', cancel)
+			}
+			let cancel = () => {
+				cleanup()
+				reject(
+					signal.aborted
+						? signal.reason
+						: new RpcError(Status.DEADLINE_EXCEEDED, 'Token acquisition timed out')
 				)
-			},
-		}
-
-		let result = await retry(retryConfig, (s) => this.#fetchEndpoints(s))
-		let { added, removed } = this.#pool.sync(result.endpoints)
-		let duration = performance.now() - started
-
-		this.#safeHook('onDiscovery', () =>
-			this.options.hooks?.onDiscovery?.({
-				added,
-				removed,
-				duration,
-				endpoints: result.endpoints.map((ep) =>
-					Object.freeze<EndpointInfo>({
-						nodeId: BigInt(ep.nodeId),
-						address: `${ep.address}:${ep.port}`,
-						location: ep.location,
-					})
-				),
-			})
-		)
-
-		dc('ydb:driver.discovery.completed').publish({
-			driver: this.identity,
-			addedCount: added.length,
-			totalCount: result.endpoints.length,
-			removedCount: removed.length,
-			duration,
+			}
+			let scheduleTokenTimeout = () => {
+				if (settled) return
+				let remainingWaitMs = tokenRequestDeadline - performance.now()
+				if (remainingWaitMs <= 0) {
+					cancel()
+					return
+				}
+				timer = setTimeout(
+					scheduleTokenTimeout,
+					Math.min(remainingWaitMs, 2147483647)
+				).unref()
+			}
+			signal.addEventListener('abort', cancel, { once: true })
+			if (signal.aborted) cancel()
+			token.then(
+				(value) => {
+					if (settled) return
+					if (performance.now() >= tokenRequestDeadline) {
+						cancel()
+						return
+					}
+					cleanup()
+					resolve(value)
+					return undefined
+				},
+				(error: unknown) => {
+					cleanup()
+					reject(error)
+				}
+			)
+			// Already-fulfilled cached tokens settle before a timer needs to be allocated.
+			queueMicrotask(scheduleTokenTimeout)
 		})
-
-		dbg.log(
-			'discovered %d endpoints (+%d / -%d) in %d ms',
-			result.endpoints.length,
-			added.length,
-			removed.length,
-			duration
-		)
 	}
 
-	async #fetchEndpoints(signal: AbortSignal) {
-		let client = (this.#discoveryClient ??= createClientFactory()
-			.use(this.#middleware)
-			.create(DiscoveryServiceDefinition, this.#connection.channel))
+	// The listEndpoints seam handed to the endpoints runtime. One plain RPC — the
+	// FSM owns retry/backoff, and the run_discovery_round effect owns the
+	// tracing:ydb:driver.discovery span; this closure must not add either.
+	#fetchEndpoints: ListEndpoints = async (signal: AbortSignal): Promise<DiscoveryResult> => {
+		if (!this.#discoveryClient) {
+			let transport = createRoutingTransport(this.#connection, this.#prepareMetadata, {
+				signal: this.#closedController.signal,
+			})
+			this.#discoveryClient = createServiceClient(DiscoveryServiceDefinition, transport)
+		}
 
-		let response = await client.listEndpoints({ database: this.database }, { signal })
+		let response = await this.#discoveryClient.listEndpoints(
+			{ database: this.database },
+			{ signal }
+		)
 		assert.ok(response.operation, new DriverResponseError('Missing operation data.'))
 
 		if (response.operation.status !== StatusIds_StatusCode.SUCCESS) {
@@ -589,16 +561,7 @@ export class Driver implements Disposable {
 
 		let res = anyUnpack(response.operation.result!, ListEndpointsResultSchema)
 		assert.ok(res, new DriverResponseError('Missing result in operation data.'))
-		if (res.endpoints.length === 0) throw new EmptyDiscoveryResultError()
 
-		return res
-	}
-
-	#safeHook(name: string, fn: () => void): void {
-		try {
-			fn()
-		} catch (error) {
-			dbg.log('hook %s threw an error (swallowed): %O', name, error)
-		}
+		return mapDiscoveryResult(res)
 	}
 }

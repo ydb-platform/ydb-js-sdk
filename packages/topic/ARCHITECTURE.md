@@ -26,8 +26,6 @@ flowchart LR
 - The transport owns the physical stream and its outgoing queue. It reports received frames and disconnects without keeping a second protocol state machine.
 - Machine outputs drain already-emitted facts before a terminal error reaches the facade. A runtime fault also releases timers, transport resources and retained messages.
 
-The compatibility facades in `reader/index.ts` and `writer/index.ts` use these same machines. The reader adapts read windows and commit ranges. The writer adapts synchronous `write()` results, admission during flush, buffer thresholds and retry configuration. The exported `TopicWriter` class uses the engine directly; the deprecated `@ydbjs/topic/writer2` path exports the same constructor.
-
 Update the corresponding transition table when changing a protocol transition.
 
 ## Writer FSM (`writer-state.ts`)
@@ -54,9 +52,9 @@ stateDiagram-v2
     errored --> [*]
 ```
 
-`messages` retains accepted, unacknowledged messages in order. `inflightCount` separates the sent prefix from the unsent suffix. Acknowledgments remove a prefix; reconnect removes the server-confirmed prefix and makes the remainder eligible for resend. Automatic sequence numbers are assigned only on sending, after the initial server watermark has been recovered. Manual numbers are validated by the facade and retained unchanged. The factory writer also permits a switch between manual and automatic numbering. Its public `write()` estimate can precede the initial watermark. It separates repeated or decreasing manual numbers into different in-flight prefixes so that one ACK cannot settle two admissions.
+`messages` retains accepted, unacknowledged messages in order. `inflightCount` separates the sent prefix from the unsent suffix. Acknowledgments remove a prefix; reconnect removes the server-confirmed prefix and makes the remainder eligible for resend. Automatic sequence numbers are assigned only on sending, after the initial server watermark has been recovered. Manual numbers are validated by the facade and retained unchanged.
 
-The exported `TopicWriter` class counts unacknowledged compressed payload bytes and metadata key/value bytes for its `maxBufferBytes` admission limit. The factory writer uses an explicitly supplied `maxBufferBytes` as a threshold for sending a partial batch. Both writers cap metadata at 4096 bytes per message, counting UTF-8 keys and value bytes before snapshot copies or sequence-number changes. The FSM caches the compressed payload bytes in the unsent suffix for constant-time batch readiness checks. Batching targets 48 MiB of compressed payload; protocol framing and metadata do not reduce this payload budget. Acknowledgment diagnostics report message counts by status.
+The facade counts unacknowledged compressed payload bytes and metadata key/value bytes for `maxBufferBytes`. Metadata is limited to 4096 bytes per message, counting UTF-8 keys; both limits are checked before snapshot copies or sequence-number changes. The FSM caches the compressed payload bytes in the unsent suffix for constant-time batch readiness checks. Batching targets 48 MiB of compressed payload; protocol framing and metadata do not reduce this payload budget. Acknowledgment diagnostics report message counts by status.
 
 A batch is full when it fills the available `maxInflightCount` slots, reaches the byte cap, or the next queued message cannot fit within that cap. Full batches send immediately. A partial batch waits for `flushIntervalMs`, unless an explicit `flush()` or `close()` requires draining it. `batchDue` records that the timer expired while messages were waiting: if in-flight messages occupy the window, their ACK must release the overdue batch without another timer delay. All messages retained across a reconnect become immediately eligible once InitResponse arrives, including partial batches that had not reached the wire.
 
@@ -84,7 +82,7 @@ A batch is full when it fills the available `maxInflightCount` slots, reaches th
 | `ready`                          | `writer.stream.token_response`  | No protocol-state change.                                                                                                                                           |
 | Any state                        | Other events                    | Ignore; terminal states accept no further work.                                                                                                                     |
 
-The reader and `TopicWriter` class share the base topic retry policy. The factory writer can substitute a `retryConfig(signal)` policy; the takeover check still runs before its retry callback. A clean stream end and a server gRPC deadline reconnect. `SCHEME_ERROR` retries only with `retryOnSchemeError`. Producer/seqNo deduplication and consumer offsets make replay safe for conditionally retryable YDB statuses. A deterministic gRPC frame-size rejection is terminal. User cancellation stays separate: the transport checks its aborted signal before reporting a disconnection.
+Reader and writer share the base topic retry policy. A clean stream end and a server gRPC deadline reconnect. `SCHEME_ERROR` retries only with `retryOnSchemeError`. Producer/seqNo deduplication and consumer offsets make replay safe for conditionally retryable YDB statuses. A deterministic gRPC frame-size rejection is terminal. User cancellation stays separate: the transport checks its aborted signal before reporting a disconnection.
 
 The writer treats an explicit producer takeover as terminal to avoid repeatedly preempting the surviving session. Older servers return `BAD_REQUEST`; [YDB PR #41251](https://github.com/ydb-platform/ydb/pull/41251) changed this to `SESSION_EXPIRED` with issue code `500004` (`WRONG_COOKIE`). That issue also covers recoverable ownership loss, so the writer only stops when its message starts with `status is not ok: ownership session is killed by another session with id `. This prefix is a server implementation detail; the status and issue code alone do not distinguish takeover from recoverable failures. The original server error is preserved.
 
@@ -94,7 +92,7 @@ The runtime finalizer also runs when the machine signal aborts after an internal
 
 `requestId` numbers `flush()` calls within one writer. It is internal, is never sent to YDB, and is unrelated to message `seqNo`. The facade registers a promise before dispatching the request; the FSM completes it through an asynchronous output queue.
 
-For the `TopicWriter` class, consider `first = writer.flush(); writer.write(payload); second = writer.flush()` on an empty writer. The factory writer rejects a new write while its pending flush is running. The FSM can emit the first completion before the write, while the facade consumes that completion after the second call has already registered. Resolving all current waiters would incorrectly complete `second` before the payload's ACK.
+Consider `first = writer.flush(); writer.write(payload); second = writer.flush()` on an empty writer. The FSM can emit the first completion before the write, while the facade consumes that completion after the second call has already registered. Resolving all current waiters would incorrectly complete `second` before the payload's ACK.
 
 A completion carries the highest flush ID attached to the acknowledged boundary message. The facade resolves only IDs up to that value. Several calls waiting on the same message boundary may share one completion, but an old queued completion cannot resolve a newer call. Automatic message seqNos cannot identify these calls because buffered messages are numbered only when sent.
 
@@ -191,7 +189,7 @@ Each partition owns one canonical `pendingRanges` set for unconfirmed commits. `
 
 `bufferedBytes` counts responses not yet fully consumed, including responses retained across reconnects.
 
-The reader facade delivers available messages immediately and yields an empty batch at the end of an idle `waitMs` window. Its `limit` covers the entire iterator. The facade queues encoded messages with their partition-session object. Decoding happens only for the messages selected for the next yield, so a paused consumer does not inflate its entire compressed backlog. The owned carry array also covers a suspended iterator; hard/fatal shutdown clears its chunks and the queue. Clean shutdown retains the encoded tail and its codec until the tail is consumed or discarded. Transaction offsets survive an early clean close until the transaction finishes.
+The facade queues encoded messages with their partition-session object. Decoding happens only for the messages selected for the next yield, so a paused consumer does not inflate its entire compressed backlog. The owned carry array also covers a suspended iterator; hard/fatal shutdown clears its chunks and the queue. Clean shutdown retains the encoded tail and its codec until the tail is consumed or discarded. Transaction offsets survive an early clean close until the transaction finishes.
 
 Encoded payload views can share a protobuf response backing buffer. Clearing consumed slots releases the message objects; unread views can keep that shared buffer alive until the response is fully consumed.
 
@@ -282,10 +280,10 @@ The writer classifies InitResponse, WriteResponse and UpdateTokenResponse into t
    stale hook completions (session ids restart at 1 per stream) can never double-answer.
    Pinned by: reader-state tests, `reader.contract.test.ts` start-handshake tests,
    `reader.partition-lifecycle.test.ts`.
-4. **Engine commit ranges are stitched at delivery time** (`deliveredWatermark` +
+4. **Commit ranges are stitched at delivery time** (`deliveredWatermark` +
    per-message `commitRangeStart`): a server-side offset hole (retention, readFrom
    skip) is attributed to the next delivered message, and a delivered-but-unacked
-   message stays outside the engine range assigned to another message. At the v6 public boundary, the first supplied message for each partition extends the range back to `nextCommitStartOffset` when that cursor precedes it. Committing only the last message can therefore acknowledge earlier delivered messages on that partition. `pendingRanges` subtracts
+   message is never covered by another message's commit. `pendingRanges` subtracts
    already-sent coverage, so a zero-width, inverted, or overlapping commit range
    (session-fatal server-side) is unrepresentable.
    Pinned by: `reader.commit-semantics.test.ts`, stitching tests in
@@ -293,7 +291,7 @@ The writer classifies InitResponse, WriteResponse and UpdateTokenResponse into t
 5. **Flow control uses whole server response sizes**: each `ReadResponse.bytesSize` is charged and released exactly once, after its final message passes through `read()` or is discarded for a stopped session. Initialized streams refund that exact size, never a sum of payload sizes. Reconnect keeps `bufferedBytes`; `connecting` enters `ready` only after InitResponse and the first positive `maxBufferBytes - bufferedBytes` grant. Before InitResponse and during backoff, releases send nothing.
 6. **Terminal errors throw from the facade, never end streams silently**: the output
    queue drains buffered facts first, then throws (`AsyncQueue.fail`), and every later
-   engine read or close reports the terminal reason. The factory commit facade validates its input grant before dispatching to the engine.
+   `read()`/`commit()`/`close()` rethrows the same reason.
 
 Cross-checks: the model tests (`*.model.test.ts`) wire these exact transition functions
 to a protocol-faithful server model and drive them with reproducible seeds; the

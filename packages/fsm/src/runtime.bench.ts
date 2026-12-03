@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
-import { withResolvers } from '@ydbjs/abortable'
 
 import { createMachineRuntime } from './runtime.js'
 
@@ -52,7 +51,7 @@ for (let size of [128, 4000, 64000]) {
 
 	test(`blocked burst drain / ${size} events per burst`, async ({ bench }) => {
 		await bench('burst', async () => {
-			let gate = withResolvers<void>()
+			let gate = Promise.withResolvers<void>()
 			await using machine = createMachineRuntime<
 				'ready',
 				Context,
@@ -158,7 +157,7 @@ for (let size of [128, 4000, 64000]) {
 
 	test(`ingest and map / ${size} events per burst`, async ({ bench }) => {
 		await bench('burst', async () => {
-			let ended = withResolvers<void>()
+			let ended = Promise.withResolvers<void>()
 			async function* source(): AsyncGenerator<Event> {
 				try {
 					for (let index = 0; index < size; index++) {

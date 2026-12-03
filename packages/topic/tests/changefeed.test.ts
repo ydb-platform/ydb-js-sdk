@@ -60,7 +60,7 @@ let collectRecords = async function collectRecords(
 	signal: AbortSignal
 ): Promise<ChangeRecord[]> {
 	let records: ChangeRecord[] = []
-	for await (let batch of reader.read({ limit: 10, waitMs: 2000, signal })) {
+	for await (let batch of reader.read({ limit: 10, batchWindowMs: 2000, signal })) {
 		if (batch.length === 0) {
 			continue
 		}

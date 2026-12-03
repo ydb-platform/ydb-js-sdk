@@ -10,8 +10,8 @@ This guide outlines error classes and handling patterns used by the SDK.
 
 - `YDBError` — server-side YDB error with `code` and `issues`.
 - `CommitError` — error during commit. Inspect its cause and `retryable(idempotent)` before retrying.
-- `TransactionCompletionError` from `@ydbjs/query/client` — YDB confirmed the commit and a completion hook failed. The original error is in `cause`. Replaying the transaction would repeat work already committed.
-- `ClientError` from `nice-grpc` — gRPC client-side error (e.g., `UNAVAILABLE`).
+- `TransactionCompletionError` from `@ydbjs/error` — YDB confirmed the commit and a completion hook failed. The original error is in `cause`. Replaying the transaction would repeat work already committed.
+- `RpcError` from `@ydbjs/grpc` — transport error with `code`, `details`, and `metadata` (e.g., `UNAVAILABLE`).
 
 ### Coordination errors (`@ydbjs/coordination`)
 
@@ -22,18 +22,17 @@ This guide outlines error classes and handling patterns used by the SDK.
 - `ObservationEndedError` — the `observe()` iterator finished.
 - `TryAcquireMissError` — non-blocking acquire found no available tokens (internal).
 
-Use `instanceof` checks to branch logic.
+Use `instanceof` for SDK error classes and `isServiceError` from `@ydbjs/error` for gRPC status errors.
 
 ```ts
-import { YDBError } from '@ydbjs/error'
-import { ClientError } from 'nice-grpc'
+import { YDBError, isServiceError } from '@ydbjs/error'
 
 try {
   await sql`SELECT * FROM t`
 } catch (e) {
   if (e instanceof YDBError) {
     console.error('YDB code:', e.code)
-  } else if (e instanceof ClientError) {
+  } else if (isServiceError(e)) {
     console.error('gRPC code:', e.code, e.details)
   }
   throw e

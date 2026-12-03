@@ -1,8 +1,8 @@
 import { expect, inject, test } from 'vitest'
-import { Type_PrimitiveTypeId, type Value as WireValue } from '@ydbjs/api/value'
+import type { Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
-import { Primitive, PrimitiveType } from '@ydbjs/value/primitive'
+import { DyNumber } from '@ydbjs/value/primitive'
 
 type WireRow = { value: WireValue }
 type StringRow = { value: string }
@@ -14,10 +14,7 @@ function createDriver() {
 test('DyNumber parameters retain decimal text through query projection', async (tc) => {
 	using driver = createDriver()
 	await using sql = query(driver)
-	let number = new Primitive(
-		{ value: { case: 'textValue', value: '123456789012345678901234567890.12345678' } },
-		new PrimitiveType(Type_PrimitiveTypeId.DYNUMBER)
-	)
+	let number = new DyNumber('123456789012345678901234567890.12345678')
 
 	let raw = await sql<[WireRow]>`SELECT ${number} AS value`.raw().signal(tc.signal)
 	let rows = await sql<[StringRow]>`SELECT ${number} AS value`.signal(tc.signal)

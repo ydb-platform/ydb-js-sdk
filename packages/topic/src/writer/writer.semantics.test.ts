@@ -1,21 +1,20 @@
-import { createTopicTestServer, writeService } from '../reader/test-server.fixtures.ts'
-import { withResolvers } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { create } from '@bufbuild/protobuf'
 import {
 	Codec,
 	type StreamWriteMessage_FromServer,
 	StreamWriteMessage_FromServerSchema,
+	TopicServiceDefinition,
 } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
 import { AsyncQueue } from '@ydbjs/fsm/queue'
 import { YDBError } from '@ydbjs/error'
-import { ClientError, Status } from 'nice-grpc'
+import { Server, Status } from '@ydbjs/grpc'
 import { expect, test } from 'vitest'
 
 import { isRetryableTopicError } from '../retry.ts'
 import { GZIP_CODEC } from '../codec.ts'
-import { makeFakeTx } from '../reader/reader.fixtures.ts'
+import type { TX } from '../tx.ts'
 import {
 	type WriteStream,
 	failureResponse,
@@ -50,18 +49,139 @@ let initResponseWithCodecs = function initResponseWithCodecs(
 	})
 }
 
-test.for([
-	{ error: new YDBError(StatusIds_StatusCode.OVERLOADED, []), retryable: true },
-	{ error: new YDBError(StatusIds_StatusCode.BAD_REQUEST, []), retryable: false },
-	{ error: new YDBError(StatusIds_StatusCode.UNAUTHORIZED, []), retryable: false },
-	{ error: new ClientError('/topic', Status.CANCELLED, 'Stream interrupted'), retryable: true },
-	{ error: new ClientError('/topic', Status.UNAVAILABLE, 'Unavailable'), retryable: true },
-])(
-	'classifies a stream failure with code $error.code as retryable=$retryable',
-	({ error, retryable }) => {
-		expect(isRetryableTopicError(error)).toBe(retryable)
+// A fake transaction capturing the lifecycle hooks the writer registers, so a
+// test can fire commit / rollback / close and observe how the writer reacts.
+let makeFakeTx = function makeFakeTx() {
+	let onCommit: ((signal?: AbortSignal) => Promise<void> | void) | undefined
+	let onRollback: ((error: unknown, signal?: AbortSignal) => Promise<void> | void) | undefined
+	let onClose: ((committed: boolean, signal?: AbortSignal) => Promise<void> | void) | undefined
+	let tx = {
+		sessionId: 'tx-session',
+		transactionId: 'tx-1',
+		onCommit: (fn: (signal?: AbortSignal) => Promise<void> | void) => (onCommit = fn),
+		onRollback: (fn: (error: unknown, signal?: AbortSignal) => Promise<void> | void) =>
+			(onRollback = fn),
+		onClose: (fn: (committed: boolean, signal?: AbortSignal) => Promise<void> | void) =>
+			(onClose = fn),
+	} as unknown as TX
+	return {
+		tx,
+		commit: (signal?: AbortSignal): Promise<void> | void => onCommit?.(signal),
+		rollback: (error: unknown): Promise<void> | void => onRollback?.(error),
+		close: (committed: boolean): Promise<void> | void => onClose?.(committed),
 	}
-)
+}
+
+// ── error classification table ───────────────────────────────────────────────────
+//
+// Full class-by-class table over the writer's stream-error classifier: which
+// errors trigger a transparent reconnect and which destroy the writer. Topic
+// writes are idempotent (server dedup by producerId+seqNo), so conditionally-
+// retryable YDB statuses count as retryable here.
+
+let classifierTable: Array<{
+	name: string
+	error: unknown
+	retryOnSchemeError?: boolean
+	retryable: boolean
+}> = [
+	// A clean stream end with no error object is a server-side reconnect request.
+	{ name: 'classifies a clean stream end as retryable', error: undefined, retryable: true },
+	{
+		name: 'classifies UNAVAILABLE as retryable',
+		error: new YDBError(StatusIds_StatusCode.UNAVAILABLE, []),
+		retryable: true,
+	},
+	{
+		name: 'classifies OVERLOADED as retryable',
+		error: new YDBError(StatusIds_StatusCode.OVERLOADED, []),
+		retryable: true,
+	},
+	{
+		name: 'classifies BAD_REQUEST as fatal',
+		error: new YDBError(StatusIds_StatusCode.BAD_REQUEST, []),
+		retryable: false,
+	},
+	{
+		name: 'classifies SCHEME_ERROR as fatal by default',
+		error: new YDBError(StatusIds_StatusCode.SCHEME_ERROR, []),
+		retryable: false,
+	},
+	{
+		name: 'classifies SCHEME_ERROR as retryable when retryOnSchemeError is set',
+		error: new YDBError(StatusIds_StatusCode.SCHEME_ERROR, []),
+		retryOnSchemeError: true,
+		retryable: true,
+	},
+	// A deterministic size rejection can only fail again on resend — must be fatal.
+	{
+		name: 'classifies a payload-too-large RESOURCE_EXHAUSTED as fatal',
+		error: Object.assign(
+			new Error('Received message larger than max (66060326 vs. 64000000)'),
+			{
+				code: Status.RESOURCE_EXHAUSTED,
+				details: 'Received message larger than max (66060326 vs. 64000000)',
+				metadata: {},
+			}
+		),
+		retryable: false,
+	},
+	// The same gRPC code without a size complaint is genuine throttling — retryable.
+	{
+		name: 'classifies a generic throttling RESOURCE_EXHAUSTED as retryable',
+		error: Object.assign(new Error('Too many pending requests'), {
+			code: Status.RESOURCE_EXHAUSTED,
+			details: 'Too many pending requests',
+			metadata: {},
+		}),
+		retryable: true,
+	},
+	{
+		name: 'classifies SESSION_EXPIRED as retryable for idempotent writes',
+		error: new YDBError(StatusIds_StatusCode.SESSION_EXPIRED, []),
+		retryable: true,
+	},
+	{
+		name: 'classifies UNAUTHORIZED as fatal',
+		error: new YDBError(StatusIds_StatusCode.UNAUTHORIZED, []),
+		retryable: false,
+	},
+	// A CANCELLED transport error means the stream was interrupted (e.g. the
+	// connection pool was refreshed after discovery), not that the operation was
+	// cancelled by the caller — the writer must reconnect.
+	{
+		name: 'classifies a CANCELLED transport error as retryable',
+		error: Object.assign(new Error(''), {
+			code: Status.CANCELLED,
+			details: '',
+			metadata: {},
+		}),
+		retryable: true,
+	},
+
+	{
+		name: 'retries a server deadline on an idempotent topic stream',
+		error: Object.assign(new Error(''), {
+			code: Status.DEADLINE_EXCEEDED,
+			details: '',
+			metadata: {},
+		}),
+		retryable: true,
+	},
+	{
+		name: 'classifies an UNAVAILABLE transport error as retryable',
+		error: Object.assign(new Error(''), {
+			code: Status.UNAVAILABLE,
+			details: '',
+			metadata: {},
+		}),
+		retryable: true,
+	},
+]
+
+test.each(classifierTable)('$name', ({ error, retryOnSchemeError, retryable }) => {
+	expect(isRetryableTopicError(error, retryOnSchemeError ?? false)).toBe(retryable)
+})
 
 // ── public constructor producer id ───────────────────────────────────────────────
 
@@ -71,9 +191,9 @@ test.for([
 // dedup as its correctness backstop, so the constructor generates a producer id
 // when omitted — exactly like the factory.
 test('sends a non-empty producer id from the public constructor', async (tc) => {
-	let initialized = withResolvers<string>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let initialized = Promise.withResolvers<string>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -107,8 +227,8 @@ test('resends unacked messages under the same generated producer id', async (tc)
 	// The generated producer id is what makes reconnect resends safe: the second
 	// stream must init with the SAME id so the server can deduplicate the resend.
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -151,8 +271,8 @@ test('reconnects and resends after a retryable mid-stream status frame', async (
 	// status like UNAVAILABLE must behave exactly like a transport error:
 	// transparent reconnect, resend of unacked messages, and the flush resolves.
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -200,8 +320,8 @@ test('keeps the transaction identity on writes resent after a reconnect', async 
 	// the original send — a resend without the tx tag would be a plain write:
 	// immediately visible and surviving rollback, silently breaking atomicity.
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -253,8 +373,8 @@ test('rejects the transaction commit when the graceful drain times out', async (
 	// commit must reject — a commit resolving over undelivered tx writes would
 	// silently commit a transaction that lost messages.
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -296,8 +416,8 @@ test('rejects the transaction commit when the graceful drain times out', async (
 // and with no WriteRequest on the wire.
 test('fails terminally when the topic does not allow the configured codec', async (tc) => {
 	let streams = new AsyncQueue<WriteStream>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(input, { signal }) {
 			using responses = new AsyncQueue<StreamWriteMessage_FromServer>()
 			streams.push({ requests: input[Symbol.asyncIterator](), responses, signal })
@@ -326,9 +446,9 @@ test('fails terminally when the topic does not allow the configured codec', asyn
 })
 
 test('writes when the topic allows the configured codec', async (tc) => {
-	let received = withResolvers<number>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let received = Promise.withResolvers<number>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage
@@ -353,9 +473,9 @@ test('writes when the topic allows the configured codec', async (tc) => {
 })
 
 test('skips the codec check when the server sends no supported list', async (tc) => {
-	let received = withResolvers<number>()
-	using server = createTopicTestServer()
-	server.add(writeService, {
+	let received = Promise.withResolvers<number>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests) {
 			for await (let request of requests) {
 				let message = request.clientMessage

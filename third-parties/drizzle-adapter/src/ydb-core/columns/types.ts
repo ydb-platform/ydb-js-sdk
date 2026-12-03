@@ -1,19 +1,25 @@
+/// <reference lib="esnext.temporal" preserve="true" />
+
 import * as Ydb from '@ydbjs/api/value'
 import {
 	Bool,
 	Primitive,
 	PrimitiveType,
 	Date as YdbDate,
+	Date32 as YdbDate32,
 	Datetime as YdbDatetime,
+	Datetime64 as YdbDatetime64,
 	Double as YdbDouble,
 	Float as YdbFloat,
 	Int16 as YdbInt16,
 	Int64 as YdbInt64,
 	Int8 as YdbInt8,
 	Interval as YdbInterval,
+	Interval64 as YdbInterval64,
 	Json as YdbJson,
 	JsonDocument as YdbJsonDocument,
 	Timestamp as YdbTimestamp,
+	Timestamp64 as YdbTimestamp64,
 	Uint16 as YdbUint16,
 	Uint32 as YdbUint32,
 	Uint64 as YdbUint64,
@@ -22,13 +28,7 @@ import {
 	Yson as YdbYson,
 } from '@ydbjs/value/primitive'
 import { sql as yql } from 'drizzle-orm/sql/sql'
-import {
-	dateFromDriver,
-	datetimeFromDriver,
-	intervalFromDriver,
-	isDriverPrimitive,
-	timestampFromDriver,
-} from '../temporal.js'
+import { dateFromDriver, isDriverPrimitive } from '../temporal.js'
 import { customType } from './custom.js'
 
 function escapeYqlString(value: string): string {
@@ -154,7 +154,7 @@ let doubleBase = customType<{ data: number; driverData: YdbDouble }>({
 	},
 })
 
-let dyNumberBase = customType<{ data: string; driverData: Primitive }>({
+let dyNumberBase = customType<{ data: string; driverData: string | Primitive }>({
 	dataType() {
 		return 'DyNumber'
 	},
@@ -178,7 +178,7 @@ let bytesBase = customType<{ data: Uint8Array; driverData: unknown }>({
 	},
 })
 
-let dateBase = customType<{ data: Date; driverData: YdbDate }>({
+let dateBase = customType<{ data: Date; driverData: Date | YdbDate | Temporal.PlainDate }>({
 	dataType() {
 		return 'Date'
 	},
@@ -188,81 +188,85 @@ let dateBase = customType<{ data: Date; driverData: YdbDate }>({
 	fromDriver: dateFromDriver,
 })
 
-let date32Base = customType<{ data: Date; driverData: Primitive }>({
+let date32Base = customType<{ data: Date; driverData: Date | Primitive | Temporal.PlainDate }>({
 	dataType() {
 		return 'Date32'
 	},
 	toDriver(value) {
-		return new Primitive(
-			{ value: { case: 'int32Value', value: Math.floor(value.getTime() / 86400000) } },
-			new PrimitiveType(Ydb.Type_PrimitiveTypeId.DATE32)
-		)
+		return new YdbDate32(value)
 	},
+	fromDriver: dateFromDriver,
 })
 
-let datetimeBase = customType<{ data: Date; driverData: YdbDatetime }>({
+let datetimeBase = customType<{ data: Date; driverData: Date | YdbDatetime | Temporal.Instant }>({
 	dataType() {
 		return 'Datetime'
 	},
 	toDriver(value) {
 		return new YdbDatetime(value)
 	},
-	fromDriver: datetimeFromDriver,
+	fromDriver: dateFromDriver,
 })
 
-let datetime64Base = customType<{ data: Date; driverData: Primitive }>({
+let datetime64Base = customType<{ data: Date; driverData: Date | Primitive | Temporal.Instant }>({
 	dataType() {
 		return 'Datetime64'
 	},
 	toDriver(value) {
-		return new Primitive(
-			{ value: { case: 'int64Value', value: BigInt(Math.floor(value.getTime() / 1000)) } },
-			new PrimitiveType(Ydb.Type_PrimitiveTypeId.DATETIME64)
-		)
+		return new YdbDatetime64(value)
 	},
+	fromDriver: dateFromDriver,
 })
 
-let timestampBase = customType<{ data: Date; driverData: YdbTimestamp }>({
+let timestampBase = customType<{ data: Date; driverData: Date | YdbTimestamp | Temporal.Instant }>({
 	dataType() {
 		return 'Timestamp'
 	},
 	toDriver(value) {
 		return new YdbTimestamp(value)
 	},
-	fromDriver: timestampFromDriver,
+	fromDriver: dateFromDriver,
 })
 
-let timestamp64Base = customType<{ data: Date; driverData: Primitive }>({
+let timestamp64Base = customType<{ data: Date; driverData: Date | Primitive | Temporal.Instant }>({
 	dataType() {
 		return 'Timestamp64'
 	},
 	toDriver(value) {
-		return new Primitive(
-			{ value: { case: 'int64Value', value: BigInt(value.getTime()) * 1000n } },
-			new PrimitiveType(Ydb.Type_PrimitiveTypeId.TIMESTAMP64)
-		)
+		return new YdbTimestamp64(value)
 	},
+	fromDriver: dateFromDriver,
 })
 
-let intervalBase = customType<{ data: number; driverData: YdbInterval }>({
+let intervalBase = customType<{
+	data: number
+	driverData: number | YdbInterval | Temporal.Duration
+}>({
 	dataType() {
 		return 'Interval'
 	},
 	toDriver(value) {
 		return new YdbInterval(value)
 	},
-	fromDriver: intervalFromDriver,
+	fromDriver(value) {
+		if (typeof value === 'number') return value
+		return Number(isDriverPrimitive(value) ? value.value : new YdbInterval(value).value)
+	},
 })
 
-let interval64Base = customType<{ data: bigint | number; driverData: Primitive }>({
+let interval64Base = customType<{
+	data: bigint | number
+	driverData: bigint | number | Primitive | Temporal.Duration
+}>({
 	dataType() {
 		return 'Interval64'
 	},
 	toDriver(value) {
-		return new Primitive(
-			{ value: { case: 'int64Value', value: BigInt(value) } },
-			new PrimitiveType(Ydb.Type_PrimitiveTypeId.INTERVAL64)
-		)
+		return new YdbInterval64(value)
+	},
+	fromDriver(value) {
+		if (typeof value === 'bigint' || typeof value === 'number') return value
+		return (isDriverPrimitive(value) ? value.value : new YdbInterval64(value).value) as bigint
 	},
 })
 

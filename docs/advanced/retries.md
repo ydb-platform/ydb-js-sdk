@@ -49,7 +49,7 @@ await retry(
 
 ## Topic streaming
 
-Topic readers and writers reconnect after transient failures. The combination of `producer` and `seqNo` lets YDB recognize a repeated write. The reader from `@ydbjs/topic/reader` and the `TopicWriter` class from `@ydbjs/topic` accept `recoveryWindowMs` to bound recovery and `retryOnSchemeError` to wait for a topic that has yet to be created. The `createTopicWriter()` factory from `@ydbjs/topic/writer` takes `retryConfig`.
+Topic readers and writers reconnect after transient failures. The combination of `producer` and `seqNo` lets YDB recognize a repeated write. Use `recoveryWindowMs` to bound recovery and `retryOnSchemeError` to wait for a topic that has yet to be created.
 
 ## Best practices
 

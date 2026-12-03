@@ -1,4 +1,3 @@
-import { TopicWriter } from '@ydbjs/topic'
 import {
 	CreateTopicRequestSchema,
 	DropTopicRequestSchema,
@@ -11,7 +10,8 @@ import { create } from '@bufbuild/protobuf'
 import { Driver } from '@ydbjs/core'
 import { afterAll, afterEach, beforeEach, expect, inject, test } from 'vitest'
 
-import { createTopicReader } from '../src/reader/reader.js'
+import { createTopicReader } from '../src/reader/index.js'
+import { createTopicWriter } from '../src/writer/index.js'
 
 let driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 afterAll(() => driver.close())
@@ -67,7 +67,7 @@ test(
 	{ timeout: 60_000 },
 	async (tc) => {
 		let payload = new Uint8Array(2 * 1024).fill(42)
-		await using writer = new TopicWriter(driver, { topic, producer: 'flow-control' })
+		await using writer = createTopicWriter(driver, { topic, producer: 'flow-control' })
 		// Each acknowledged write batch stays below the read window. A single giant
 		// write batch is indivisible on read and may legitimately overdraw the window.
 		for (let batch = 0; batch < 128; batch++) {
@@ -132,7 +132,7 @@ test(
 
 test('reports a server write batch that overdraws the initial read-credit window', async (tc) => {
 	let payload = new Uint8Array(2 * 1024).fill(7)
-	await using writer = new TopicWriter(driver, { topic, producer: 'oversized-read-batch' })
+	await using writer = createTopicWriter(driver, { topic, producer: 'oversized-read-batch' })
 	for (let i = 0; i < 256; i++) {
 		writer.write(payload)
 	}

@@ -1,4 +1,3 @@
-import { TopicWriter } from '@ydbjs/topic'
 import {
 	CreateTopicRequestSchema,
 	DescribeConsumerRequestSchema,
@@ -11,9 +10,11 @@ import { afterAll, afterEach, beforeEach, expect, inject, test } from 'vitest'
 import { create } from '@bufbuild/protobuf'
 import { anyUnpack } from '@bufbuild/protobuf/wkt'
 import { Driver } from '@ydbjs/core'
+import { Status } from '@ydbjs/grpc'
 
 import type { TopicMessage } from '../src/message.js'
 import { type TopicReader, createTopicReader } from '../src/reader/index.js'
+import { createTopicWriter } from '../src/writer/index.js'
 
 // Real-YDB parity coverage for reader behaviour other SDKs pin with live tests:
 // multi-topic sources, readFrom / partitionIds init settings, commit durability
@@ -65,7 +66,7 @@ let writeBytes = async function writeBytes(
 	bytes: number[],
 	options?: { producer?: string; partitionId?: bigint }
 ): Promise<void> {
-	await using writer = new TopicWriter(driver, {
+	await using writer = createTopicWriter(driver, {
 		topic,
 		producer: options?.producer ?? 'p',
 		...(options?.partitionId !== undefined && { partitionId: options.partitionId }),
@@ -78,7 +79,7 @@ let writeBytes = async function writeBytes(
 
 test('confirms a start-session commit override and retains it for the next reader', async (tc) => {
 	let topic = await makeTopic('commit-override')
-	await using writer = new TopicWriter(driver, { topic, producer: 'p' })
+	await using writer = createTopicWriter(driver, { topic, producer: 'p' })
 	for (let value of [0, 1, 2]) {
 		writer.write(new Uint8Array([value]))
 	}
@@ -157,7 +158,7 @@ let readInBackground = function readInBackground(
 ): void {
 	void (async () => {
 		try {
-			for await (let batch of reader.read({ waitMs: 200, signal })) {
+			for await (let batch of reader.read({ batchWindowMs: 200, signal })) {
 				sink.push(...batch)
 			}
 		} catch {
@@ -211,7 +212,7 @@ test(
 test('skips messages written before readFrom', { timeout: 30_000 }, async (tc) => {
 	let topic = await makeTopic('read-from')
 
-	await using writer = new TopicWriter(driver, { topic, producer: 'p' })
+	await using writer = createTopicWriter(driver, { topic, producer: 'p' })
 	for (let byte of [1, 2, 3]) {
 		writer.write(new Uint8Array([byte]))
 	}
@@ -271,7 +272,7 @@ test(
 
 		await using reader1 = createTopicReader(driver, { topic, consumer: consumerName })
 		let delivered: TopicMessage[] = []
-		for await (let batch of reader1.read({ waitMs: 300, signal: tc.signal })) {
+		for await (let batch of reader1.read({ batchWindowMs: 300, signal: tc.signal })) {
 			delivered.push(...batch)
 			if (delivered.length >= 5) {
 				break
@@ -284,7 +285,7 @@ test(
 		expect(await waitForCommitted(topic, 5n, 5_000)).toBe(5n)
 
 		await using reader2 = createTopicReader(driver, { topic, consumer: consumerName })
-		for await (let batch of reader2.read({ waitMs: 300, signal: tc.signal })) {
+		for await (let batch of reader2.read({ batchWindowMs: 300, signal: tc.signal })) {
 			if (batch.length === 0) {
 				continue
 			}
@@ -317,5 +318,30 @@ test(
 		// Give any delivery below the override time to surface.
 		await new Promise((resolve) => setTimeout(resolve, 500))
 		expect(received.map((message) => message.offset)).toEqual([7n, 8n, 9n])
+	}
+)
+
+test(
+	'fails an oversized read response instead of reconnecting to the same message',
+	{ timeout: 10_000 },
+	async (tc) => {
+		let topic = await makeTopic('receive-limit')
+		await using writer = createTopicWriter(driver, { topic })
+		writer.write(new Uint8Array(2 * 1024 * 1024))
+		await writer.close(tc.signal)
+
+		using limited = new Driver(inject('connectionString'), {
+			'ydb.sdk.enable_discovery': false,
+			transportOptions: { maxReceiveBytes: 1024 * 1024 },
+		})
+		await limited.ready(tc.signal)
+		using reader = createTopicReader(limited, { topic, consumer: consumerName })
+		let iterator = reader.read({ signal: tc.signal })[Symbol.asyncIterator]()
+		await expect(iterator.next()).rejects.toMatchObject({
+			code: Status.RESOURCE_EXHAUSTED,
+			name: 'MessageSizeError',
+			direction: 'response',
+			limit: 1024 * 1024,
+		})
 	}
 )

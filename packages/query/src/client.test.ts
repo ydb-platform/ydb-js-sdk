@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { create } from '@bufbuild/protobuf'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { BeginTransactionResponseSchema, CommitTransactionResponseSchema } from '@ydbjs/api/query'
 import { YDBError } from '@ydbjs/error'
@@ -119,7 +119,7 @@ test('abandoning a scoped stream does not become a retryable session failure', a
 })
 
 test('a local stream cancellation reason cannot request a callback retry', async (tc) => {
-	let entered = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
 	using server = await startClientServer({
 		async *executeQuery(_request, context) {
 			entered.resolve()
@@ -283,7 +283,7 @@ test('an executor from a failed attempt cannot join its retry', async (tc) => {
 })
 
 test('a partially consumed callback stream is cancelled before its session can be reused', async (tc) => {
-	let stopped = withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	let executions = 0
 	using server = await startClientServer({
 		async *executeQuery(_request, context) {
@@ -310,8 +310,8 @@ test('a partially consumed callback stream is cancelled before its session can b
 test('concurrent transactions keep distinct identities and lifecycle hooks', async (tc) => {
 	using server = await startClientServer()
 	await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 2 } })
-	let entered = withResolvers<void>()
-	let release = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let release = Promise.withResolvers<void>()
 	let transactions: Transaction[] = []
 	let events: string[] = []
 	let run = (name: string) =>
@@ -402,8 +402,8 @@ test('session loss after successful commit cannot repeat the transaction', async
 })
 
 test('caller cancellation while reading preserves its reason and does not retry', async (tc) => {
-	let entered = withResolvers<void>()
-	let stopped = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	using server = await startClientServer({
 		async *executeQuery(_request, context) {
 			entered.resolve()
@@ -433,7 +433,7 @@ test('caller cancellation while reading preserves its reason and does not retry'
 })
 
 async function queryAcrossSessionDeath(idempotent: boolean, signal: AbortSignal) {
-	let entered = withResolvers<string>()
+	let entered = Promise.withResolvers<string>()
 	let executions = 0
 	using server = await startClientServer({
 		async *executeQuery(request, context) {
@@ -498,7 +498,7 @@ test('BAD_SESSION retires the failed session before the query is retried', async
 test('BAD_SESSION during transaction begin retries on a fresh session', async (tc) => {
 	let begins = 0
 	using server = await startClientServer({
-		async beginTransaction() {
+		beginTransaction() {
 			return create(
 				BeginTransactionResponseSchema,
 				++begins === 1
@@ -522,7 +522,7 @@ test('BAD_SESSION during transaction begin retries on a fresh session', async (t
 test('precommit hooks finish before commit and close hooks see the committed result', async (tc) => {
 	let events: string[] = []
 	using server = await startClientServer({
-		async commitTransaction() {
+		commitTransaction() {
 			events.push('commit')
 			return create(CommitTransactionResponseSchema, { status: Status.SUCCESS })
 		},

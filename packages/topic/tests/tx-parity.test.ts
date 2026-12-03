@@ -1,4 +1,3 @@
-import { TopicWriter } from '@ydbjs/topic'
 import {
 	CreateTopicRequestSchema,
 	DropTopicRequestSchema,
@@ -11,6 +10,7 @@ import { afterAll, afterEach, beforeEach, expect, inject, test } from 'vitest'
 
 import type { TopicMessage } from '../src/message.ts'
 import { type TopicTxReader, createTopicReader, createTopicTxReader } from '../src/reader/index.ts'
+import { createTopicTxWriter, createTopicWriter } from '../src/writer/index.ts'
 
 let driver = new Driver(inject('connectionString'), {
 	'ydb.sdk.enable_discovery': false,
@@ -60,7 +60,7 @@ let readMessages = async function readMessages(
 	signal: AbortSignal
 ): Promise<TopicMessage[]> {
 	let collected: TopicMessage[] = []
-	for await (let batch of reader.read({ limit: count, waitMs: 1000, signal })) {
+	for await (let batch of reader.read({ limit: count, batchWindowMs: 1000, signal })) {
 		collected.push(...batch)
 		if (collected.length >= count) {
 			break
@@ -77,12 +77,11 @@ let collectDuringWindows = async function collectDuringWindows(
 	signal: AbortSignal
 ): Promise<TopicMessage[]> {
 	let collected: TopicMessage[] = []
-	// v6 completes an idle read window. Starting the next window keeps the
-	// observation period intact when the transaction has no visible writes.
-	for (let seen = 0; seen < windows; seen++) {
-		// oxlint-disable-next-line no-await-in-loop -- A reader allows one active iterator at a time.
-		for await (let batch of reader.read({ limit: 100, waitMs: 1000, signal })) {
-			collected.push(...batch)
+	let seen = 0
+	for await (let batch of reader.read({ limit: 100, batchWindowMs: 1000, signal })) {
+		collected.push(...batch)
+		seen += 1
+		if (seen >= windows) {
 			break
 		}
 	}
@@ -92,7 +91,7 @@ let collectDuringWindows = async function collectDuringWindows(
 test('commits tx-read offsets with the transaction commit', { timeout: 30_000 }, async (tc) => {
 	await using yql = query(driver)
 
-	await using writer = new TopicWriter(driver, {
+	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: testProducerName,
 	})
@@ -116,7 +115,7 @@ test('commits tx-read offsets with the transaction commit', { timeout: 30_000 },
 		])
 	})
 
-	await using postWriter = new TopicWriter(driver, {
+	await using postWriter = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: `${testProducerName}-post`,
 	})
@@ -138,7 +137,7 @@ test('commits tx-read offsets with the transaction commit', { timeout: 30_000 },
 test('redelivers messages read in a rolled-back transaction', { timeout: 30_000 }, async (tc) => {
 	await using yql = query(driver)
 
-	await using writer = new TopicWriter(driver, {
+	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: testProducerName,
 	})
@@ -180,8 +179,7 @@ test('discards messages written in a rolled-back transaction', { timeout: 30_000
 
 	await expect(
 		yql.begin({ idempotent: true }, async (tx) => {
-			let writerTx = new TopicWriter(driver, {
-				tx,
+			let writerTx = createTopicTxWriter(tx, driver, {
 				topic: testTopicName,
 				producer: testProducerName,
 			})
@@ -199,7 +197,7 @@ test('discards messages written in a rolled-back transaction', { timeout: 30_000
 
 	// A committed sentinel makes the check deterministic: once it is delivered, the
 	// rolled-back message would already have been delivered too if it were visible.
-	await using writer = new TopicWriter(driver, {
+	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: `${testProducerName}-sentinel`,
 	})
@@ -220,8 +218,7 @@ test('publishes tx writes only after the transaction commits', { timeout: 45_000
 	let acks: Array<[bigint, string]> = []
 
 	await yql.begin({ idempotent: true }, async (tx) => {
-		let writerTx = new TopicWriter(driver, {
-			tx,
+		let writerTx = createTopicTxWriter(tx, driver, {
 			topic: testTopicName,
 			producer: testProducerName,
 			onAck: (seqNo, status) => acks.push([seqNo, status]),

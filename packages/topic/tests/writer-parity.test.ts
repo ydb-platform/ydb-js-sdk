@@ -1,4 +1,3 @@
-import { TopicWriter } from '@ydbjs/topic'
 import {
 	Codec,
 	CreateTopicRequestSchema,
@@ -16,6 +15,7 @@ import { afterAll, afterEach, beforeEach, expect, inject, test } from 'vitest'
 import { type CompressionCodec, defaultCodecMap } from '../src/codec.ts'
 import type { TopicMessage } from '../src/message.ts'
 import { type TopicReader, createTopicReader } from '../src/reader/index.ts'
+import { createTopicWriter } from '../src/writer/index.ts'
 
 let driver = new Driver(inject('connectionString'), {
 	'ydb.sdk.enable_discovery': false,
@@ -64,7 +64,7 @@ let readMessages = async function readMessages(
 	count: number
 ): Promise<TopicMessage[]> {
 	let messages: TopicMessage[] = []
-	for await (let batch of reader.read({ limit: count, waitMs: 2000 })) {
+	for await (let batch of reader.read({ limit: count, batchWindowMs: 2000 })) {
 		messages.push(...batch)
 		await reader.commit(batch)
 		if (messages.length >= count) {
@@ -75,7 +75,7 @@ let readMessages = async function readMessages(
 }
 
 test('writes with matching producer and messageGroupId', async (tc) => {
-	await using writer = new TopicWriter(driver, {
+	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: testProducerName,
 		messageGroupId: testProducerName,
@@ -100,7 +100,7 @@ test('surfaces server BAD_REQUEST for messageGroupId without matching producer',
 	// producer id, so the InitRequest always carries producer_id != message_group_id
 	// — a pair the server rejects at init. The documented-valid equal pair is
 	// unreachable without also passing producer explicitly.
-	let writer = new TopicWriter(driver, {
+	let writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		messageGroupId: 'group-a',
 	})
@@ -138,7 +138,7 @@ test('rejects RAW writes into a GZIP-only topic terminally', { timeout: 20_000 }
 	// Default codec is RAW — not in the topic's allowed set. The writer validates
 	// the configured codec against InitResponse.supportedCodecs and fails at init
 	// with an actionable error, before any WriteRequest reaches the wire.
-	let writer = new TopicWriter(driver, { topic: path, producer: testProducerName })
+	let writer = createTopicWriter(driver, { topic: path, producer: testProducerName })
 	try {
 		writer.write(encode('raw-into-gzip-only'))
 		let error = await writer.flush(tc.signal).then(
@@ -179,8 +179,8 @@ test(
 			unsubscribe('ydb:topic.writer.errored', onErrored)
 		})
 
-		let first = new TopicWriter(driver, { topic: testTopicName, producer: testProducerName })
-		let second: TopicWriter | undefined
+		let first = createTopicWriter(driver, { topic: testTopicName, producer: testProducerName })
+		let second: ReturnType<typeof createTopicWriter> | undefined
 		try {
 			first.write(encode('a-1'))
 			first.write(encode('a-2'))
@@ -189,7 +189,7 @@ test(
 
 			// The second writer's init preempts the first one's session server-side,
 			// and the recovered high-water mark continues the seqNo sequence at 4.
-			second = new TopicWriter(driver, { topic: testTopicName, producer: testProducerName })
+			second = createTopicWriter(driver, { topic: testTopicName, producer: testProducerName })
 			second.write(encode('b-1'))
 			expect(await second.flush(tc.signal)).toBe(4n)
 
@@ -225,7 +225,7 @@ test(
 test('round-trips metadataItems and createdAt through a real topic', async (tc) => {
 	let createdAt = new Date('2024-05-06T07:08:09.123Z')
 
-	await using writer = new TopicWriter(driver, {
+	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: testProducerName,
 	})
@@ -286,7 +286,7 @@ let xorCodec: CompressionCodec = {
 }
 
 test('round-trips payloads through a registered custom codec', async (tc) => {
-	await using writer = new TopicWriter(driver, {
+	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: testProducerName,
 		codec: xorCodec,
@@ -308,7 +308,7 @@ test('round-trips payloads through a registered custom codec', async (tc) => {
 })
 
 test('fails reads of a custom codec without codecMap registration', async (tc) => {
-	await using writer = new TopicWriter(driver, {
+	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: testProducerName,
 		codec: xorCodec,
@@ -349,12 +349,12 @@ test('routes writes to the writer-level pinned partition', { timeout: 20_000 }, 
 		})
 	})
 
-	await using writerZero = new TopicWriter(driver, {
+	await using writerZero = createTopicWriter(driver, {
 		topic: path,
 		producer: `${testProducerName}-zero`,
 		partitionId: 0n,
 	})
-	await using writerOne = new TopicWriter(driver, {
+	await using writerOne = createTopicWriter(driver, {
 		topic: path,
 		producer: `${testProducerName}-one`,
 		partitionId: 1n,

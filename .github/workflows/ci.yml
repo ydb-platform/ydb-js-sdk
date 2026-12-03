@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches:
-      - v6
+      - main
   pull_request:
 
 permissions:
@@ -47,19 +47,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: 22
-            node-version: '22.23.5'
-            ydb-image: ydbplatform/local-ydb:25.2@sha256:f65076231c056659f85d5399ae79e98ecc6278dc0f97dbbde3d2d0a1c79d5412
-          - name: 24
-            node-version: '24.22.3'
-            ydb-image: ydbplatform/local-ydb:26.3.1.20@sha256:c8fd4cdd30c8d48cf8e6c5b70a5e683a332862b033970c5e319d75dcfa006a5c
-          - name: 26
-            node-version: '26.14.0'
-            ydb-image: ydbplatform/local-ydb:26.3.1.20@sha256:c8fd4cdd30c8d48cf8e6c5b70a5e683a332862b033970c5e319d75dcfa006a5c
+          - { name: 22, node-version: '22.23.5', runtime: node }
+          - { name: 24, node-version: '24.22.3', runtime: node }
+          - { name: 26, node-version: '26.14.0', runtime: node }
+          - { name: 'Bun 1.4', node-version: '24.22.3', runtime: bun }
 
     services:
       ydb:
-        image: ${{ matrix.ydb-image }}
+        image: ydbplatform/local-ydb:26.3.1.20@sha256:c8fd4cdd30c8d48cf8e6c5b70a5e683a332862b033970c5e319d75dcfa006a5c
         ports:
           - 2135:2135
           - 2136:2136
@@ -72,6 +67,7 @@ jobs:
         options: '-h localhost'
 
     env:
+      TEST_RUNTIME: ${{ matrix.runtime }}
       YDB_STATIC_CREDENTIALS_USER: root
       YDB_STATIC_CREDENTIALS_PASSWORD: 1234
       YDB_STATIC_CREDENTIALS_ENDPOINT: grpc://localhost:2136
@@ -85,34 +81,33 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           node-version: ${{ matrix.node-version }}
-
-      - run: npm run build
-
+          bun-version: '1.4.3'
       - uses: actions/setup-go@v7
-        if: matrix.name == 26
         with:
           go-version: '1.27.4'
           cache-dependency-path: packages/grpc/tests/interop-go/go.sum
-
-      - name: Test gRPC interoperability
-        if: matrix.name == 26
+      - name: Build Go interoperability peer
+        working-directory: packages/grpc/tests/interop-go
         env:
           GOTOOLCHAIN: local
-          GRPC_TEST_GO_SERVER: ${{ runner.temp }}/grpc-interop-go
         run: |
-          go build -C packages/grpc/tests/interop-go -mod=readonly -o "$GRPC_TEST_GO_SERVER" .
-          npm run test:grpc -- packages/grpc/interop/interop.test.ts
+          go build -mod=readonly -o "$RUNNER_TEMP/grpc-interop-go" .
+          echo "GRPC_TEST_GO_SERVER=$RUNNER_TEMP/grpc-interop-go" >> "$GITHUB_ENV"
 
       - name: Test
-        if: matrix.name != 26
+        if: matrix.runtime == 'node' && matrix.name != 26
         run: npm run test
 
+      - name: Test on Bun
+        if: matrix.runtime == 'bun'
+        run: bun --bun node_modules/vitest/vitest.mjs run
+
       - name: Test with coverage
-        if: matrix.name == 26
+        if: matrix.runtime == 'node' && matrix.name == 26
         run: npm test -- --coverage.enabled --coverage.reporter=lcovonly
 
       - name: Upload coverage to Codecov
-        if: matrix.name == 26
+        if: matrix.runtime == 'node' && matrix.name == 26
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -127,7 +122,7 @@ jobs:
           report_type: test_results
           files: .vitest/junit/output.xml
           disable_search: true
-          flags: node-${{ matrix.name }}
+          flags: ${{ matrix.runtime == 'bun' && 'bun' || format('node-{0}', matrix.name) }}
 
   bench:
     name: Bench (${{ matrix.name }})
@@ -172,7 +167,6 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           node-version: ${{ matrix.node-version }}
-      - run: npm run build
       - name: Bench
         run: npm run bench -- --reporter=default --reporter=json --outputFile "$RUNNER_TEMP/benchmark.json"
       - uses: actions/upload-artifact@v7
