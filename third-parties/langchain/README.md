@@ -4,27 +4,37 @@
 
 ## Installation
 
+Requires Node.js `>=20.19.0`.
+
 ```bash
 npm install @ydbjs/langchain @langchain/core
 ```
+
+For the OpenAI example, install `@langchain/openai` and set `OPENAI_API_KEY`.
 
 ## Usage
 
 ### Using a connection string
 
-The store creates and owns the driver. Call `await store.close()` when done.
+The store creates its own driver and query client. Call `await store.close()` to drain the session pool and close the driver.
 
 ```typescript
 import { YDBVectorStore } from '@ydbjs/langchain'
 import { OpenAIEmbeddings } from '@langchain/openai'
 
-const store = new YDBVectorStore(new OpenAIEmbeddings(), {
+let store = new YDBVectorStore(new OpenAIEmbeddings(), {
   connectionString: 'grpc://localhost:2136/local',
 })
 
-await store.addDocuments([{ pageContent: 'LangChain supports YDB', metadata: { source: 'docs' } }])
+await store.addDocuments([
+  {
+    pageContent: 'LangChain supports YDB',
+    metadata: { source: 'docs' },
+  },
+])
 
-const results = await store.similaritySearch('YDB vector search', 4)
+let results = await store.similaritySearch('YDB vector search', 4)
+
 console.log(results)
 
 await store.close()
@@ -32,61 +42,111 @@ await store.close()
 
 ### Using a pre-built Driver
 
-Pass your own `Driver` instance — its lifecycle is yours to manage.
+The store creates its own query client for the supplied driver. Close the store to drain that client’s pool, then close the driver when your application has finished with it.
 
 ```typescript
 import { Driver } from '@ydbjs/core'
 import { YDBVectorStore } from '@ydbjs/langchain'
 import { OpenAIEmbeddings } from '@langchain/openai'
 
-const driver = new Driver('grpc://localhost:2136/local')
+let driver = new Driver('grpc://localhost:2136/local')
+
 await driver.ready()
 
-const store = new YDBVectorStore(new OpenAIEmbeddings(), { driver })
+let store = new YDBVectorStore(new OpenAIEmbeddings(), { driver })
 
-await store.addDocuments([{ pageContent: 'LangChain supports YDB', metadata: { source: 'docs' } }])
+await store.addDocuments([
+  {
+    pageContent: 'LangChain supports YDB',
+    metadata: { source: 'docs' },
+  },
+])
 
-const results = await store.similaritySearch('YDB vector search', 4)
+let results = await store.similaritySearch('YDB vector search', 4)
+
 console.log(results)
 
 await store.close()
 driver.close()
 ```
 
+### Sharing a QueryClient
+
+Use `@ydbjs/query` 6.4 or later in the v6 line for the `@ydbjs/query/client` entry point.
+
+Pass `queryClient` to share an existing session pool across stores and application queries. The caller owns the shared client and its driver.
+
+```typescript
+import { Driver } from '@ydbjs/core'
+import { QueryClient } from '@ydbjs/query/client'
+import { YDBVectorStore } from '@ydbjs/langchain'
+import { OpenAIEmbeddings } from '@langchain/openai'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using queryClient = new QueryClient(driver)
+await using store = new YDBVectorStore(new OpenAIEmbeddings(), { queryClient })
+
+let results = await store.similaritySearch('YDB vector search', 4)
+```
+
 ### Static helpers
 
 ```typescript
 // Create store and insert documents in one call
-const store = await YDBVectorStore.fromDocuments(docs, embeddings, {
+let store = await YDBVectorStore.fromDocuments(docs, embeddings, {
   connectionString: 'grpc://localhost:2136/local',
 })
+```
 
+```typescript
 // Connect to an existing table without running CREATE TABLE
-const store = YDBVectorStore.fromExistingTable(embeddings, {
+let store = YDBVectorStore.fromExistingTable(embeddings, {
   driver,
   table: 'my_vectors',
 })
 ```
 
-With `dropExistingTable: true`, the store drops the table once before its first lazy creation. If creation fails after the drop was confirmed, the next operation retries `CREATE TABLE IF NOT EXISTS`. If the drop itself fails, subsequent operations that need the table return that error; call `drop()` explicitly to request deletion again.
+With `dropExistingTable: true`, the store drops the table once before its first lazy creation. If creation fails after the drop was confirmed, the next operation retries `CREATE TABLE IF NOT EXISTS`. If the drop itself fails, subsequent operations that need the table return that error. Call `drop()` explicitly to request deletion again.
 
 A successful `await store.drop()` consumes the initial drop option even on an unused store. The next operation creates the table if necessary, preserving any data written by another store in the meantime. Concurrent calls to `drop()` on the same store share the pending deletion. Finish outstanding reads and writes before deliberately dropping a table they use.
+
+### Inserting documents
+
+`addDocuments(documents, { ids })` and `addVectors(vectors, documents, { ids })` accept explicit IDs. `options.ids` takes precedence over `Document.id`. If neither is supplied, the store generates a UUID. The `ids` array must contain one non-empty string per document. The store checks `options.ids` before embedding or schema initialization.
+
+```typescript
+await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
+await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
+```
+
+Inserting the same ID replaces the document (`UPSERT`). This also applies to IDs supplied by LangChain `index()` with a `RecordManager`.
+
+`addDocuments` calls the embedding model once with all input texts. `batchSize` limits the number of documents in each YDB write and defaults to 32. Batches run sequentially and commit separately. If a later batch fails, earlier writes remain. Supply stable IDs to reuse them when retrying a failed call.
+
+For precomputed embeddings, `addVectors` and `similaritySearchVectorWithScore` accept `number[]` and `Float32Array` vectors. Both use the same YDB String encoding of little-endian Float32 coordinates followed by the format marker. Set `indexVectorDimension` to the dimension produced by your model when enabling a vector index.
 
 ### Metadata filtering
 
 ```typescript
 // Each key-value pair becomes a JSON_VALUE predicate; multiple pairs use AND.
 // Note: incompatible with indexEnabled: true.
-const results = await store.similaritySearch('query', 4, {
+let results = await store.similaritySearch('query', 4, {
   source: 'docs',
   lang: 'en',
 })
 ```
 
+Filter values are strings. Keys are relative JSON paths. `tenant.id` selects the nested `id` field of `tenant`, while `'"tenant.id"'` selects a literal field named `tenant.id`.
+
+```typescript
+await store.similaritySearch('query', 4, { 'tenant.id': 'nested-value' })
+await store.similaritySearch('query', 4, { '"tenant.id"': 'literal-value' })
+```
+
 ### Approximate nearest-neighbour index
 
 ```typescript
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   driver,
   indexEnabled: true,
   indexVectorDimension: 1536, // length of vectors your embeddings model produces
@@ -95,27 +155,6 @@ const store = new YDBVectorStore(embeddings, {
 await store.addDocuments(docs)
 await store.createVectorIndex() // build once after the initial load
 ```
-
-Pass stable IDs when ingestion may be retried. Each batch commits separately. Earlier batches can remain in YDB when a later batch fails. Both `addDocuments(docs, { ids })` and `addVectors(vectors, docs, { ids })` use the supplied IDs in input order. Without the option they use each `Document.id` and generate a UUID for documents without one.
-
-For precomputed embeddings, `addVectors` and `similaritySearchVectorWithScore` accept regular number arrays and `Float32Array` views. The stored YDB String remains little-endian Float32 coordinates followed by the format marker. No table migration is needed. The v6 `batchSize` applies to database writes; `addDocuments` calls the embedding model once with the complete input.
-
-### Share a Query session pool
-
-Use `@ydbjs/query` 6.4 or later in the v6 line to pass an application-owned `QueryClient`. The store uses its existing sessions. Closing the store leaves the client and Driver open for their owner.
-
-```ts
-import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query/client'
-import { YDBVectorStore } from '@ydbjs/langchain'
-
-using driver = new Driver('grpc://localhost:2136/local')
-await using queryClient = new QueryClient(driver)
-await using store = new YDBVectorStore(embeddings, { queryClient })
-await store.addDocuments([{ id: 'one', pageContent: 'YDB', metadata: {} }])
-```
-
-With `{ driver }`, the store creates and closes its own QueryClient. With `{ connectionString }`, it also owns the Driver.
 
 ## Search strategies
 
@@ -130,7 +169,7 @@ With `{ driver }`, the store creates and closes its own QueryClient. With `{ con
 ```typescript
 import { YDBVectorStore, YDBSearchStrategy } from '@ydbjs/langchain'
 
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   driver,
   strategy: YDBSearchStrategy.EuclideanDistance,
 })

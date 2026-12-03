@@ -9,9 +9,13 @@ description: 'YDB VectorStore for LangChain.js: KNN search, metadata filtering, 
 
 ## Installation
 
+Requires Node.js `>=20.19.0`.
+
 ```bash
 npm install @ydbjs/langchain @langchain/core
 ```
+
+For the OpenAI example, install `@langchain/openai` and set `OPENAI_API_KEY`.
 
 ## Quick Start
 
@@ -25,7 +29,7 @@ await using store = new YDBVectorStore(new OpenAIEmbeddings(), {
 
 await store.addDocuments([{ pageContent: 'LangChain supports YDB', metadata: { source: 'docs' } }])
 
-const results = await store.similaritySearch('YDB vector search', 4)
+let results = await store.similaritySearch('YDB vector search', 4)
 console.log(results)
 ```
 
@@ -35,41 +39,66 @@ console.log(results)
 
 ### Store-managed Driver (connection string)
 
-The store creates and owns the Driver. Use `await using` or call `store.close()` when done.
+With a connection string, the store creates both a `Driver` and a `QueryClient`. Use `await using` or call `await store.close()` to drain the session pool and close the driver.
 
 ```typescript
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   connectionString: 'grpc://localhost:2136/local',
 })
+
 // ...
-store.close()
+
+await store.close()
 ```
 
 ### Caller-managed Driver
 
-Pass your own `Driver` instance — its lifecycle is yours to manage.
+With an existing `Driver`, the store creates its own query client. Close the store to drain its session pool, then close the driver when all its users have finished.
 
 ```typescript
 import { Driver } from '@ydbjs/core'
 
-const driver = new Driver('grpc://localhost:2136/local')
+let driver = new Driver('grpc://localhost:2136/local')
+
 await driver.ready()
 
-const store = new YDBVectorStore(embeddings, { driver })
+let store = new YDBVectorStore(embeddings, { driver })
+
 // ...
+
+await store.close()
 driver.close()
+```
+
+### Sharing a QueryClient
+
+Use `@ydbjs/query` 6.4 or later in the v6 line for the `@ydbjs/query/client` entry point.
+
+Pass `queryClient` to use the same session pool for vector searches and other application queries. The application owns the shared client and its driver. Close all stores first, then the client, then the driver. With `await using`, declaring them in the order below handles cleanup on scope exit.
+
+```typescript
+import { Driver } from '@ydbjs/core'
+import { QueryClient } from '@ydbjs/query/client'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using queryClient = new QueryClient(driver)
+await using store = new YDBVectorStore(embeddings, { queryClient })
+
+await store.similaritySearch('YDB vector search', 4)
 ```
 
 ## Static Helpers
 
 ```typescript
 // Create store and insert documents in one call
-const store = await YDBVectorStore.fromDocuments(docs, embeddings, {
+let store = await YDBVectorStore.fromDocuments(docs, embeddings, {
   connectionString: 'grpc://localhost:2136/local',
 })
+```
 
+```typescript
 // Connect to an existing table without running CREATE TABLE
-const store = YDBVectorStore.fromExistingTable(embeddings, {
+let store = YDBVectorStore.fromExistingTable(embeddings, {
   driver,
   table: 'my_vectors',
 })
@@ -80,7 +109,7 @@ const store = YDBVectorStore.fromExistingTable(embeddings, {
 ```typescript
 import { Document } from '@langchain/core/documents'
 
-const ids = await store.addDocuments([
+let ids = await store.addDocuments([
   new Document({ pageContent: 'first doc', metadata: { source: 'wiki' } }),
   new Document({ pageContent: 'second doc', metadata: { source: 'docs' }, id: 'my-id' }),
 ])
@@ -88,32 +117,48 @@ const ids = await store.addDocuments([
 // ids[1] → 'my-id'
 ```
 
-- Documents without an `id` receive a random UUID.
-- Re-inserting a document with the same `id` **replaces** it (UPSERT semantics).
-- Batches larger than 32 documents are split automatically.
+`addDocuments(documents, { ids })` and `addVectors(vectors, documents, { ids })` accept explicit IDs. `options.ids` takes precedence over `Document.id`. If neither is supplied, the store generates a UUID. The `ids` array must contain one non-empty string per document. The store checks `options.ids` before embedding or schema initialization.
+
+```typescript
+await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
+await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
+```
+
+Inserting the same ID replaces the document (`UPSERT`). This also applies to IDs supplied by LangChain `index()` with a `RecordManager`.
+
+`addDocuments` calls the embedding model once with all input texts. `batchSize` limits the number of documents in each YDB write and defaults to 32. Batches run sequentially and commit separately. If a later batch fails, earlier writes remain. Supply stable IDs to reuse them when retrying a failed call.
+
+For precomputed embeddings, `addVectors` and `similaritySearchVectorWithScore` accept `number[]` and `Float32Array` vectors. Set `indexVectorDimension` to the dimension produced by your model when enabling a vector index.
 
 ## Similarity Search
 
 ```typescript
 // Returns Document[]
-const docs = await store.similaritySearch('query text', 4)
+let docs = await store.similaritySearch('query text', 4)
 
 // Returns [Document, score][]
-const scored = await store.similaritySearchWithScore('query text', 4)
+let scored = await store.similaritySearchWithScore('query text', 4)
 
 // Search using a pre-computed embedding vector
-const vectorResults = await store.similaritySearchVectorWithScore(queryVector, 4)
+let vectorResults = await store.similaritySearchVectorWithScore(queryVector, 4)
 ```
 
 ## Metadata Filtering
 
-Each key-value pair becomes a `JSON_VALUE` predicate; multiple pairs are combined with `AND`.
+Each key-value pair becomes a `JSON_VALUE` predicate. Multiple pairs are combined with `AND`.
 
 ```typescript
-const results = await store.similaritySearch('query', 4, {
+let results = await store.similaritySearch('query', 4, {
   source: 'docs',
   lang: 'en',
 })
+```
+
+Filter values are strings. Keys are relative JSON paths. `tenant.id` selects the nested `id` field of `tenant`, while `'"tenant.id"'` selects a literal field named `tenant.id`.
+
+```typescript
+await store.similaritySearch('query', 4, { 'tenant.id': 'nested-value' })
+await store.similaritySearch('query', 4, { '"tenant.id"': 'literal-value' })
 ```
 
 > **Note:** metadata filtering is incompatible with `indexEnabled: true`.
@@ -131,7 +176,7 @@ const results = await store.similaritySearch('query', 4, {
 ```typescript
 import { YDBVectorStore, YDBSearchStrategy } from '@ydbjs/langchain'
 
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   driver,
   strategy: YDBSearchStrategy.EuclideanDistance,
 })
@@ -142,10 +187,10 @@ const store = new YDBVectorStore(embeddings, {
 Build a `vector_kmeans_tree` index for sub-linear search on large tables.
 
 ```typescript
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   driver,
   indexEnabled: true,
-  vectorDimension: 1536, // skip auto-detect probe
+  indexVectorDimension: 1536, // Embedding model dimension
 })
 
 await store.addDocuments(docs)
@@ -174,12 +219,14 @@ await store.delete({ deleteAll: true })
 await store.drop()
 ```
 
+`deleteAll` must be a boolean. With `deleteAll: true`, the store deletes all rows. An empty `ids` array without `deleteAll: true` issues no queries.
+
 ## Column Name Overrides
 
 Use `columnMap` when connecting to a table with a custom schema.
 
 ```typescript
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   driver,
   table: 'my_vectors',
   columnMap: {
@@ -195,10 +242,10 @@ const store = new YDBVectorStore(embeddings, {
 
 The repository contains a runnable example:
 
-- `examples/langchain` — compact TypeScript CLI example showing insert, search, metadata filter, delete, and search strategies.
+- `examples/langchain` — compact JavaScript CLI example showing insert, search, metadata filter, delete, and search strategies.
 
 ```bash
 cd examples/langchain
 npm install
-OPENAI_API_KEY=sk-... npm start
+npm start
 ```
