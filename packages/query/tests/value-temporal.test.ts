@@ -1,5 +1,3 @@
-import { install } from 'temporal-polyfill/shim'
-import { Temporal } from 'temporal-polyfill'
 import { expect, inject, test } from 'vitest'
 import type { Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
@@ -17,8 +15,6 @@ type TemporalScalarsRow = {
 	timestamp: Temporal.ZonedDateTime
 	uuid: string
 }
-
-install()
 
 function createDriver() {
 	return new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })

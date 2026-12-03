@@ -1,4 +1,3 @@
-import { Temporal } from 'temporal-polyfill/implementation'
 import { create } from '@bufbuild/protobuf'
 import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
@@ -6,7 +5,7 @@ import type { Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
 import { Timestamp, Timestamp64, TzTimestamp } from '@ydbjs/value/primitive'
 import { Struct } from '@ydbjs/value/struct'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { QueryClient } from './client.js'
 import { query } from './index.js'
 import { startClientServer } from './client.fixtures.js'
@@ -14,10 +13,6 @@ import { startClientServer } from './client.fixtures.js'
 type ProjectedRow = {
 	value: { legacy: Temporal.Instant; wide: Temporal.Instant; zoned: Temporal.ZonedDateTime }
 }
-
-beforeEach(() => {
-	vi.stubGlobal('Temporal', Temporal)
-})
 
 afterEach(() => {
 	vi.unstubAllGlobals()
@@ -83,7 +78,7 @@ test('non-temporal queries work without a global Temporal implementation', async
 	expect(result.resultSets[0]!.rows).toEqual([{ id: 1 }])
 })
 
-test('raw cells bypass Temporal lookup and ordinary results use the application polyfill at read time', async (tc) => {
+test('raw cells bypass Temporal lookup and ordinary results use Temporal when it becomes available', async (tc) => {
 	let value = temporalRow()
 	using server = await startTemporalServer(value)
 	vi.stubGlobal('Temporal', undefined)
@@ -99,7 +94,7 @@ test('raw cells bypass Temporal lookup and ordinary results use the application 
 		client.retrySession({ signal: tc.signal }, (session) => session.execute('SELECT value'))
 	).rejects.toThrow(/Temporal/)
 
-	vi.stubGlobal('Temporal', Temporal)
+	vi.unstubAllGlobals()
 	let result = await client.retrySession({ signal: tc.signal }, (session) =>
 		session.execute<[ProjectedRow]>('SELECT value')
 	)

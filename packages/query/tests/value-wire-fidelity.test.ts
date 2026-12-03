@@ -1,13 +1,9 @@
-import { install } from 'temporal-polyfill/shim'
-import { Temporal } from 'temporal-polyfill'
 import { Driver } from '@ydbjs/core'
 import { fromJs, fromYdb } from '@ydbjs/value'
 import { Optional } from '@ydbjs/value/optional'
 import { Int32Type, type Primitive, Uuid } from '@ydbjs/value/primitive'
 import { query } from '@ydbjs/query'
 import { expect, inject, test } from 'vitest'
-
-install()
 
 test('YDB sees the original UUID, optional depth and list element types when binding', async ({
 	signal,

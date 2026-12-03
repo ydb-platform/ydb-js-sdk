@@ -1,6 +1,4 @@
 // oxlint-disable no-await-in-loop -- Each case completes before the shared client starts the next query.
-import { install } from 'temporal-polyfill/shim'
-import type { Temporal } from 'temporal-polyfill'
 import { expect, inject, test } from 'vitest'
 import type { Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
@@ -10,8 +8,6 @@ import { TzDate32, TzDatetime64, TzTimestamp64 } from '@ydbjs/value/primitive'
 
 type WireRow = { value: WireValue }
 type ZonedRow = { value: Value | Temporal.ZonedDateTime }
-
-install()
 
 function createDriver() {
 	return new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })

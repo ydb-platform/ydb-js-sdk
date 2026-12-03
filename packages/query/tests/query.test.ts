@@ -1,5 +1,3 @@
-import { install } from 'temporal-polyfill/shim'
-import { Temporal } from 'temporal-polyfill'
 import { expect, inject, test } from 'vitest'
 import { tracingChannel } from 'node:diagnostics_channel'
 
@@ -535,7 +533,6 @@ test('executes a query built from sql.identifier/fragment/unsafe/join against re
 test('round-trips an interval, a double list and a fractional timestamp through YDB', async ({
 	signal,
 }) => {
-	install()
 	await using sql = query(driver)
 	let elapsed = new Interval(-(2 ** 32))
 	let samples = fromJs(new Float64Array([16777217]))

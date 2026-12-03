@@ -1,5 +1,3 @@
-import { install } from 'temporal-polyfill/shim'
-import { Temporal } from 'temporal-polyfill'
 import { expect, inject, test } from 'vitest'
 import { Type_PrimitiveTypeId, type Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
@@ -16,8 +14,6 @@ type DateCollectionsRow = {
 	bytes: Uint8Array[]
 	doubles: number[]
 }
-
-install()
 
 function createDriver() {
 	return new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
