@@ -1,74 +1,76 @@
 import { afterAll, beforeAll, expect, inject, test } from 'vitest'
 import { Driver } from '@ydbjs/core'
-import { QueryClient as ExecutionClient } from '@ydbjs/query/client'
 import { channel } from 'node:diagnostics_channel'
+import { QueryClient } from '@ydbjs/query/client'
 import { Document } from '@langchain/core/documents'
 import { type RecordManagerInterface, index } from '@langchain/core/indexing'
 import { FakeEmbeddings, SyntheticEmbeddings } from '@langchain/core/utils/testing'
 import { YDBSearchStrategy, YDBVectorStore } from '../src/index.ts'
 
-const CONNECTION_STRING = inject('connectionString')
-const TABLE = `langchain_int_test_${Date.now()}`
-const embeddings = new FakeEmbeddings()
+let CONNECTION_STRING = inject('connectionString')
+let TABLE = `langchain_int_test_${Date.now()}`
+let embeddings = new FakeEmbeddings()
 
 let driver: Driver
+let queryClient: QueryClient
 
 beforeAll(async () => {
 	driver = new Driver(CONNECTION_STRING)
 	await driver.ready()
+	queryClient = new QueryClient(driver)
 })
 
 afterAll(async () => {
 	try {
-		const store = YDBVectorStore.fromExistingTable(embeddings, { driver, table: TABLE })
+		let store = YDBVectorStore.fromExistingTable(embeddings, { queryClient, table: TABLE })
 		await store.drop()
-	} catch {
-		// table may not exist if an earlier test already dropped it
+	} finally {
+		await queryClient.close()
+		driver.close()
 	}
-	driver.close()
 })
 
 function makeStore(overrides: Record<string, unknown> = {}) {
-	return new YDBVectorStore(embeddings, { driver, table: TABLE, ...overrides })
+	return new YDBVectorStore(embeddings, { queryClient, table: TABLE, ...overrides })
 }
 
 // ── basic CRUD ───────────────────────────────────────────────────────
 
 test('fromTexts creates store, inserts, and searches', async () => {
-	const store = await YDBVectorStore.fromTexts(
+	let store = await YDBVectorStore.fromTexts(
 		['cat sat on mat', 'dog ran in park', 'fish swam in sea'],
 		[{ animal: 'cat' }, { animal: 'dog' }, { animal: 'fish' }],
 		embeddings,
-		{ driver, table: TABLE, dropExistingTable: true }
+		{ queryClient, table: TABLE, dropExistingTable: true }
 	)
 
-	const results = await store.similaritySearch('cat', 2)
+	let results = await store.similaritySearch('cat', 2)
 	expect(results.length).toBe(2)
-	expect(results[0].pageContent).toBeDefined()
+	expect(results[0]!.pageContent).toBeDefined()
 })
 
 test('fromDocuments inserts and retrieves document content', async () => {
-	const docs = [
+	let docs = [
 		new Document({ pageContent: 'doc A', metadata: { n: 1 } }),
 		new Document({ pageContent: 'doc B', metadata: { n: 2 } }),
 	]
-	const store = await YDBVectorStore.fromDocuments(docs, embeddings, {
-		driver,
+	let store = await YDBVectorStore.fromDocuments(docs, embeddings, {
+		queryClient,
 		table: TABLE,
 		dropExistingTable: true,
 	})
 
-	const results = await store.similaritySearch('anything', 2)
+	let results = await store.similaritySearch('anything', 2)
 	expect(results).toHaveLength(2)
-	const contents = results.map((r) => r.pageContent)
+	let contents = results.map((r) => r.pageContent)
 	expect(contents).toContain('doc A')
 	expect(contents).toContain('doc B')
 })
 
 test('addDocuments returns IDs and results carry score and metadata', async () => {
-	const store = makeStore({ dropExistingTable: true })
+	let store = makeStore({ dropExistingTable: true })
 
-	const docs = [
+	let docs = [
 		new Document({
 			pageContent: 'LangChain is a framework for LLM apps',
 			metadata: { source: 'docs', lang: 'en' },
@@ -83,13 +85,13 @@ test('addDocuments returns IDs and results carry score and metadata', async () =
 		}),
 	]
 
-	const ids = await store.addDocuments(docs)
+	let ids = await store.addDocuments(docs)
 	expect(ids).toHaveLength(3)
 
-	const results = await store.similaritySearchWithScore('database', 2)
+	let results = await store.similaritySearchWithScore('database', 2)
 	expect(results).toHaveLength(2)
 
-	const [topDoc, topScore] = results[0]
+	let [topDoc, topScore] = results[0]!
 	expect(topDoc.pageContent).toBeDefined()
 	expect(typeof topScore).toBe('number')
 	expect(topDoc.metadata).toHaveProperty('source')
@@ -97,9 +99,9 @@ test('addDocuments returns IDs and results carry score and metadata', async () =
 })
 
 test('explicit document ID is preserved', async () => {
-	const store = makeStore({ dropExistingTable: true })
+	let store = makeStore({ dropExistingTable: true })
 
-	const ids = await store.addDocuments([
+	let ids = await store.addDocuments([
 		new Document({ pageContent: 'with explicit id', metadata: {}, id: 'my-custom-id' }),
 		new Document({ pageContent: 'without explicit id', metadata: {} }),
 	])
@@ -107,14 +109,14 @@ test('explicit document ID is preserved', async () => {
 	expect(ids[0]).toBe('my-custom-id')
 	expect(ids[1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
 
-	const results = await store.similaritySearch('anything', 10)
-	const result = results.find((r) => r.id === 'my-custom-id')
+	let results = await store.similaritySearch('anything', 10)
+	let result = results.find((r) => r.id === 'my-custom-id')
 	expect(result).toBeDefined()
 	expect(result!.pageContent).toBe('with explicit id')
 })
 
 test('UPSERT replaces existing document on same ID', async () => {
-	const store = makeStore({ dropExistingTable: true })
+	let store = makeStore({ dropExistingTable: true })
 
 	await store.addDocuments([
 		new Document({ pageContent: 'original content', metadata: {}, id: 'upsert-id' }),
@@ -123,440 +125,9 @@ test('UPSERT replaces existing document on same ID', async () => {
 		new Document({ pageContent: 'updated content', metadata: {}, id: 'upsert-id' }),
 	])
 
-	const results = await store.similaritySearch('anything', 10)
+	let results = await store.similaritySearch('anything', 10)
 	expect(results).toHaveLength(1)
-	expect(results[0].pageContent).toBe('updated content')
-})
-
-test('splits large batch insert into chunks of 32', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	const docs = Array.from(
-		{ length: 35 },
-		(_, i) => new Document({ pageContent: `document ${i}`, metadata: { i } })
-	)
-
-	const ids = await store.addDocuments(docs)
-	expect(ids).toHaveLength(35)
-
-	const results = await store.similaritySearch('document', 35)
-	expect(results).toHaveLength(35)
-})
-
-test('searches by raw embedding vector', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({ pageContent: 'alpha', metadata: {} }),
-		new Document({ pageContent: 'beta', metadata: {} }),
-	])
-
-	const queryVector = [0.1, 0.2, 0.3, 0.4]
-	const results = await store.similaritySearchVectorWithScore(queryVector, 2)
-	expect(results).toHaveLength(2)
-	expect(results[0][0]).toBeInstanceOf(Document)
-	expect(typeof results[0][1]).toBe('number')
-})
-
-// ── metadata filter ───────────────────────────────────────────────────
-
-test('metadata filter returns only matching documents', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({ pageContent: 'wiki 1', metadata: { source: 'wiki' } }),
-		new Document({ pageContent: 'wiki 2', metadata: { source: 'wiki' } }),
-		new Document({ pageContent: 'wiki 3', metadata: { source: 'wiki' } }),
-		new Document({ pageContent: 'docs 1', metadata: { source: 'docs' } }),
-		new Document({ pageContent: 'docs 2', metadata: { source: 'docs' } }),
-	])
-
-	const wikiResults = await store.similaritySearch('anything', 10, { source: 'wiki' })
-	expect(wikiResults).toHaveLength(3)
-	expect(wikiResults.every((r) => r.metadata.source === 'wiki')).toBe(true)
-
-	const docsResults = await store.similaritySearch('anything', 10, { source: 'docs' })
-	expect(docsResults).toHaveLength(2)
-	expect(docsResults.every((r) => r.metadata.source === 'docs')).toBe(true)
-})
-
-test('multi-key metadata filter narrows results to all matching keys', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({ pageContent: 'wiki en', metadata: { source: 'wiki', lang: 'en' } }),
-		new Document({ pageContent: 'wiki fr', metadata: { source: 'wiki', lang: 'fr' } }),
-		new Document({ pageContent: 'docs en', metadata: { source: 'docs', lang: 'en' } }),
-	])
-
-	const results = await store.similaritySearch('anything', 10, { source: 'wiki', lang: 'en' })
-	expect(results).toHaveLength(1)
-	expect(results[0].pageContent).toBe('wiki en')
-})
-
-test('metadata filter with no matches returns empty array', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({ pageContent: 'some doc', metadata: { source: 'wiki' } }),
-	])
-
-	const results = await store.similaritySearch('anything', 10, { source: 'nonexistent' })
-	expect(results).toHaveLength(0)
-})
-
-// ── delete ────────────────────────────────────────────────────────────
-
-test('delete by IDs removes specific documents', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	const ids = await store.addDocuments([
-		new Document({ pageContent: 'keep me', metadata: {} }),
-		new Document({ pageContent: 'delete me', metadata: {} }),
-		new Document({ pageContent: 'keep me too', metadata: {} }),
-	])
-
-	await store.delete({ ids: [ids[1]] })
-
-	const results = await store.similaritySearch('anything', 10)
-	expect(results).toHaveLength(2)
-
-	const contents = results.map((r) => r.pageContent)
-	expect(contents).not.toContain('delete me')
-	expect(contents).toContain('keep me')
-	expect(contents).toContain('keep me too')
-})
-
-test('delete all clears the table', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({ pageContent: 'one', metadata: {} }),
-		new Document({ pageContent: 'two', metadata: {} }),
-	])
-
-	await store.delete({ deleteAll: true })
-
-	const results = await store.similaritySearch('anything', 10)
-	expect(results).toHaveLength(0)
-})
-
-// ── metadata round-trip ───────────────────────────────────────────────
-
-test('metadata types survive JSON round-trip', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({
-			pageContent: 'round-trip',
-			metadata: { str: 'hello', num: 42, flag: true, nested: { x: 1 } },
-		}),
-	])
-
-	const results = await store.similaritySearch('anything', 1)
-	expect(results).toHaveLength(1)
-	expect(results[0].metadata).toEqual({ str: 'hello', num: 42, flag: true, nested: { x: 1 } })
-})
-
-// ── auxiliary methods ─────────────────────────────────────────────────
-
-test('fromExistingTable connects without CREATE TABLE', async () => {
-	const store1 = makeStore({ dropExistingTable: true })
-	await store1.addDocuments([
-		new Document({ pageContent: 'persisted', metadata: { key: 'val' } }),
-	])
-
-	const store2 = YDBVectorStore.fromExistingTable(embeddings, { driver, table: TABLE })
-	const results = await store2.similaritySearch('persisted', 1)
-	expect(results).toHaveLength(1)
-	expect(results[0].pageContent).toBe('persisted')
-	expect(results[0].metadata).toEqual({ key: 'val' })
-})
-
-test('custom column map stores and retrieves documents', async () => {
-	const customTable = `${TABLE}_custom`
-	const store = new YDBVectorStore(embeddings, {
-		driver,
-		table: customTable,
-		dropExistingTable: true,
-		columnMap: {
-			id: 'doc_id',
-			document: 'doc_text',
-			embedding: 'doc_vec',
-			metadata: 'doc_meta',
-		},
-	})
-
-	await store.addDocuments([new Document({ pageContent: 'custom columns', metadata: { x: 1 } })])
-
-	const results = await store.similaritySearch('custom', 1)
-	expect(results).toHaveLength(1)
-	expect(results[0].pageContent).toBe('custom columns')
-	expect(results[0].metadata).toEqual({ x: 1 })
-
-	await store.drop()
-})
-
-test('drop removes the table', async () => {
-	const tmpTable = `${TABLE}_drop`
-	const store = new YDBVectorStore(embeddings, { driver, table: tmpTable })
-
-	await store.addDocuments([new Document({ pageContent: 'bye', metadata: {} })])
-	await store.drop()
-
-	const store2 = new YDBVectorStore(embeddings, { driver, table: tmpTable })
-	const ids = await store2.addDocuments([
-		new Document({ pageContent: 'hello again', metadata: {} }),
-	])
-	expect(ids).toHaveLength(1)
-
-	await store2.drop()
-})
-
-// ── search strategies ─────────────────────────────────────────────────
-
-test('CosineSimilarity returns highest score first (DESC)', async () => {
-	// SyntheticEmbeddings produces content-based vectors, so semantically
-	// similar texts get closer vectors — unlike FakeEmbeddings which is fixed.
-	const synth = new SyntheticEmbeddings({ vectorSize: 4 })
-	const store = new YDBVectorStore(synth, {
-		driver,
-		table: TABLE,
-		dropExistingTable: true,
-		strategy: YDBSearchStrategy.CosineSimilarity,
-	})
-
-	await store.addDocuments([
-		new Document({ pageContent: 'cat', metadata: {} }),
-		new Document({ pageContent: 'xyz', metadata: {} }),
-	])
-
-	const results = await store.similaritySearchWithScore('cat', 2)
-	expect(results).toHaveLength(2)
-	// Similarity: higher = better → descending
-	expect(results[0][1]).toBeGreaterThanOrEqual(results[1][1])
-	expect(results[0][0].pageContent).toBe('cat')
-})
-
-test('CosineDistance returns lowest score first (ASC)', async () => {
-	const synth = new SyntheticEmbeddings({ vectorSize: 4 })
-	const store = new YDBVectorStore(synth, {
-		driver,
-		table: TABLE,
-		dropExistingTable: true,
-		strategy: YDBSearchStrategy.CosineDistance,
-	})
-
-	await store.addDocuments([
-		new Document({ pageContent: 'cat', metadata: {} }),
-		new Document({ pageContent: 'xyz', metadata: {} }),
-	])
-
-	const results = await store.similaritySearchWithScore('cat', 2)
-	expect(results).toHaveLength(2)
-	// Distance: lower = better → ascending
-	expect(results[0][1]).toBeLessThanOrEqual(results[1][1])
-	expect(results[0][0].pageContent).toBe('cat')
-})
-
-// ── connectionString mode ─────────────────────────────────────────────
-
-test('connectionString mode creates driver internally and close() releases it', async () => {
-	const connTable = `${TABLE}_connstr`
-	const store = new YDBVectorStore(embeddings, {
-		connectionString: CONNECTION_STRING,
-		table: connTable,
-	})
-
-	const ids = await store.addDocuments([
-		new Document({ pageContent: 'via connection string', metadata: {} }),
-	])
-	expect(ids).toHaveLength(1)
-
-	const results = await store.similaritySearch('anything', 1)
-	expect(results[0].pageContent).toBe('via connection string')
-
-	await store.drop()
-	await store.close()
-})
-
-// ── vector index ──────────────────────────────────────────────────────
-
-test('createVectorIndex builds index and search uses it', async () => {
-	const indexTable = `${TABLE}_index`
-	const store = new YDBVectorStore(embeddings, {
-		driver,
-		table: indexTable,
-		dropExistingTable: true,
-		indexEnabled: true,
-		indexName: 'test_vec_idx',
-		indexVectorDimension: 4,
-	})
-
-	await store.addDocuments([
-		new Document({ pageContent: 'indexed alpha', metadata: {} }),
-		new Document({ pageContent: 'indexed beta', metadata: {} }),
-		new Document({ pageContent: 'indexed gamma', metadata: {} }),
-	])
-
-	await store.createVectorIndex()
-
-	const results = await store.similaritySearch('indexed', 3)
-	expect(results).toHaveLength(3)
-	expect(results[0].pageContent).toBeDefined()
-
-	await store.drop()
-})
-
-test('createVectorIndex throws when indexEnabled is false', async () => {
-	const store = makeStore({ indexEnabled: false })
-	await expect(store.createVectorIndex()).rejects.toThrow('indexEnabled is false')
-})
-
-test('search with filter and indexEnabled throws', async () => {
-	const store = makeStore({
-		dropExistingTable: true,
-		indexEnabled: true,
-		indexVectorDimension: 4,
-	})
-
-	await store.addDocuments([new Document({ pageContent: 'test', metadata: { k: 'v' } })])
-
-	await expect(
-		store.similaritySearchVectorWithScore([0.1, 0.2, 0.3, 0.4], 1, { k: 'v' })
-	).rejects.toThrow('Cannot use metadata filter with vector index enabled')
-
-	await store.drop()
-})
-
-// ── concurrency, lifecycle, escaping ──────────────────────────────────
-
-test('serializes concurrent first writes through a single CREATE TABLE', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	// Five parallel adds — without memoised init they race on CREATE TABLE
-	// and (with dropExistingTable) on DROP, risking lost rows.
-	await Promise.all(
-		Array.from({ length: 5 }, (_, i) =>
-			store.addDocuments([new Document({ pageContent: `parallel ${i}`, metadata: { i } })])
-		)
-	)
-
-	const results = await store.similaritySearch('parallel', 10)
-	expect(results).toHaveLength(5)
-})
-
-test('recreates the table after drop without re-dropping new data', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([new Document({ pageContent: 'first', metadata: {} })])
-	await store.drop()
-	await store.addDocuments([new Document({ pageContent: 'second', metadata: {} })])
-
-	const results = await store.similaritySearch('anything', 10)
-	expect(results).toHaveLength(1)
-	expect(results[0].pageContent).toBe('second')
-})
-
-test('close releases the session pool and refuses further ops', async () => {
-	const tmpTable = `${TABLE}_close`
-	const store = new YDBVectorStore(embeddings, {
-		connectionString: CONNECTION_STRING,
-		table: tmpTable,
-	})
-
-	await store.addDocuments([new Document({ pageContent: 'pre-close', metadata: {} })])
-	await store.close()
-
-	await expect(
-		store.addDocuments([new Document({ pageContent: 'post-close', metadata: {} })])
-	).rejects.toThrow(/closed|pool/i)
-})
-
-test('filter value containing a single quote round-trips correctly', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({ pageContent: 'tricky', metadata: { name: "O'Reilly" } }),
-		new Document({ pageContent: 'plain', metadata: { name: 'Smith' } }),
-	])
-
-	const results = await store.similaritySearch('anything', 10, { name: "O'Reilly" })
-	expect(results).toHaveLength(1)
-	expect(results[0].metadata.name).toBe("O'Reilly")
-})
-
-test('construction throws when indexEnabled is true and indexVectorDimension is missing', () => {
-	expect(() => makeStore({ indexEnabled: true })).toThrow(
-		/indexVectorDimension must be a positive/
-	)
-})
-
-// ── retriever ─────────────────────────────────────────────────────────
-
-test('asRetriever().invoke() returns Document instances', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({ pageContent: 'cats like milk', metadata: { kind: 'animal' } }),
-		new Document({ pageContent: 'dogs chase balls', metadata: { kind: 'animal' } }),
-		new Document({ pageContent: 'compilers parse tokens', metadata: { kind: 'tech' } }),
-	])
-
-	const retriever = store.asRetriever()
-	const results = await retriever.invoke('cat animal')
-
-	expect(results.length).toBeGreaterThan(0)
-	expect(results[0]).toBeInstanceOf(Document)
-	expect(results[0].pageContent).toBeDefined()
-})
-
-test('asRetriever(k) limits the number of returned documents', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments(
-		Array.from(
-			{ length: 5 },
-			(_, i) => new Document({ pageContent: `document ${i}`, metadata: { i } })
-		)
-	)
-
-	const retriever = store.asRetriever(2)
-	const results = await retriever.invoke('document')
-
-	expect(results).toHaveLength(2)
-})
-
-test('asRetriever with filter returns only matching documents', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({ pageContent: 'wiki article one', metadata: { source: 'wiki' } }),
-		new Document({ pageContent: 'wiki article two', metadata: { source: 'wiki' } }),
-		new Document({ pageContent: 'api reference', metadata: { source: 'api' } }),
-	])
-
-	const retriever = store.asRetriever({ filter: { source: 'wiki' } })
-	const results = await retriever.invoke('anything')
-
-	expect(results).toHaveLength(2)
-	expect(results.every((r) => r.metadata.source === 'wiki')).toBe(true)
-})
-
-test('asRetriever with explicit searchType similarity works', async () => {
-	const store = makeStore({ dropExistingTable: true })
-
-	await store.addDocuments([
-		new Document({ pageContent: 'alpha', metadata: {} }),
-		new Document({ pageContent: 'beta', metadata: {} }),
-		new Document({ pageContent: 'gamma', metadata: {} }),
-	])
-
-	const retriever = store.asRetriever({ searchType: 'similarity', k: 2 })
-	const results = await retriever.invoke('alpha')
-
-	expect(results).toHaveLength(2)
-	expect(results[0]).toBeInstanceOf(Document)
+	expect(results[0]!.pageContent).toBe('updated content')
 })
 
 test('LangChain indexing preserves record IDs and removes stale vectors during cleanup', async () => {
@@ -636,6 +207,499 @@ test('LangChain indexing preserves record IDs and removes stale vectors during c
 	).toEqual([...records.keys()])
 })
 
+test('splits large batch insert into chunks of 32', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	let docs = Array.from(
+		{ length: 35 },
+		(_, i) => new Document({ pageContent: `document ${i}`, metadata: { i } })
+	)
+
+	let ids = await store.addDocuments(docs)
+	expect(ids).toHaveLength(35)
+
+	let results = await store.similaritySearch('document', 35)
+	expect(results).toHaveLength(35)
+})
+
+test('searches by raw embedding vector', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({ pageContent: 'alpha', metadata: {} }),
+		new Document({ pageContent: 'beta', metadata: {} }),
+	])
+
+	let queryVector = [0.1, 0.2, 0.3, 0.4]
+	let results = await store.similaritySearchVectorWithScore(queryVector, 2)
+	expect(results).toHaveLength(2)
+	expect(results[0]![0]).toBeInstanceOf(Document)
+	expect(typeof results[0]![1]).toBe('number')
+})
+
+// ── metadata filter ───────────────────────────────────────────────────
+
+test('metadata filter returns only matching documents', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({ pageContent: 'wiki 1', metadata: { source: 'wiki' } }),
+		new Document({ pageContent: 'wiki 2', metadata: { source: 'wiki' } }),
+		new Document({ pageContent: 'wiki 3', metadata: { source: 'wiki' } }),
+		new Document({ pageContent: 'docs 1', metadata: { source: 'docs' } }),
+		new Document({ pageContent: 'docs 2', metadata: { source: 'docs' } }),
+	])
+
+	let wikiResults = await store.similaritySearch('anything', 10, { source: 'wiki' })
+	expect(wikiResults).toHaveLength(3)
+	expect(wikiResults.every((r) => r.metadata.source === 'wiki')).toBe(true)
+
+	let docsResults = await store.similaritySearch('anything', 10, { source: 'docs' })
+	expect(docsResults).toHaveLength(2)
+	expect(docsResults.every((r) => r.metadata.source === 'docs')).toBe(true)
+})
+
+test('multi-key metadata filter narrows results to all matching keys', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({ pageContent: 'wiki en', metadata: { source: 'wiki', lang: 'en' } }),
+		new Document({ pageContent: 'wiki fr', metadata: { source: 'wiki', lang: 'fr' } }),
+		new Document({ pageContent: 'docs en', metadata: { source: 'docs', lang: 'en' } }),
+	])
+
+	let results = await store.similaritySearch('anything', 10, { source: 'wiki', lang: 'en' })
+	expect(results).toHaveLength(1)
+	expect(results[0]!.pageContent).toBe('wiki en')
+})
+
+test('metadata filters distinguish nested JSON paths from quoted literal keys', async () => {
+	await using store = makeStore({
+		dropExistingTable: true,
+	})
+	await store.addDocuments([
+		new Document({
+			id: 'nested',
+			pageContent: 'nested tenant',
+			metadata: { tenant: { id: 'match' }, 'tenant.id': 'other' },
+		}),
+		new Document({
+			id: 'literal',
+			pageContent: 'literal tenant',
+			metadata: { tenant: { id: 'other' }, 'tenant.id': 'match' },
+		}),
+	])
+
+	let nested = await store.similaritySearch('tenant', 10, { 'tenant.id': 'match' })
+	let literal = await store.similaritySearch('tenant', 10, { '"tenant.id"': 'match' })
+	expect(
+		nested.map((doc) => {
+			return doc.id
+		})
+	).toEqual(['nested'])
+	expect(
+		literal.map((doc) => {
+			return doc.id
+		})
+	).toEqual(['literal'])
+})
+
+test('metadata filter with no matches returns empty array', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({ pageContent: 'some doc', metadata: { source: 'wiki' } }),
+	])
+
+	let results = await store.similaritySearch('anything', 10, { source: 'nonexistent' })
+	expect(results).toHaveLength(0)
+})
+
+// ── delete ────────────────────────────────────────────────────────────
+
+test('delete by IDs removes specific documents', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	let ids = await store.addDocuments([
+		new Document({ pageContent: 'keep me', metadata: {} }),
+		new Document({ pageContent: 'delete me', metadata: {} }),
+		new Document({ pageContent: 'keep me too', metadata: {} }),
+	])
+
+	expect(ids).toHaveLength(3)
+	await store.delete({ ids: [ids[1]!] })
+
+	let results = await store.similaritySearch('anything', 10)
+	expect(results).toHaveLength(2)
+
+	let contents = results.map((r) => r.pageContent)
+	expect(contents).not.toContain('delete me')
+	expect(contents).toContain('keep me')
+	expect(contents).toContain('keep me too')
+})
+
+test('delete all clears the table', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({ pageContent: 'one', metadata: {} }),
+		new Document({ pageContent: 'two', metadata: {} }),
+	])
+
+	await store.delete({ deleteAll: true })
+
+	let results = await store.similaritySearch('anything', 10)
+	expect(results).toHaveLength(0)
+})
+
+// ── metadata round-trip ───────────────────────────────────────────────
+
+test('metadata types survive JSON round-trip', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({
+			pageContent: 'round-trip',
+			metadata: { str: 'hello', num: 42, flag: true, nested: { x: 1 } },
+		}),
+	])
+
+	let results = await store.similaritySearch('anything', 1)
+	expect(results).toHaveLength(1)
+	expect(results[0]!.metadata).toEqual({ str: 'hello', num: 42, flag: true, nested: { x: 1 } })
+})
+
+// ── auxiliary methods ─────────────────────────────────────────────────
+
+test('fromExistingTable connects without CREATE TABLE', async () => {
+	let store1 = makeStore({ dropExistingTable: true })
+	await store1.addDocuments([
+		new Document({ pageContent: 'persisted', metadata: { key: 'val' } }),
+	])
+
+	let store2 = YDBVectorStore.fromExistingTable(embeddings, { queryClient, table: TABLE })
+	let results = await store2.similaritySearch('persisted', 1)
+	expect(results).toHaveLength(1)
+	expect(results[0]!.pageContent).toBe('persisted')
+	expect(results[0]!.metadata).toEqual({ key: 'val' })
+})
+
+test('stores and retrieves documents with quoted column names', async () => {
+	let customTable = `${TABLE}_custom`
+	let store = new YDBVectorStore(embeddings, {
+		queryClient,
+		table: customTable,
+		dropExistingTable: true,
+		columnMap: {
+			id: 'doc-id',
+			document: 'doc-text',
+			embedding: 'doc-vec',
+			metadata: 'doc-meta',
+		},
+	})
+
+	await store.addDocuments([new Document({ pageContent: 'custom columns', metadata: { x: 1 } })])
+
+	let results = await store.similaritySearch('custom', 1)
+	expect(results).toHaveLength(1)
+	expect(results[0]!.pageContent).toBe('custom columns')
+	expect(results[0]!.metadata).toEqual({ x: 1 })
+
+	await store.drop()
+})
+
+test('drop removes the table', async () => {
+	let tmpTable = `${TABLE}_drop`
+	let store = new YDBVectorStore(embeddings, { queryClient, table: tmpTable })
+
+	await store.addDocuments([new Document({ pageContent: 'bye', metadata: {} })])
+	await store.drop()
+
+	let store2 = new YDBVectorStore(embeddings, { queryClient, table: tmpTable })
+	let ids = await store2.addDocuments([
+		new Document({ pageContent: 'hello again', metadata: {} }),
+	])
+	expect(ids).toHaveLength(1)
+
+	await store2.drop()
+})
+
+// ── search strategies ─────────────────────────────────────────────────
+
+test('CosineSimilarity returns highest score first (DESC)', async () => {
+	// SyntheticEmbeddings produces content-based vectors, so semantically
+	// similar texts get closer vectors — unlike FakeEmbeddings which is fixed.
+	let synth = new SyntheticEmbeddings({ vectorSize: 4 })
+	let store = new YDBVectorStore(synth, {
+		queryClient,
+		table: TABLE,
+		dropExistingTable: true,
+		strategy: YDBSearchStrategy.CosineSimilarity,
+	})
+
+	await store.addDocuments([
+		new Document({ pageContent: 'cat', metadata: {} }),
+		new Document({ pageContent: 'xyz', metadata: {} }),
+	])
+
+	let results = await store.similaritySearchWithScore('cat', 2)
+	expect(results).toHaveLength(2)
+	// Similarity: higher = better → descending
+	expect(results[0]![1]).toBeGreaterThanOrEqual(results[1]![1])
+	expect(results[0]![0].pageContent).toBe('cat')
+})
+
+test('CosineDistance returns lowest score first (ASC)', async () => {
+	let synth = new SyntheticEmbeddings({ vectorSize: 4 })
+	let store = new YDBVectorStore(synth, {
+		queryClient,
+		table: TABLE,
+		dropExistingTable: true,
+		strategy: YDBSearchStrategy.CosineDistance,
+	})
+
+	await store.addDocuments([
+		new Document({ pageContent: 'cat', metadata: {} }),
+		new Document({ pageContent: 'xyz', metadata: {} }),
+	])
+
+	let results = await store.similaritySearchWithScore('cat', 2)
+	expect(results).toHaveLength(2)
+	// Distance: lower = better → ascending
+	expect(results[0]![1]).toBeLessThanOrEqual(results[1]![1])
+	expect(results[0]![0].pageContent).toBe('cat')
+})
+
+// ── connectionString mode ─────────────────────────────────────────────
+
+test('connectionString mode creates driver internally and close() releases it', async () => {
+	let connTable = `${TABLE}_connstr`
+	let store = new YDBVectorStore(embeddings, {
+		connectionString: CONNECTION_STRING,
+		table: connTable,
+	})
+
+	let ids = await store.addDocuments([
+		new Document({ pageContent: 'via connection string', metadata: {} }),
+	])
+	expect(ids).toHaveLength(1)
+
+	let results = await store.similaritySearch('anything', 1)
+	expect(results).toHaveLength(1)
+	expect(results[0]!.pageContent).toBe('via connection string')
+
+	await store.drop()
+	await store.close()
+})
+
+// ── vector index ──────────────────────────────────────────────────────
+
+test('createVectorIndex builds index and search uses it', async () => {
+	let indexTable = `${TABLE}_index`
+	let store = new YDBVectorStore(embeddings, {
+		queryClient,
+		table: indexTable,
+		dropExistingTable: true,
+		indexEnabled: true,
+		indexName: 'test_vec_idx',
+		indexVectorDimension: 4,
+	})
+
+	await store.addDocuments([
+		new Document({ pageContent: 'indexed alpha', metadata: {} }),
+		new Document({ pageContent: 'indexed beta', metadata: {} }),
+		new Document({ pageContent: 'indexed gamma', metadata: {} }),
+	])
+
+	await store.createVectorIndex()
+
+	let results = await store.similaritySearch('indexed', 3)
+	expect(results).toHaveLength(3)
+	expect(results[0]!.pageContent).toBeDefined()
+
+	await store.drop()
+})
+
+test('createVectorIndex throws when indexEnabled is false', async () => {
+	let store = makeStore({ indexEnabled: false })
+	await expect(store.createVectorIndex()).rejects.toThrow('indexEnabled is false')
+})
+
+test('rejects an indexed search with a filter before dropping the table', async () => {
+	let existing = makeStore({ dropExistingTable: true })
+	await existing.addDocuments([{ id: 'keep', pageContent: 'existing', metadata: {} }])
+
+	let indexed = makeStore({
+		dropExistingTable: true,
+		indexEnabled: true,
+		indexVectorDimension: 4,
+	})
+
+	await expect(
+		indexed.similaritySearchVectorWithScore([0.1, 0.2, 0.3, 0.4], 1, { k: 'v' })
+	).rejects.toThrow('Cannot use metadata filter with vector index enabled')
+	expect(
+		(await existing.similaritySearch('existing', 1)).map((doc) => {
+			return doc.id
+		})
+	).toEqual(['keep'])
+})
+
+// ── concurrency, lifecycle, escaping ──────────────────────────────────
+
+test('serializes concurrent first writes through a single CREATE TABLE', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	// Five parallel adds — without memoised init they race on CREATE TABLE
+	// and (with dropExistingTable) on DROP, risking lost rows.
+	await Promise.all(
+		Array.from({ length: 5 }, (_, i) =>
+			store.addDocuments([new Document({ pageContent: `parallel ${i}`, metadata: { i } })])
+		)
+	)
+
+	let results = await store.similaritySearch('parallel', 10)
+	expect(results).toHaveLength(5)
+})
+
+test('recreates the table after drop without re-dropping new data', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([new Document({ pageContent: 'first', metadata: {} })])
+	await store.drop()
+
+	let writer = makeStore()
+	await writer.addDocuments([{ pageContent: 'other writer', metadata: {} }])
+	await store.addDocuments([{ pageContent: 'second', metadata: {} }])
+
+	let results = await store.similaritySearch('anything', 10)
+	expect(
+		results
+			.map((doc) => {
+				return doc.pageContent
+			})
+			.sort()
+	).toEqual(['other writer', 'second'])
+})
+
+test('closing a store preserves its borrowed query client and driver', async (tc) => {
+	let borrowed = YDBVectorStore.fromExistingTable(embeddings, { queryClient, table: TABLE })
+	await borrowed.close()
+	await expect(borrowed.similaritySearchVectorWithScore([1, 1, 1, 1], 1)).rejects.toThrow(
+		/closed/i
+	)
+
+	let ownPool = YDBVectorStore.fromExistingTable(embeddings, { driver, table: TABLE })
+	await ownPool.close()
+
+	let { resultSets } = await queryClient.retrySession({ signal: tc.signal }, (session) => {
+		return session.execute<[{ n: number }]>('SELECT 1 AS n')
+	})
+
+	expect(resultSets[0].rows).toEqual([{ n: 1 }])
+})
+
+test('close releases the session pool and refuses further ops', async () => {
+	let tmpTable = `${TABLE}_close`
+	let store = new YDBVectorStore(embeddings, {
+		connectionString: CONNECTION_STRING,
+		table: tmpTable,
+	})
+
+	await store.addDocuments([new Document({ pageContent: 'pre-close', metadata: {} })])
+	await store.close()
+
+	await expect(
+		store.addDocuments([new Document({ pageContent: 'post-close', metadata: {} })])
+	).rejects.toThrow(/closed|pool/i)
+})
+
+test('filter value containing a single quote round-trips correctly', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({ pageContent: 'tricky', metadata: { name: "O'Reilly" } }),
+		new Document({ pageContent: 'plain', metadata: { name: 'Smith' } }),
+	])
+
+	let results = await store.similaritySearch('anything', 10, { name: "O'Reilly" })
+	expect(results).toHaveLength(1)
+	expect(results[0]!.metadata.name).toBe("O'Reilly")
+})
+
+test('construction throws when indexEnabled is true and indexVectorDimension is missing', () => {
+	expect(() => makeStore({ indexEnabled: true })).toThrow(
+		/indexVectorDimension must be a positive/
+	)
+})
+
+// ── retriever ─────────────────────────────────────────────────────────
+
+test('asRetriever().invoke() returns Document instances', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({ pageContent: 'cats like milk', metadata: { kind: 'animal' } }),
+		new Document({ pageContent: 'dogs chase balls', metadata: { kind: 'animal' } }),
+		new Document({ pageContent: 'compilers parse tokens', metadata: { kind: 'tech' } }),
+	])
+
+	let retriever = store.asRetriever()
+	let results = await retriever.invoke('cat animal')
+
+	expect(results.length).toBeGreaterThan(0)
+	expect(results[0]).toBeInstanceOf(Document)
+	expect(results[0]!.pageContent).toBeDefined()
+})
+
+test('asRetriever(k) limits the number of returned documents', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments(
+		Array.from(
+			{ length: 5 },
+			(_, i) => new Document({ pageContent: `document ${i}`, metadata: { i } })
+		)
+	)
+
+	let retriever = store.asRetriever(2)
+	let results = await retriever.invoke('document')
+
+	expect(results).toHaveLength(2)
+})
+
+test('asRetriever with filter returns only matching documents', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({ pageContent: 'wiki article one', metadata: { source: 'wiki' } }),
+		new Document({ pageContent: 'wiki article two', metadata: { source: 'wiki' } }),
+		new Document({ pageContent: 'api reference', metadata: { source: 'api' } }),
+	])
+
+	let retriever = store.asRetriever({ filter: { source: 'wiki' } })
+	let results = await retriever.invoke('anything')
+
+	expect(results).toHaveLength(2)
+	expect(results.every((r) => r.metadata.source === 'wiki')).toBe(true)
+})
+
+test('asRetriever with explicit searchType similarity returns k Document instances', async () => {
+	let store = makeStore({ dropExistingTable: true })
+
+	await store.addDocuments([
+		new Document({ pageContent: 'alpha', metadata: {} }),
+		new Document({ pageContent: 'beta', metadata: {} }),
+		new Document({ pageContent: 'gamma', metadata: {} }),
+	])
+
+	let retriever = store.asRetriever({ searchType: 'similarity', k: 2 })
+	let results = await retriever.invoke('alpha')
+
+	expect(results).toHaveLength(2)
+	expect(results[0]).toBeInstanceOf(Document)
+})
+
 test('uses explicit vector IDs ahead of Document.id across batches', async () => {
 	await using store = makeStore({ dropExistingTable: true, batchSize: 1 })
 	let documents = [
@@ -666,12 +730,12 @@ test('uses the application query pool and leaves it usable after disposal', asyn
 	opened.subscribe(onOpen)
 	closed.subscribe(onClose)
 	try {
-		await using client = new ExecutionClient(driver)
+		await using client = new QueryClient(driver)
 		let table = TABLE + '_borrow'
 		let store = new YDBVectorStore(embeddings, { queryClient: client, table })
 		try {
 			await store.addDocuments(
-				[new Document({ pageContent: 'shared tag', metadata: { origin: 'test' } })],
+				[new Document({ pageContent: 'shared client', metadata: { origin: 'test' } })],
 				{ ids: ['shared-id'] }
 			)
 			let found = await store.similaritySearch('anything', 1, { origin: 'test' })
