@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { create } from '@bufbuild/protobuf'
 import {
 	CreateTopicRequestSchema,
@@ -19,7 +20,7 @@ let testTopicName: string
 let testConsumerName: string
 
 beforeEach(async () => {
-	testTopicName = `test-topic-integration-${Date.now()}`
+	testTopicName = `test-topic-writer2-${randomUUID()}`
 	testConsumerName = `test-consumer-${Date.now()}`
 
 	await driver.createClient(TopicServiceDefinition).createTopic(
