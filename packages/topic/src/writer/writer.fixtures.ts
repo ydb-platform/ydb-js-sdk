@@ -125,7 +125,7 @@ export let initResponse = function initResponse(
 		issues: [],
 		serverMessage: {
 			case: 'initResponse',
-			value: { lastSeqNo, sessionId, partitionId: 0n, supportedCodecs: undefined },
+			value: { lastSeqNo, sessionId, partitionId: 0n },
 		},
 	})
 }
