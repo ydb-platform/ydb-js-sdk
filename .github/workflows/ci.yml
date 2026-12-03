@@ -95,12 +95,24 @@ jobs:
           echo "GRPC_TEST_GO_SERVER=$RUNNER_TEMP/grpc-interop-go" >> "$GITHUB_ENV"
 
       - name: Test
-        if: matrix.runtime == 'node'
+        if: matrix.runtime == 'node' && matrix.name != 26
         run: npm run test
 
       - name: Test on Bun
         if: matrix.runtime == 'bun'
         run: bun --bun node_modules/vitest/vitest.mjs run
+
+      - name: Test with coverage
+        if: matrix.runtime == 'node' && matrix.name == 26
+        run: npm test -- --coverage.enabled --coverage.reporter=lcovonly
+
+      - name: Upload coverage to Codecov
+        if: matrix.runtime == 'node' && matrix.name == 26
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          directory: ./coverage
+          fail_ci_if_error: false
 
       - name: Upload test results to Codecov
         if: ${{ !cancelled() && hashFiles('.vitest/junit/output.xml') != '' }}
@@ -111,3 +123,55 @@ jobs:
           files: .vitest/junit/output.xml
           disable_search: true
           flags: ${{ matrix.runtime == 'bun' && 'bun' || format('node-{0}', matrix.name) }}
+
+  bench:
+    name: Bench (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 10
+    concurrency:
+      group: bench-${{ github.event_name }}-${{ github.ref }}-${{ matrix.node-version }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 22, node-version: '22.23.5' }
+          - { name: 24, node-version: '24.22.3' }
+          - { name: 26, node-version: '26.14.0' }
+
+    services:
+      ydb:
+        image: ydbplatform/local-ydb:26.3.1.20@sha256:c8fd4cdd30c8d48cf8e6c5b70a5e683a332862b033970c5e319d75dcfa006a5c
+        ports:
+          - 2135:2135
+          - 2136:2136
+          - 8765:8765
+        volumes:
+          - /tmp/ydb_certs:/ydb_certs
+        env:
+          YDB_ENABLE_COLUMN_TABLES: true
+          YDB_USE_IN_MEMORY_PDISKS: true
+        options: '-h localhost'
+
+    env:
+      YDB_STATIC_CREDENTIALS_USER: root
+      YDB_STATIC_CREDENTIALS_PASSWORD: 1234
+      YDB_STATIC_CREDENTIALS_ENDPOINT: grpc://localhost:2136
+      YDB_CONNECTION_STRING: grpc://localhost:2136/local
+      YDB_CONNECTION_STRING_SECURE: grpcs://localhost:2135/local
+      YDB_SSL_ROOT_CERTIFICATES_FILE: /tmp/ydb_certs/ca.pem
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Bench
+        run: npm run bench -- --reporter=default --reporter=json --outputFile "$RUNNER_TEMP/benchmark.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: benchmark-node-${{ matrix.node-version }}
+          path: ${{ runner.temp }}/benchmark.json
+          retention-days: 30
