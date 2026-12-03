@@ -40,8 +40,12 @@ await sql`INSERT INTO users SELECT * FROM AS_TABLE(${users})`
 
 ### Named parameters {#examples-named-parameters}
 
+In v6, the SQL tag takes a typed YDB Value for a named parameter and adds its `DECLARE` statement. `session.execute()` also accepts plain JavaScript values in its parameter object.
+
 ```ts
-await sql`SELECT * FROM users WHERE id = $id`.parameter('id', 42)
+import { Int32 } from '@ydbjs/value/primitive'
+
+await sql`SELECT $id AS id`.parameter('id', new Int32(42))
 ```
 
 ### Collecting stats {#examples-stats}
@@ -61,7 +65,7 @@ await q
 const vals = await sql`SELECT 1 AS a, 2 AS b`.values()
 console.log(vals) // [ [1, 2] ]
 
-// Raw TypedValue
+// Raw Ydb.Value
 const raw = await sql`SELECT 1`.raw()
 ```
 

@@ -103,13 +103,16 @@ const ydbVal = fromJs({ a: 1, b: [true, false] })
 console.log(toJs(ydbVal)) // { a: 1, b: [true, false] }
 ```
 
-## Печать типов (debug)
+## Тип колонки в результате запроса
 
 ```ts
-import { typeToString } from '@ydbjs/value/print'
-const q = sql`SELECT 1 AS a`
-await q
-console.log(typeToString(q.stats()?.resultSets?.[0]?.columns?.[0]?.type!))
+import { toJsonString } from '@bufbuild/protobuf'
+import { TypeSchema } from '@ydbjs/api/value'
+import { QueryClient } from '@ydbjs/query/client'
+
+await using client = new QueryClient(driver)
+let result = await client.retrySession((session) => session.execute('SELECT 1 AS a'))
+console.log(toJsonString(TypeSchema, result.resultSets[0]!.columns[0]!.type!))
 ```
 
 ## Рекомендации

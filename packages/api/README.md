@@ -26,35 +26,37 @@ import { CmsServiceDefinition } from '@ydbjs/api/cms'
 import { QueryServiceDefinition } from '@ydbjs/api/query'
 ```
 
-### Example: Using a Service
-
-```ts
-import { createClientFactory, createChannel } from 'nice-grpc'
-import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
-
-const clientFactory = createClientFactory()
-const discoveryClient = clientFactory.create(
-  DiscoveryServiceDefinition,
-  createChannel('http://localhost:2136')
-)
-
-async function listEndpoints() {
-  const response = await discoveryClient.listEndpoints({ database: '/local' })
-  console.log(response)
-}
-
-listEndpoints().catch(console.error)
-```
-
 ### Using with @ydbjs/core
+
+Driver takes the database from the connection string and adds database and authentication metadata to each call.
 
 ```ts
 import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
 import { Driver } from '@ydbjs/core'
 
-const driver = new Driver('grpc://localhost:2136')
-const client = driver.createClient(DiscoveryServiceDefinition)
-client.listEndpoints({ database: '/local' })
+using driver = new Driver('grpc://localhost:2136/local')
+let signal = AbortSignal.timeout(5000)
+await driver.ready(signal)
+let client = driver.createClient(DiscoveryServiceDefinition)
+
+let response = await client.listEndpoints({ database: driver.database }, { signal })
+console.log(response)
+```
+
+### Using the standalone transport
+
+```ts
+import { createClientFactory, createChannel } from 'nice-grpc'
+import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
+
+let channel = createChannel('localhost:2136')
+try {
+  let client = createClientFactory().create(DiscoveryServiceDefinition, channel)
+  let response = await client.listEndpoints({ database: '/local' })
+  console.log(response)
+} finally {
+  channel.close()
+}
 ```
 
 ## Development

@@ -16,12 +16,10 @@ title: Начало работы
 ```ts
 import { Driver } from '@ydbjs/core'
 
-const driver = new Driver(process.env['YDB_CONNECTION_STRING'] || 'grpc://localhost:2136/local')
+using driver = new Driver(process.env['YDB_CONNECTION_STRING'] || 'grpc://localhost:2136/local')
 await driver.ready()
 
-// используйте driver для Query/Topic или низкоуровневых клиентов
-
-await driver.close()
+// Use the driver with Query/Topic or low-level clients
 ```
 
 ## Провайдеры аутентификации (`@ydbjs/auth`)
@@ -187,22 +185,43 @@ await driver.ready()
 
 Реализуйте `CredentialsProvider` и метод `getToken(force?, signal?)`. Мидлварь провайдера автоматически проставит заголовок `x-ydb-auth-ticket` для всех вызовов.
 
+Одно обновление должно обслуживать несколько одновременных вызовов. В примере `fetchTokenSomehow(signal)` запрашивает токен и возвращает `{ value, expiresAt }`, где `expiresAt` — время истечения токена в миллисекундах Unix. Передайте сигнал провайдера в этот сетевой запрос.
+
 ```ts
+import { abortable } from '@ydbjs/abortable'
 import { CredentialsProvider } from '@ydbjs/auth'
+import { Driver } from '@ydbjs/core'
 
 class MyCredentialsProvider extends CredentialsProvider {
-  #token: string | null = null
+  #token: { value: string; expiresAt: number } | undefined
+  #refreshPromise: Promise<string> | undefined
+
   async getToken(force = false, signal?: AbortSignal): Promise<string> {
-    if (!force && this.#token) return this.#token
-    const token = await fetchTokenSomehow(signal)
-    this.#token = token
-    return token
+    signal?.throwIfAborted()
+    if (!force && this.#token && this.#token.expiresAt > Date.now()) {
+      return this.#token.value
+    }
+
+    if (!this.#refreshPromise) {
+      let timeout = AbortSignal.timeout(5000)
+      this.#refreshPromise = fetchTokenSomehow(timeout)
+        .then((token) => {
+          this.#token = token
+          return token.value
+        })
+        .finally(() => {
+          this.#refreshPromise = undefined
+        })
+    }
+
+    return signal ? abortable(signal, this.#refreshPromise) : this.#refreshPromise
   }
 }
 
-const driver = new Driver(process.env.YDB_CONNECTION_STRING!, {
+using driver = new Driver(process.env['YDB_CONNECTION_STRING']!, {
   credentialsProvider: new MyCredentialsProvider(),
 })
+await driver.ready()
 ```
 
 Советы:
@@ -212,42 +231,20 @@ const driver = new Driver(process.env.YDB_CONNECTION_STRING!, {
 
 ### Почему важен AbortSignal и как правильно реагировать на abort
 
-- До отправки RPC драйвер передаёт в `getToken()` сигнал, который срабатывает при отмене вызова или по истечении `ydb.sdk.token_timeout_ms`. После получения токена драйвер снимает этот таймер, а RPC продолжает использовать исходный сигнал вызова.
-- Провайдер, обрабатывающий сигнал, завершает ожидание по таймауту. Провайдер, игнорирующий сигнал, может оставить свой Promise в ожидании. Поздний возврат токена уже не отправит просроченный RPC.
-- Ваш провайдер обязан:
-  - передавать этот `signal` во все сетевые вызовы (fetch/gRPC/HTTP);
-  - при `signal.aborted` как можно быстрее завершаться и пробрасывать отмену (обычно ошибка с именем `AbortError`).
-- Это важно для корректных ретраев и быстрой деградации: драйвер сможет повторить попытку или корректно завершить операцию.
+До отправки RPC драйвер передаёт в `getToken()` сигнал, который срабатывает при отмене вызова или по истечении `ydb.sdk.token_timeout_ms`. После получения токена драйвер снимает этот таймер, а RPC продолжает использовать исходный сигнал вызова.
 
-Пример корректной обработки:
+Провайдер, обрабатывающий сигнал, завершает ожидание по таймауту. Провайдер, игнорирующий сигнал, может оставить свой Promise в ожидании. Поздний возврат токена уже не отправит просроченный RPC.
 
-```ts
-class MyCredentialsProvider extends CredentialsProvider {
-  #token: string | null = null
-
-  async getToken(force = false, signal: AbortSignal = AbortSignal.timeout(10_000)) {
-    if (!force && this.#token) return this.#token
-    const abort = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
-    const res = await fetch(this.#endpoint, {
-      method: 'POST',
-      body: '{}',
-      signal: abort,
-    })
-    if (!res.ok) throw new Error(`Auth failed: ${res.status}`)
-    const { token } = await res.json()
-    this.#token = token
-    return token
-  }
-}
-```
+Для общего запроса на обновление используйте отдельный таймаут. `abortable(signal, refreshPromise)` отменяет ожидание одного вызова и оставляет результат доступным другим.
 
 ## Низкоуровневые сервис‑клиенты
 
 ```ts
 import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
 
-const discovery = driver.createClient(DiscoveryServiceDefinition)
-const endpoints = await discovery.listEndpoints({ database: driver.database })
+let discovery = driver.createClient(DiscoveryServiceDefinition)
+let response = await discovery.listEndpoints({ database: driver.database })
+console.log(response)
 ```
 
 См. также «Расширенные темы → Низкоуровневые клиенты (driver)».

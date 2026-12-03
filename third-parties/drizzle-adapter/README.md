@@ -251,6 +251,8 @@ await migrate(db, {
 
 Use `bytes()` for binary `String`, `text()` for `Utf8`.
 
+`date()`, `datetime()`, `timestamp()` and the `currentUtc*` helpers return JavaScript `Date` values. Date-only columns use UTC midnight. `interval()` returns a number of microseconds. A remote executor can supply these values as SDK wrappers or native JavaScript values.
+
 ## Error Handling
 
 Failures are wrapped in Drizzle's `DrizzleQueryError` with YDB-specific subclasses when the status maps cleanly:

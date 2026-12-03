@@ -34,8 +34,12 @@ await sql`INSERT INTO users SELECT * FROM AS_TABLE(${users})`
 
 ### Именованные параметры {#examples-named-parameters}
 
+В v6 тег `sql` принимает именованный параметр как YDB Value и формирует для него `DECLARE`. В `session.execute()` обычные значения JavaScript можно передать в объекте параметров.
+
 ```ts
-await sql`SELECT * FROM users WHERE id = $id`.parameter('id', 42)
+import { Int32 } from '@ydbjs/value/primitive'
+
+await sql`SELECT $id AS id`.parameter('id', new Int32(42))
 ```
 
 ### Получение статистики {#examples-stats}
@@ -55,7 +59,7 @@ await q
 const vals = await sql`SELECT 1 AS a, 2 AS b`.values()
 console.log(vals) // [ [1, 2] ]
 
-// Сырые TypedValue
+// Сырые значения Ydb.Value
 const raw = await sql`SELECT 1`.raw()
 ```
 
