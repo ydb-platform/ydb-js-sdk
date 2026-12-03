@@ -2,9 +2,9 @@ name: CodeQL
 
 on:
   push:
-    branches: ['main']
+    branches: ['main', 'v6']
   pull_request:
-    branches: ['main']
+    branches: ['main', 'v6']
   merge_group:
   schedule:
     - cron: '23 3 * * 1'
@@ -37,7 +37,7 @@ jobs:
             config: .github/codeql/actions.yml
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
