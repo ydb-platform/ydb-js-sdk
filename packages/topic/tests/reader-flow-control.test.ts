@@ -34,11 +34,9 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-	await topicService
-		.dropTopic(create(DropTopicRequestSchema, { path: topic }), {
-			signal: AbortSignal.timeout(5000),
-		})
-		.catch(() => {})
+	await topicService.dropTopic(create(DropTopicRequestSchema, { path: topic }), {
+		signal: AbortSignal.timeout(5000),
+	})
 })
 
 let waitForStableBuffer = async function waitForStableBuffer(

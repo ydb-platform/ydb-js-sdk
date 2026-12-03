@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { afterEach, assert, beforeEach, inject, test } from 'vitest'
-import { Driver } from '@ydbjs/core'
-import { createTopicReader } from '@ydbjs/topic/reader'
-import { createTopicWriter } from '@ydbjs/topic/writer'
 import {
 	CreateTopicRequestSchema,
 	DropTopicRequestSchema,
 	TopicServiceDefinition,
 } from '@ydbjs/api/topic'
+import { afterEach, assert, beforeEach, inject, test } from 'vitest'
+import { Driver } from '@ydbjs/core'
+import { linkSignals } from '@ydbjs/abortable'
+import { createTopicReader } from '@ydbjs/topic/reader'
+import { createTopicWriter } from '@ydbjs/topic/writer'
 import { create } from '@bufbuild/protobuf'
 
 // #region setup
@@ -60,7 +61,7 @@ afterEach(async () => {
 })
 // #endregion
 
-test('writes and reads messages from a topic', async () => {
+test('writes and reads messages from a topic', async (tc) => {
 	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
 		producer: testProducerName,
@@ -71,29 +72,23 @@ test('writes and reads messages from a topic', async () => {
 		consumer: testConsumerName,
 	})
 
-	// Write a message to the topic
 	writer.write(Buffer.from('Hello, world!', 'utf-8'))
-
 	await writer.flush()
 
-	// Read the message from the topic
-	for await (let batch of reader.read()) {
+	for await (let batch of reader.read({ signal: tc.signal })) {
 		assert.equal(batch.length, 1, 'Expected one message in batch')
-		let message = batch[0]!
-		assert.equal(Buffer.from(message.payload).toString('utf-8'), 'Hello, world!')
-
+		assert.equal(Buffer.from(batch[0]!.payload).toString('utf-8'), 'Hello, world!')
 		await reader.commit(batch)
-
 		break
 	}
 })
 
 // oxlint-disable-next-line expect-expect
 test('writes and reads concurrently', { timeout: 60_000 }, async (tc) => {
-	const BATCH_SIZE = 1024
-	const MESSAGE_SIZE = 16 * 1024
-	const TOTAL_BATCHES = 16
-	const TOTAL_TRAFFIC = TOTAL_BATCHES * BATCH_SIZE * MESSAGE_SIZE
+	let BATCH_SIZE = 1024
+	let MESSAGE_SIZE = 16 * 1024
+	let TOTAL_BATCHES = 16
+	let TOTAL_TRAFFIC = TOTAL_BATCHES * BATCH_SIZE * MESSAGE_SIZE
 
 	await using writer = createTopicWriter(driver, {
 		topic: testTopicName,
@@ -110,7 +105,8 @@ test('writes and reads concurrently', { timeout: 60_000 }, async (tc) => {
 	let wb = 0
 	let rb = 0
 	let ctrl = new AbortController()
-	let signal = AbortSignal.any([tc.signal, ctrl.signal, AbortSignal.timeout(25_000)])
+	using combined = linkSignals(tc.signal, ctrl.signal, AbortSignal.timeout(25_000))
+	let signal = combined.signal
 
 	let write = async () => {
 		for (let batch = 0; batch < TOTAL_BATCHES; batch++) {
@@ -143,15 +139,15 @@ test('writes and reads concurrently', { timeout: 60_000 }, async (tc) => {
 	signal.addEventListener('abort', stop, { once: true })
 	try {
 		await Promise.all([write(), read()])
+		await writer.close()
+		await reader.close()
+		signal.throwIfAborted()
 	} catch (error) {
 		ctrl.abort(error)
 		throw signal.reason
 	} finally {
 		signal.removeEventListener('abort', stop)
 	}
-	await writer.close()
-	await reader.close()
 
-	console.log(`Wrote ${wb} bytes and read ${rb} bytes in ${Date.now() - start} ms.`)
-	console.log(`Throughput: ${((rb / (Date.now() - start)) * 1000) / 1024 / 1024} MiB/s`)
+	console.log(`wrote ${wb} bytes and read ${rb} bytes in ${Date.now() - start} ms.`)
 })
