@@ -1,4 +1,4 @@
-import { beforeEach, expect, inject, onTestFinished, test } from 'vitest'
+import { afterAll, beforeEach, expect, inject, onTestFinished, test } from 'vitest'
 
 import { Driver } from '@ydbjs/core'
 import {
@@ -19,6 +19,7 @@ let driver = new Driver(inject('connectionString'), {
 	'ydb.sdk.enable_discovery': false,
 })
 
+afterAll(() => driver.close())
 await driver.ready()
 
 let client = new CoordinationClient(driver)
@@ -27,158 +28,142 @@ let testNodePath: string
 let electionName: string
 let sessionA: CoordinationSession
 
-beforeEach(async () => {
+beforeEach(async (ctx) => {
 	let suffix = `${Date.now()}-${Math.floor(Math.random() * 0xffff).toString(16)}`
 	testNodePath = `/local/test-coord-elec-${suffix}`
 	electionName = `election-${suffix}`
 
-	await client.createNode(testNodePath, {}, AbortSignal.timeout(5000))
-	sessionA = await client.createSession(testNodePath, {}, AbortSignal.timeout(5000))
-
-	// Election is backed by a regular semaphore with limit=1.
-	// The semaphore must exist before any campaign or observe call.
-	await sessionA.semaphore(electionName).create({ limit: 1 }, AbortSignal.timeout(5000))
-
+	await client.createNode(testNodePath, {}, ctx.signal)
+	let opened: CoordinationSession | undefined
 	onTestFinished(async () => {
-		await sessionA.close(AbortSignal.timeout(5000)).catch(() => {})
-		await client.dropNode(testNodePath, AbortSignal.timeout(5000)).catch(() => {})
+		opened?.destroy()
+		await client.dropNode(testNodePath, AbortSignal.timeout(5000))
 	})
+	opened = await client.createSession(testNodePath, {}, ctx.signal)
+	sessionA = opened
+
+	await sessionA.semaphore(electionName).create({ limit: 1 }, ctx.signal)
 })
 // #endregion
 
-test('leader returns null when no leader exists', async () => {
+test('returns null for a vacant pre-created semaphore', async (tc) => {
 	let election = sessionA.election(electionName)
 
-	let info = await election.leader(AbortSignal.timeout(5000))
+	let info = await election.leader(tc.signal)
 
 	expect(info).toBeNull()
 })
 
-test('campaign becomes leader', async () => {
+test('campaign becomes leader', async (tc) => {
 	let election = sessionA.election(electionName)
 	let payload = Buffer.from('candidate-A')
 
-	await using _leadership = await election.campaign(payload, AbortSignal.timeout(5000))
+	await using _leadership = await election.campaign(payload, tc.signal)
 
-	let info = await election.leader(AbortSignal.timeout(5000))
+	let info = await election.leader(tc.signal)
 
 	expect(info).not.toBeNull()
 	expect(Buffer.from(info!.data)).toEqual(payload)
 })
 
-test('resign releases leadership', async () => {
+test('resign releases leadership', async (tc) => {
 	let election = sessionA.election(electionName)
 
-	let leadership = await election.campaign(Buffer.from('A'), AbortSignal.timeout(5000))
-	await leadership.resign(AbortSignal.timeout(5000))
+	let leadership = await election.campaign(Buffer.from('A'), tc.signal)
+	await leadership.resign(tc.signal)
 
-	let info = await election.leader(AbortSignal.timeout(5000))
+	let info = await election.leader(tc.signal)
 
 	expect(info).toBeNull()
 })
 
-test('async dispose resigns', async () => {
+test('async dispose resigns', async (tc) => {
 	let election = sessionA.election(electionName)
 
 	{
-		await using _leadership = await election.campaign(
-			Buffer.from('A'),
-			AbortSignal.timeout(5000)
-		)
+		await using _leadership = await election.campaign(Buffer.from('A'), tc.signal)
 	}
 
 	// After dispose the semaphore is free — a second campaign must succeed immediately
-	await using leadership2 = await election.campaign(Buffer.from('A2'), AbortSignal.timeout(5000))
+	await using leadership2 = await election.campaign(Buffer.from('A2'), tc.signal)
 
 	expect(leadership2.signal.aborted).toBe(false)
 })
 
-test('proclaim updates semaphore data', async () => {
+test('proclaim updates semaphore data', async (tc) => {
 	// proclaim calls updateSemaphore which writes the semaphore-level data field.
 	// That is separate from the owner-level acquire data stored at campaign time.
 	let election = sessionA.election(electionName)
 
-	await using _leadership = await election.campaign(
-		Buffer.from('initial'),
-		AbortSignal.timeout(5000)
-	)
+	await using _leadership = await election.campaign(Buffer.from('initial'), tc.signal)
 
-	await _leadership.proclaim(Buffer.from('updated'), AbortSignal.timeout(5000))
+	await _leadership.proclaim(Buffer.from('updated'), tc.signal)
 
 	// Read the semaphore's top-level data field — that is what proclaim writes to.
-	let description = await sessionA.semaphore(electionName).describe({}, AbortSignal.timeout(5000))
+	let description = await sessionA.semaphore(electionName).describe({}, tc.signal)
 
 	expect(Buffer.from(description.data)).toEqual(Buffer.from('updated'))
 })
 
-test('second campaign waits until first leader resigns', async () => {
-	await using sessionB = await client.createSession(testNodePath, {}, AbortSignal.timeout(5000))
+test('second campaign waits until first leader resigns', async (tc) => {
+	await using sessionB = await client.createSession(testNodePath, {}, tc.signal)
 
 	let electionA = sessionA.election(electionName)
 	let electionB = sessionB.election(electionName)
 
 	// Session A becomes leader
-	await using leadershipA = await electionA.campaign(Buffer.from('A'), AbortSignal.timeout(5000))
+	await using leadershipA = await electionA.campaign(Buffer.from('A'), tc.signal)
 
-	// Session B starts campaigning — it blocks until A resigns
-	let campaignB = electionB.campaign(Buffer.from('B'), AbortSignal.timeout(10000))
+	let [won] = await Promise.all([
+		electionB.campaign(Buffer.from('B'), tc.signal),
+		(async () => {
+			await expect
+				.poll(async () =>
+					(
+						await sessionA
+							.semaphore(electionName)
+							.describe({ waiters: true }, tc.signal)
+					).waiters?.some((waiter) => waiter.sessionId === sessionB.sessionId)
+				)
+				.toBe(true)
+			await leadershipA.resign(tc.signal)
+		})(),
+	])
+	await using leadershipB = won
+	expect(leadershipB.signal.aborted).toBe(false)
 
-	// Let B's request reach the server before A resigns
-	await new Promise((resolve) => setTimeout(resolve, 200))
-
-	await leadershipA.resign(AbortSignal.timeout(5000))
-
-	await using _leadershipB = await campaignB
-
-	let info = await electionB.leader(AbortSignal.timeout(5000))
+	let info = await electionB.leader(tc.signal)
 
 	expect(info).not.toBeNull()
 	expect(Buffer.from(info!.data)).toEqual(Buffer.from('B'))
 })
 
-test('observe detects when a leader appears', async () => {
+test('observe detects when a leader appears', async (tc) => {
 	// sessionA observes, sessionB campaigns — separate sessions keep request
 	// registries independent so the watch and the acquire do not interfere.
-	await using sessionB = await client.createSession(testNodePath, {}, AbortSignal.timeout(5000))
+	await using sessionB = await client.createSession(testNodePath, {}, tc.signal)
 
-	let ctrl = new AbortController()
-	let observedData: Buffer[] = []
-
-	let observing = (async () => {
-		for await (let state of sessionA
-			.election(electionName)
-			.observe(AbortSignal.any([ctrl.signal, AbortSignal.timeout(10000)]))) {
-			observedData.push(Buffer.from(state.data))
-			ctrl.abort()
-			break
-		}
-	})()
-
-	// Give the watch stream time to register with the server before campaigning
-	await new Promise((resolve) => setTimeout(resolve, 200))
-
-	await using _leadership = await sessionB
-		.election(electionName)
-		.campaign(Buffer.from('leader-B'), AbortSignal.timeout(5000))
-
-	await observing
-
-	expect(observedData).toHaveLength(1)
-	expect(observedData[0]).toEqual(Buffer.from('leader-B'))
+	let [observed, elected] = await Promise.all([
+		(async () => {
+			for await (let state of sessionA.election(electionName).observe(tc.signal)) return state
+			throw new Error('Election observation ended before a leader was elected')
+		})(),
+		sessionB.election(electionName).campaign(Buffer.from('leader-B'), tc.signal),
+	])
+	await using leadership = elected
+	expect(leadership.signal.aborted).toBe(false)
+	expect(Buffer.from(observed.data)).toEqual(Buffer.from('leader-B'))
 })
 
-test('observe sets isMe true when the observing session is the leader', async () => {
+test('observe sets isMe true when the observing session is the leader', async (tc) => {
 	let election = sessionA.election(electionName)
 
 	// Campaign first so the first watch snapshot already has an owner
-	await using _leadership = await election.campaign(
-		Buffer.from('leader-A'),
-		AbortSignal.timeout(5000)
-	)
+	await using _leadership = await election.campaign(Buffer.from('leader-A'), tc.signal)
 
 	let firstState: { isMe: boolean; data: Buffer } | undefined
 
-	for await (let state of election.observe(AbortSignal.timeout(5000))) {
+	for await (let state of election.observe(tc.signal)) {
 		firstState = { isMe: state.isMe, data: Buffer.from(state.data) }
 		break
 	}
@@ -188,57 +173,42 @@ test('observe sets isMe true when the observing session is the leader', async ()
 	expect(firstState!.data).toEqual(Buffer.from('leader-A'))
 })
 
-test('observe tracks leader change and no-leader transition', async () => {
+test('observe tracks leader change and no-leader transition', async (tc) => {
 	// Three sessions: A = initial leader, B = dedicated observer, C = second leader.
 	// Keeping observe and campaign on separate sessions avoids request registry conflicts.
-	await using sessionB = await client.createSession(testNodePath, {}, AbortSignal.timeout(5000))
-	await using sessionC = await client.createSession(testNodePath, {}, AbortSignal.timeout(5000))
+	await using sessionB = await client.createSession(testNodePath, {}, tc.signal)
+	await using sessionC = await client.createSession(testNodePath, {}, tc.signal)
 
 	// A becomes leader before observation starts so the first snapshot is non-empty
 	await using leadershipA = await sessionA
 		.election(electionName)
-		.campaign(Buffer.from('A'), AbortSignal.timeout(5000))
+		.campaign(Buffer.from('A'), tc.signal)
 
-	let states: Array<{ data: Buffer; isMe: boolean }> = []
+	let observations = sessionB.election(electionName).observe(tc.signal)
+	let states = observations[Symbol.asyncIterator]()
+	try {
+		let first = await states.next()
+		expect(first.done).toBe(false)
+		expect(first.value.isMe).toBe(false)
+		expect(Buffer.from(first.value.data)).toEqual(Buffer.from('A'))
 
-	let observing = (async () => {
-		for await (let state of sessionB
+		await leadershipA.resign(tc.signal)
+		let vacant = await states.next()
+		expect(vacant.done).toBe(false)
+		expect(vacant.value.isMe).toBe(false)
+		expect(vacant.value.data).toHaveLength(0)
+
+		await using leadershipC = await sessionC
 			.election(electionName)
-			.observe(AbortSignal.timeout(15000))) {
-			states.push({ data: Buffer.from(state.data), isMe: state.isMe })
-			// Collect: A is leader → no leader → C is leader
-			if (states.length >= 3) break
-		}
-	})()
-
-	// Give the watch stream time to register before triggering changes
-	await new Promise((resolve) => setTimeout(resolve, 200))
-
-	// A resigns → observe yields no-leader state
-	await leadershipA.resign(AbortSignal.timeout(5000))
-
-	// Small pause so the server sends the no-leader notification as its own event
-	// before C acquires — otherwise the two changes may arrive in one batch.
-	await new Promise((resolve) => setTimeout(resolve, 200))
-
-	// C campaigns → observe yields C-is-leader state
-	await using _leadershipC = await sessionC
-		.election(electionName)
-		.campaign(Buffer.from('C'), AbortSignal.timeout(5000))
-
-	await observing
-
-	// State 1: A is leader (observed by B, so isMe=false)
-	expect(states[0]!.data).toEqual(Buffer.from('A'))
-	expect(states[0]!.isMe).toBe(false)
-
-	// State 2: no leader
-	expect(states[1]!.data).toHaveLength(0)
-	expect(states[1]!.isMe).toBe(false)
-
-	// State 3: C is leader (observed by B, so isMe=false)
-	expect(states[2]!.data).toEqual(Buffer.from('C'))
-	expect(states[2]!.isMe).toBe(false)
+			.campaign(Buffer.from('C'), tc.signal)
+		expect(leadershipC.signal.aborted).toBe(false)
+		let last = await states.next()
+		expect(last.done).toBe(false)
+		expect(last.value.isMe).toBe(false)
+		expect(Buffer.from(last.value.data)).toEqual(Buffer.from('C'))
+	} finally {
+		await states.return?.()
+	}
 })
 
 test('observe ends gracefully when signal is already aborted', async () => {
@@ -255,115 +225,101 @@ test('observe ends gracefully when signal is already aborted', async () => {
 		for await (let _ of election.observe(ctrl.signal)) {
 			iterations++
 		}
-	} catch {
-		// AbortError propagated from watchSemaphore — expected and intentionally ignored
+	} catch (error) {
+		if (error !== ctrl.signal.reason) throw error
 	}
 
 	expect(iterations).toBe(0)
 })
 
-test('leadership signal aborts when leader resigns', async () => {
+test('leadership signal aborts when leader resigns', async (tc) => {
 	let election = sessionA.election(electionName)
 
-	let leadership = await election.campaign(Buffer.from('A'), AbortSignal.timeout(5000))
+	let leadership = await election.campaign(Buffer.from('A'), tc.signal)
 
 	// Signal must be alive while holding leadership
 	expect(leadership.signal.aborted).toBe(false)
 
-	await leadership.resign(AbortSignal.timeout(5000))
+	await leadership.resign(tc.signal)
 
 	// After resign the underlying lease is released — signal must abort
 	expect(leadership.signal.aborted).toBe(true)
 })
 
-test('leader state signal aborts when the leader changes', async () => {
+test('leader state signal aborts when the leader changes', async (tc) => {
 	// A campaigns. B observes and collects two states: A-is-leader → no-leader.
 	// When observe yields the second state, it aborts the first state's signal.
-	await using sessionB = await client.createSession(testNodePath, {}, AbortSignal.timeout(5000))
+	await using sessionB = await client.createSession(testNodePath, {}, tc.signal)
 
 	await using leadershipA = await sessionA
 		.election(electionName)
-		.campaign(Buffer.from('A'), AbortSignal.timeout(5000))
+		.campaign(Buffer.from('A'), tc.signal)
 
-	let capturedSignal: AbortSignal | undefined
-
-	let observing = (async () => {
-		for await (let state of sessionB
-			.election(electionName)
-			.observe(AbortSignal.timeout(10000))) {
-			if (!capturedSignal) {
-				// First state: A is leader — capture the signal and keep iterating
-				capturedSignal = state.signal
-				continue
-			}
-			// Second state arrived: first state's signal must be aborted now
-			break
-		}
-	})()
-
-	// Give the watch stream time to register before triggering the change
-	await new Promise((resolve) => setTimeout(resolve, 200))
-
-	// A resigns — observe yields the second state (no leader), aborting the first state's signal
-	await leadershipA.resign(AbortSignal.timeout(5000))
-
-	await observing
-
-	expect(capturedSignal).toBeDefined()
-	expect(capturedSignal!.aborted).toBe(true)
-	expect(capturedSignal!.reason).toBeInstanceOf(LeaderChangedError)
+	let observations = sessionB.election(electionName).observe(tc.signal)
+	let states = observations[Symbol.asyncIterator]()
+	try {
+		let first = await states.next()
+		expect(first.done).toBe(false)
+		let signal: AbortSignal = first.value.signal
+		expect(signal.aborted).toBe(false)
+		await leadershipA.resign(tc.signal)
+		expect((await states.next()).done).toBe(false)
+		expect(signal.aborted).toBe(true)
+		expect(signal.reason).toBeInstanceOf(LeaderChangedError)
+	} finally {
+		await states.return?.()
+	}
 })
 
-test('leadership.signal.reason is LeaseReleasedError after resign', async () => {
+test('leadership.signal.reason is LeaseReleasedError after resign', async (tc) => {
 	let election = sessionA.election(electionName)
 
-	let leadership = await election.campaign(Buffer.from('A'), AbortSignal.timeout(5000))
-	await leadership.resign(AbortSignal.timeout(5000))
+	let leadership = await election.campaign(Buffer.from('A'), tc.signal)
+	await leadership.resign(tc.signal)
 
 	expect(leadership.signal.reason).toBeInstanceOf(LeaseReleasedError)
 })
 
-test('double resign is idempotent', async () => {
+test('double resign is idempotent', async (tc) => {
 	let election = sessionA.election(electionName)
 
-	let leadership = await election.campaign(Buffer.from('A'), AbortSignal.timeout(5000))
-	await leadership.resign(AbortSignal.timeout(5000))
-	await expect(leadership.resign(AbortSignal.timeout(5000))).resolves.toBeUndefined()
+	let leadership = await election.campaign(Buffer.from('A'), tc.signal)
+	await leadership.resign(tc.signal)
+	await expect(leadership.resign(tc.signal)).resolves.toBeUndefined()
 })
 
-test('N sessions race for leadership — exactly one wins', async () => {
+test('N sessions race for leadership — exactly one wins', async (tc) => {
 	let N = 4
 
 	let sessions: CoordinationSession[] = []
 	for (let i = 0; i < N; i++) {
 		// oxlint-disable-next-line no-await-in-loop
-		sessions.push(await client.createSession(testNodePath, {}, AbortSignal.timeout(5000)))
+		let session = await client.createSession(testNodePath, {}, tc.signal)
+		tc.onTestFinished(() => session.destroy())
+		sessions.push(session)
 	}
 
-	try {
-		// All sessions campaign simultaneously with short timeout
-		let results = await Promise.allSettled(
-			sessions.map((s) =>
-				s
-					.election(electionName)
-					.campaign(Buffer.from(`c${s.sessionId}`), AbortSignal.timeout(3000))
-			)
+	// All sessions campaign simultaneously with short timeout so N-1 losers
+	// reject quickly instead of hanging until the test's own timeout.
+	let results = await Promise.allSettled(
+		sessions.map((s) =>
+			s
+				.election(electionName)
+				.campaign(
+					Buffer.from(`c${s.sessionId}`),
+					AbortSignal.any([tc.signal, AbortSignal.timeout(3000)])
+				)
 		)
+	)
 
-		let winners = results.filter((r) => r.status === 'fulfilled')
+	let winners = results.filter((r) => r.status === 'fulfilled')
 
-		// Exactly one should have won within the timeout
-		expect(winners.length).toBeGreaterThanOrEqual(1)
+	// Exactly one should have won within the timeout
+	expect(winners).toHaveLength(1)
 
-		// Clean up — resign all winners
-		for (let r of winners) {
-			// oxlint-disable-next-line no-await-in-loop
-			await (r as PromiseFulfilledResult<any>).value.resign(AbortSignal.timeout(5000))
-		}
-	} finally {
-		for (let s of sessions) {
-			// oxlint-disable-next-line no-await-in-loop
-			await s.close(AbortSignal.timeout(5000)).catch(() => {})
-		}
+	// Clean up — resign all winners
+	for (let r of winners) {
+		// oxlint-disable-next-line no-await-in-loop
+		await r.value.resign(tc.signal)
 	}
 })
