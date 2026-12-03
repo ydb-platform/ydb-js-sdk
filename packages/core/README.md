@@ -33,14 +33,14 @@ npm install @ydbjs/core
 import { Driver } from '@ydbjs/core'
 import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
 
-const driver = new Driver('grpc://localhost:2136/local')
+let driver = new Driver('grpc://localhost:2136/local')
 await driver.ready()
 
-const discovery = driver.createClient(DiscoveryServiceDefinition)
-const endpoints = await discovery.listEndpoints({ database: '/local' })
+let discovery = driver.createClient(DiscoveryServiceDefinition)
+let endpoints = await discovery.listEndpoints({ database: '/local' })
 console.log(endpoints)
 
-await driver.close()
+driver.close()
 ```
 
 ### Using Authentication Providers

@@ -92,9 +92,13 @@ await using writer = createTopicWriter(driver, {
 - `codecMap?`: `Map<Codec | number, CompressionCodec>` — свои кодеки для распаковки
 - `maxBufferBytes?`: `bigint` — лимит внутреннего буфера (по умолчанию ~4 МБ)
 - `updateTokenIntervalMs?`: `number` — период обновления токена (по умолчанию 60000)
+- `gracefulShutdownTimeoutMs?`: `number` — дедлайн принудительного закрытия для graceful `close()`, после него ожидающие коммиты отбрасываются (по умолчанию 30000)
+- `recoveryWindowMs?`: `number` — окно реконнекта; по умолчанию неограниченно (реконнект вечно, ждём сервер/топик), передайте конечное значение в мс, чтобы ограничить
+- `retryOnSchemeError?`: `boolean` — ретраить SCHEME_ERROR (например, топик ещё не создан); по умолчанию выключено, включите, чтобы ждать создания топика
+- `autoPartitioningSupport?`: `boolean` — заявить серверу поддержку автопартиционирования; завершённые партиции сообщают `childPartitionIds`/`adjacentPartitionIds` на своей сессии (по умолчанию выключено)
 - `onPartitionSessionStart?` — настройка оффсетов при старте сессии
-- `onPartitionSessionStop?` — хук на остановку сессии
-- `onCommittedOffset?` — уведомление об ack коммита оффсетов
+- `onPartitionSessionStop?` — при мягкой остановке вызывается, пока сессия ещё принимает коммиты, и ожидается до отправки ответа серверу — последний шанс закоммитить обработанное; при жёсткой остановке и завершении партиции — информационный
+- `onCommittedOffset?` — уведомление о каждом серверном подтверждении коммита (ack, watermark из stop-запроса, override оффсета)
 
 TopicReaderSource поддерживает фильтры партиций и временные селекторы:
 
@@ -118,15 +122,11 @@ for await (const batch of reader.read({ limit: 100, waitMs: 1000 })) {
 
   for (const m of batch) doSomething(m)
 
-  // Вариант A: простой — await commit
   await reader.commit(batch)
-
-  // Вариант B: быстрый — fire‑and‑forget
-  // void reader.commit(batch)
 }
 ```
 
-Перформанс‑заметка: `await commit()` в горячем пути снижает пропускную способность. Для высоких нагрузок используйте fire‑and‑forget плюс `onCommittedOffset`.
+Всегда обрабатывайте результат `reader.commit()`. Дожидайтесь подтверждения для всей обработанной пачки. `onCommittedOffset` сообщает о подтверждённых смещениях.
 
 ## Writer
 

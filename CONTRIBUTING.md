@@ -10,24 +10,26 @@ Thanks for your interest in contributing! This monorepo contains multiple `@ydbj
 ## Setup
 
 ```bash
-git clone https://github.com/ydb-platform/ydb-js-sdk.git
+git clone --branch v6 https://github.com/ydb-platform/ydb-js-sdk.git
 cd ydb-js-sdk
 npm ci
 ```
 
 ## Development
 
+From the repository root, run `npm start --workspace=@ydbjs/examples-query` to start the Query example. Run `npm run dev --workspace=@ydbjs/docs` or `npm run build --workspace=@ydbjs/docs` to work on the documentation.
+
 - Build all packages: `npm run build`
-- Run unit tests: `npm run test:uni`
-- Run integration tests (requires Docker): `npm run test:int`
-- Run all tests: `npm run test:all`
+- Run unit tests: `npm test -- --project uni`
+- Run integration tests (requires Docker): `npm test -- --project int`
+- Run all tests: `npm test`
 - Lint: `npm run lint`
 
 ## Commit & PR Guidelines
 
-Base v6 fixes and backwards-compatible features on `v6`. Preserve v6 public APIs and supported Node.js versions.
-When a bug affects v7 too, open a linked PR against `main` with the fix and regression test. If the fix first landed on `main`, backport or adapt the relevant change on a branch based on `v6`.
-Include a changeset for each line that ships the fix. Keep release commits and generated changelogs on their own branch.
+Target `main` for v7 development. Target `v6` for fixes and features that preserve v6 compatibility, including its supported Node.js versions.
+If a bug affects both lines, fix it on `v6` with a regression test, then open a linked PR against `main`. If a fix has already landed on `main`, backport the relevant commit or adapt the fix and test to the v6 API.
+Each PR that changes a published package carries the changeset appropriate to its branch. Keep version bumps, generated changelogs and release PRs on their own branch.
 
 Query session, retry and transaction logic and the Topic reader and writer state machines share their source files across `v6` and `main`. Land shared fixes and their regression tests on `v6` first. Carry the same commits into the v7 development branch. Keep differences in public entry points, value conversion and transport bindings at their package boundaries.
 Run the same Query transaction and Topic offset tests on both releases, including the Topic end-to-end test against YDB.

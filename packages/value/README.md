@@ -138,32 +138,26 @@ console.log(toJs(stringValue)) // 'hello'
 
 ```ts
 import { fromJs, toJs } from '@ydbjs/value'
+import { Optional } from '@ydbjs/value/optional'
+import { Int32Type, Int32, Text } from '@ydbjs/value/primitive'
+import { Tuple } from '@ydbjs/value/tuple'
 
-// List of integers
-const ydbList = fromJs([1, 2, 3])
-console.log(toJs(ydbList)) // [1, 2, 3]
+let list = fromJs([1, 2, 3])
+let dict = fromJs(
+  new Map([
+    ['a', 1],
+    ['b', 2],
+  ])
+)
+let absent = new Optional(null, new Int32Type())
+let tuple = new Tuple(new Int32(42), new Text('foo'))
+let record = fromJs({ id: 123, name: 'Alice' })
 
-// Dictionary (map) from string to int
-const ydbDict = fromJs({ a: 1, b: 2 })
-console.log(toJs(ydbDict)) // { a: 1, b: 2 }
-
-// Optional value
-const ydbOptional = fromJs(null)
-console.log(toJs(ydbOptional)) // null
-```
-
-### Complex Values (Struct, Tuple)
-
-```ts
-import { fromJs, toJs } from '@ydbjs/value'
-
-// Struct
-const ydbStruct = fromJs({ id: 123, name: 'Alice' })
-console.log(toJs(ydbStruct)) // { id: 123, name: 'Alice' }
-
-// Tuple (represented as array)
-const ydbTuple = fromJs([42, 'foo'])
-console.log(toJs(ydbTuple)) // [42, 'foo']
+console.log(toJs(list)) // [1, 2, 3]
+console.log(toJs(dict)) // Map { 'a' => 1, 'b' => 2 }
+console.log(toJs(absent)) // null
+console.log(toJs(tuple)) // [42, 'foo']
+console.log(toJs(record)) // { id: 123, name: 'Alice' }
 ```
 
 ---

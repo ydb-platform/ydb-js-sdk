@@ -19,6 +19,42 @@ let sql = query(driver)
 let rows = await sql`SELECT 1 AS one`
 ```
 
+### Result sets
+
+`session.execute()` returns a `QueryResult<T>` object with `resultSets`, `stats` and `metadata`.
+Each result set contains `rows`, `columns` and `truncated`; empty result sets preserve their position and schema.
+Tagged SQL returns an array of row arrays; use the query handle's methods and events for statistics and metadata.
+The type argument is a tuple of row types, with one entry per result set; it does not validate the server schema at runtime.
+Streaming keeps its row type argument: `session.stream<Row>()` yields parts with `rows`, `columns`, `truncated` and `resultSetIndex` inside the retry callback.
+
+```ts
+import { QueryClient } from '@ydbjs/query/client'
+
+type UserRow = { id: bigint }
+type CountRow = { count: bigint }
+
+let [users, counts] = await sql<[UserRow, CountRow]>`
+  SELECT id FROM users;
+  SELECT COUNT(*) AS count FROM users;
+`
+
+console.log(users[0]?.id, counts[0]?.count)
+
+await using client = new QueryClient(driver)
+
+let result = await client.retrySession((session) =>
+  session.execute<[UserRow, CountRow]>('SELECT id FROM users; SELECT COUNT(*) AS count FROM users;')
+)
+
+console.log(result.resultSets[0].rows[0]?.id, result.resultSets[1].rows[0]?.count)
+console.log(
+  result.resultSets[0].columns,
+  result.resultSets[0].truncated,
+  result.stats,
+  result.metadata
+)
+```
+
 ## Chainable query options
 
 - `idempotent(flag?: boolean)` — marks a single call as idempotent, which enables retries for conditionally retryable error codes.
@@ -36,13 +72,13 @@ let rows = await sql`SELECT 1 AS one`
 - `values()` and `raw()` — result formats:
   - Default: array of objects `{ columnName: value }`.
   - `values()`: array of arrays in column order.
-  - `raw()`: return raw wire values (TypedValue) without converting to JS.
+  - `raw()`: return protobuf `Ydb.Value` cells. The column types are available through `session.execute()` in `result.resultSets[0].columns`.
 
 - `syntax(mode)` — text syntax (default `YQL_V1`).
 
 - `pool(poolId)` — target pool (if configured server‑side by YDB Query services).
 
-- `parameter(name, value)` / `param(name, value)` — add/override a named parameter.
+- `parameter(name, value)` / `param(name, value)` — bind a typed YDB Value by name. Pass `undefined` to remove the binding.
 
 - `signal(abortSignal)` — merge an external AbortSignal.
 
@@ -75,7 +111,9 @@ Interpolations `${...}` are always parameterized and automatically converted thr
 - Named parameters:
 
 ```ts
-await sql`SELECT * FROM users WHERE id = $id`.parameter('id', 42)
+import { Int32 } from '@ydbjs/value/primitive'
+
+await sql`SELECT $id AS id`.parameter('id', new Int32(42))
 ```
 
 - Complex types (arrays, structs) and table parameters via `AS_TABLE(${arrayOfObjects})`.

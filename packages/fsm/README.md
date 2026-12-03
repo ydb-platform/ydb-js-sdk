@@ -84,7 +84,7 @@ await runtime.destroy('finalized')
 
 ### Transition
 
-`transition(context, event, runtime)` is called for every event in queue order.
+`transition(ctx, event, runtime)` is called for every event in queue order.
 
 It can:
 
@@ -95,7 +95,7 @@ It can:
 ### Effects
 
 `effects` is a typed map keyed by `effect.type`.
-Each effect handler receives `(context, effect, runtime)`.
+Each effect handler receives `(ctx, effect, runtime)`.
 
 This map-based approach keeps handlers exhaustive and explicit.
 
@@ -147,6 +147,8 @@ Notes:
 - `map` can filter by returning `null`
 - `ingest` is rejected after runtime is closing/closed/destroyed
 - ingest handle is `AsyncDisposable`
+- an already-aborted signal does not open the source
+- cancellation cannot interrupt an arbitrary pending `source.next()`; cancel or close an idle source before awaiting ingestion disposal
 
 ## API Summary
 
@@ -157,6 +159,17 @@ Notes:
 - `runtime.destroy(reason?)`
 - `runtime[Symbol.asyncIterator]()`
 - `runtime[Symbol.asyncDispose]()`
+
+## Queues
+
+`AsyncQueue` and `AsyncPriorityQueue` are exported from `@ydbjs/fsm/queue`.
+Both support iteration and cancellable `take(signal)` calls.
+
+- `pause()` suspends delivery until `resume()`; repeating pause after resume takes effect before the next dequeue.
+- `close()` drains buffered values and ends reading; `fail(error)` drains them and then throws the error.
+- `destroy()` discards buffered values and unassigned failure, then ends reading.
+- `reset()` clears the buffer and ends unserved reads from the previous generation; new readers can use the queue again.
+- A value or terminal result already assigned to a waiting reader is preserved when a later abort or reset occurs.
 
 ## Design Notes
 

@@ -1,105 +1,6 @@
-## title: Query — Options & API
-
-# Options and API `@ydbjs/query`
-
-This page provides a full overview of the query client API and its chainable options.
-
-## Client and basic syntax
-
-```ts
-import { Driver } from '@ydbjs/core'
-import { query } from '@ydbjs/query'
-
-let driver = new Driver(process.env.YDB_CONNECTION_STRING!)
-await driver.ready()
-
-let sql = query(driver)
-let rows = await sql`SELECT 1 AS one`
-```
-
-## Chainable query options
-
-- `idempotent(flag?: boolean)` — marks a single call as idempotent, which enables retries for conditionally retryable error codes.
-  - Note: ignored inside `sql.begin`/`sql.transaction`.
-
-- `isolation(mode, settings?)` — sets isolation for a single call.
-  - Modes: `'implicit' | 'serializableReadWrite' | 'snapshotReadOnly' | 'onlineReadOnly' | 'staleReadOnly'`.
-  - Inside an active transaction, isolation is configured only at `sql.begin({ isolation })` / `sql.transaction(...)`. Applying `.isolation(...)` to `tx\`...\`` has no effect for a single statement.
-
-- `timeout(ms: number)` — total timeout for a single call; used when composing the AbortSignal.
-
-- `withStats(mode)` and `stats()` — enables QueryStats and lets you access them after await:
-  - mode: StatsMode.<...> from `@ydbjs/api/query` (e.g., StatsMode.FULL).
-
-- `values()` and `raw()` — result formats:
-  - Default: array of objects `{ columnName: value }`.
-  - `values()`: array of arrays in column order.
-  - `raw()`: return raw wire values (TypedValue) without converting to JS.
-
-- `syntax(mode)` — text syntax (default `YQL_V1`).
-
-- `pool(poolId)` — target pool (if configured server‑side by YDB Query services).
-
-- `parameter(name, value)` / `param(name, value)` — add/override a named parameter.
-
-- `signal(abortSignal)` — merge an external AbortSignal.
-
-- `execute()` — start execution “from outside” and get the same `Query<T>` (useful for fire‑and‑forget with events).
-
-- `cancel()` — cancel execution. Equivalent to `controller.abort()` for the internal AbortController.
-
-## Query events
-
-`Query<T>` instances emit events via `on(event, listener)`:
-
-- `retry` — fired on retry; good for logging.
-- `stats` — execution stats if `withStats()` is enabled.
-- `done` — completed with result.
-- `error` — execution error.
-- `cancel` — user cancellation.
-- `metadata` — gRPC trailers (e.g., server hints/headers).
-
-```ts
-const q = sql`SELECT * FROM users`.withStats(StatsMode.FULL)
-q.on('retry', (ctx) => console.log('retry', ctx.attempt, ctx.error))
-q.on('stats', (s) => console.log('cpu', s.queryPhaseStats?.cpuTimeUs))
-await q
-```
-
-## Parameters and types
-
-Interpolations `${...}` are always parameterized and automatically converted through `@ydbjs/value`.
-
-- Named parameters:
-
-```ts
-await sql`SELECT * FROM users WHERE id = $id`.parameter('id', 42)
-```
-
-- Complex types (arrays, structs) and table parameters via `AS_TABLE(${arrayOfObjects})`.
-
-- Dynamic identifiers and “unsafe” fragments:
-  - `sql.identifier(name)` — escapes and quotes table/column identifiers.
-  - `sql.unsafe(text)` — for trusted migrations/service statements; never pass user input.
-
-## Errors and retries
-
-Queries throw `YDBError` (or others) on failure. Retries are governed by `idempotent()` and error codes.
-
-- `ABORTED/OVERLOADED/UNAVAILABLE/BAD_SESSION/SESSION_BUSY` — always retried.
-- `SESSION_EXPIRED/UNDETERMINED/TIMEOUT` — retried only with `idempotent(true)`.
-
-```ts
-try {
-  await sql`SELECT * FROM heavy_table`.idempotent(true).timeout(5000)
-} catch (e) {
-  // e instanceof YDBError
-}
-```
-
 ---
-
-## title: Query — опции и API
+title: Query — опции и API
+---
 
 # Опции и API `@ydbjs/query`
 
@@ -116,6 +17,42 @@ await driver.ready()
 
 let sql = query(driver)
 let rows = await sql`SELECT 1 AS one`
+```
+
+### Наборы результатов
+
+`session.execute()` возвращает объект `QueryResult<T>` с полями `resultSets`, `stats` и `metadata`.
+В каждом наборе доступны `rows`, `columns` и `truncated`; пустые наборы сохраняют свою позицию и схему колонок.
+Tagged SQL возвращает массив массивов строк; статистика и метаданные доступны через методы и события объекта запроса.
+Параметр типа — кортеж типов строк, по одному на каждый набор результатов; соответствие серверной схеме во время выполнения не проверяется.
+Для потока по-прежнему указывается тип одной строки: `session.stream<Row>()` выдаёт части с `rows`, `columns`, `truncated` и `resultSetIndex` внутри callback ретраера.
+
+```ts
+import { QueryClient } from '@ydbjs/query/client'
+
+type UserRow = { id: bigint }
+type CountRow = { count: bigint }
+
+let [users, counts] = await sql<[UserRow, CountRow]>`
+  SELECT id FROM users;
+  SELECT COUNT(*) AS count FROM users;
+`
+
+console.log(users[0]?.id, counts[0]?.count)
+
+await using client = new QueryClient(driver)
+
+let result = await client.retrySession((session) =>
+  session.execute<[UserRow, CountRow]>('SELECT id FROM users; SELECT COUNT(*) AS count FROM users;')
+)
+
+console.log(result.resultSets[0].rows[0]?.id, result.resultSets[1].rows[0]?.count)
+console.log(
+  result.resultSets[0].columns,
+  result.resultSets[0].truncated,
+  result.stats,
+  result.metadata
+)
 ```
 
 ## Чейнируемые опции запроса
@@ -135,13 +72,13 @@ let rows = await sql`SELECT 1 AS one`
 - `values()` и `raw()` — форматы результата:
   - По умолчанию: массив объектов `{ columnName: value }`.
   - `values()`: массив массивов значений в порядке колонок.
-  - `raw()`: вернуть «сырые» wire‑значения (TypedValue) без конвертации в JS.
+  - `raw()`: получить protobuf-значения `Ydb.Value`. Типы колонок доступны через `session.execute()` в `result.resultSets[0].columns`.
 
 - `syntax(mode)` — синтаксис текста (по умолчанию `YQL_V1`).
 
 - `pool(poolId)` — назначение пула (если сконфигурирован на стороне YDB Query сервисов).
 
-- `parameter(name, value)` / `param(name, value)` — добавить/переопределить именованный параметр.
+- `parameter(name, value)` / `param(name, value)` — привязать типизированное значение YDB по имени. Передайте `undefined`, чтобы снять привязку.
 
 - `signal(abortSignal)` — подмешать внешний AbortSignal.
 
@@ -174,7 +111,9 @@ await q
 - Именованные параметры:
 
 ```ts
-await sql`SELECT * FROM users WHERE id = $id`.parameter('id', 42)
+import { Int32 } from '@ydbjs/value/primitive'
+
+await sql`SELECT $id AS id`.parameter('id', new Int32(42))
 ```
 
 - Комплексные типы (массивы, структуры) и табличные параметры через `AS_TABLE(${arrayOfObjects})`.
