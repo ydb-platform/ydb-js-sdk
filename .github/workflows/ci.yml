@@ -104,7 +104,7 @@ jobs:
 
       - name: Test with coverage
         if: matrix.runtime == 'node' && matrix.name == 26
-        run: npm run coverage -- --coverage.reporter=lcovonly --reporter=default --reporter=github-actions
+        run: npm test -- --coverage.enabled --coverage.reporter=lcovonly --reporter=default --reporter=github-actions
 
       - name: Upload coverage to Codecov
         if: matrix.runtime == 'node' && matrix.name == 26
