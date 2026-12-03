@@ -228,6 +228,7 @@ await store.drop()
 
 `deleteAll` must be a boolean. With `deleteAll: true`, the store deletes all rows.
 An empty `ids` array without `deleteAll: true` issues no queries.
+If an existing document was saved with `Document.id: ''`, use `store.delete({ ids: [''] })` to remove that row.
 
 ## Column Name Overrides
 
