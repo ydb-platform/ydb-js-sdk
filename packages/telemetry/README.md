@@ -20,16 +20,18 @@ OpenTelemetry instrumentation for the YDB JavaScript SDK. Subscribes to
 - Standard `enable()` / `disable()` lifecycle via `InstrumentationBase`.
   Compatible with `registerInstrumentations()` from
   `@opentelemetry/instrumentation`.
-- W3C trace context propagation — `register()` installs a gRPC client
-  middleware that carries `traceparent` / `tracestate` (and any other
+- W3C trace context propagation — `register()` installs a Driver metadata
+  hook that carries `traceparent` / `tracestate` (and any other
   propagator registered via `propagation.setGlobalPropagator`) into
   outgoing YDB calls. See [Propagation to YDB](#propagation-to-ydb) below.
 
 ## Installation
 
 ```sh
-npm install @ydbjs/telemetry @opentelemetry/sdk-node@^0.218.0
+npm install @ydbjs/telemetry @opentelemetry/sdk-node@^0.300
 ```
+
+This version requires OpenTelemetry API 1.10 and SDK 3.x (experimental packages 0.300.x). Update your providers, processors, and exporters together; SDK 2.x providers do not support API 1.10.
 
 ## Usage
 
@@ -110,12 +112,7 @@ debugging but noise on a high-RPS service. A small custom sampler
 combined with `ParentBasedSampler` keeps the rest of the tree intact:
 
 ```ts
-import {
-  ParentBasedSampler,
-  type Sampler,
-  SamplingDecision,
-  TraceIdRatioBasedSampler,
-} from '@opentelemetry/sdk-trace-base'
+import { ParentBasedSampler, type Sampler, SamplingDecision } from '@opentelemetry/sdk-trace'
 
 let DROPPED = new Set(['ydb.Try', 'ydb.Transaction'])
 
@@ -350,7 +347,7 @@ new NodeSDK({ views: [view] })
 All tag values are bounded and safe to ingest at high request rates:
 
 - `db.operation.name` — 10 fixed strings (Query.\*, Discovery.ListEndpoints, Auth.TokenFetch)
-- `ydb.session.close.reason` — 4 strings (`pool_close`, `attach_failed`, `stream_closed`, `stream_error`)
+- `ydb.session.close.reason` — `pool_close`, `stream_closed`, `stream_error`, or `invalidated`; `attach_failed` belongs to the initial session deletion trace before a working session exists.
 - `ydb.retry.outcome` — 4 strings
 - `ydb.connection.state` — 2 strings
 - `ydb.auth.provider` — bounded by the credential providers configured in the process
@@ -386,21 +383,14 @@ state.
 
 ## Propagation to YDB
 
-`register()` installs a gRPC client middleware into `@ydbjs/core` (via
-`addClientMiddleware` — a small public hook exported from `@ydbjs/core`).
-On every outgoing RPC it calls
-`propagation.inject(context.active(), metadata, …)`, serialising the active
-OTel context into gRPC metadata using whichever propagator is globally
-registered. With no SDK registered the global propagator is a no-op.
+`register()` installs a metadata hook through `addMetadataHook` from `@ydbjs/core`. Before each RPC, the hook injects the active OpenTelemetry context into a copy of the caller's metadata. Driver then supplies its mandatory YDB headers and authentication token. The globally registered propagator controls the wire format; without one, injection is a no-op.
 
-**Order of operations matters.** Drivers compose the middleware chain
-**once** at construction time, so `register()` must run **before**
-`new Driver(...)`. Matches OTel's `NodeSDK.start()` pattern.
+Register telemetry before constructing Driver: each Driver captures the metadata hooks at construction time.
 
 ```ts
 sdk.start()                 // 1. OTel SDK
 register({ /* … */ })       // 2. @ydbjs/telemetry
-let driver = new Driver(…)  // 3. YDB driver — picks up the middleware
+let driver = new Driver(…)  // 3. YDB driver — captures the metadata hook
 ```
 
 Default propagator is W3C `traceparent` / `tracestate`. Override with any
@@ -428,7 +418,7 @@ await tracer.startActiveSpan('checkout', async (span) => {
   try {
     let rows = await sql`SELECT * FROM orders WHERE id = ${orderId}`
     // Inside `startActiveSpan` callback, `context.active()` carries the new
-    // span — the propagator middleware emits a matching `traceparent`.
+    // span — the metadata hook injects a matching `traceparent`.
   } finally {
     span.end()
   }

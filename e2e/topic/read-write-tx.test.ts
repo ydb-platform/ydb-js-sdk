@@ -223,7 +223,7 @@ test('rollbacks writes', async () => {
 	// Read messages outside of the transaction.
 	// Expect NOT to see the message written inside the transaction (2).
 	let observedBatch: Array<TopicMessage> | undefined
-	for await (let batch of reader.read({ waitMs: 1000 })) {
+	for await (let batch of reader.read({ batchWindowMs: 1000 })) {
 		observedBatch = batch
 		break
 	}

@@ -19,6 +19,18 @@ let sql = query(driver)
 let rows = await sql`SELECT 1 AS one`
 ```
 
+### Temporal result conversion
+
+Configure result conversion when creating the client with `query(driver, { temporal: true })` or `new QueryClient(driver, { temporal: true })`.
+`query(client)` inherits that setting, which applies to buffered and streamed results and recursively to nested values.
+It is a client option, not a chainable query method, and does not affect parameter inference.
+
+The application must provide `globalThis.Temporal` before enabling this option; the SDK does not bundle or install a polyfill.
+Runtimes with native Temporal need no setup; on Node.js 22/24, the application can install `temporal-polyfill` and import `temporal-polyfill/global` at startup.
+The client throws during construction if Temporal is unavailable.
+Raw results bypass conversion, and TzDate/TzDate32 remain SDK Values in both modes.
+See the [value package's setup, input rules and result mapping](https://github.com/ydb-platform/ydb-js-sdk/tree/main/packages/value#temporal-setup).
+
 ### Result sets
 
 `session.execute()` returns a `QueryResult<T>` object with `resultSets`, `stats` and `metadata`.
@@ -28,7 +40,7 @@ The type argument is a tuple of row types, with one entry per result set; it doe
 Streaming keeps its row type argument: `session.stream<Row>()` yields parts with `rows`, `columns`, `truncated` and `resultSetIndex` inside the retry callback.
 
 ```ts
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient } from '@ydbjs/query'
 
 type UserRow = { id: bigint }
 type CountRow = { count: bigint }
@@ -70,15 +82,15 @@ console.log(
   - mode: StatsMode.<...> from `@ydbjs/api/query` (e.g., StatsMode.FULL).
 
 - `values()` and `raw()` — result formats:
-  - Default: array of objects `{ columnName: value }`.
-  - `values()`: array of arrays in column order.
-  - `raw()`: return protobuf `Ydb.Value` cells. The column types are available through `session.execute()` in `result.resultSets[0].columns`.
+  - Default: each result set contains objects `{ columnName: value }`.
+  - `values()`: each result set contains row arrays in column order.
+  - `raw()`: return protobuf `Ydb.Value` cells from `@ydbjs/api/value` without converting to JS. These cells do not include their type; use `QueryClient` result-set `columns` when the schema is needed.
 
 - `syntax(mode)` — text syntax (default `YQL_V1`).
 
 - `pool(poolId)` — target pool (if configured server‑side by YDB Query services).
 
-- `parameter(name, value)` / `param(name, value)` — bind a typed YDB Value by name. Pass `undefined` to remove the binding.
+- `parameter(name, value)` / `param(name, value)` — bind a JavaScript value or an explicit YDB Value by name. Pass `undefined` to remove the binding.
 
 - `signal(abortSignal)` — merge an external AbortSignal.
 
@@ -111,9 +123,7 @@ Interpolations `${...}` are always parameterized and automatically converted thr
 - Named parameters:
 
 ```ts
-import { Int32 } from '@ydbjs/value/primitive'
-
-await sql`SELECT $id AS id`.parameter('id', new Int32(42))
+await sql`SELECT $id AS id`.parameter('id', 42)
 ```
 
 - Complex types (arrays, structs) and table parameters via `AS_TABLE(${arrayOfObjects})`.

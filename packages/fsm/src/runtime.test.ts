@@ -3,7 +3,7 @@
 import { createHook } from 'node:async_hooks'
 import { setImmediate, setTimeout as sleep } from 'node:timers/promises'
 
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 
 import { expect, test } from 'vitest'
 
@@ -89,7 +89,7 @@ test('close waits for a blocked effect and drains the accepted burst in FIFO ord
 	type Event = { type: 'block' } | { type: 'item'; value: number }
 	type Effect = { type: 'wait' }
 
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let values = Array.from({ length: 64 }, (_, index) => index)
 	await using machine = createMachineRuntime<
 		'ready',
@@ -153,9 +153,9 @@ test('queues reentrant events after a blocked burst and accepts a later drain', 
 	type Event = { type: 'block' } | { type: 'item'; value: number }
 	type Effect = { type: 'wait' }
 
-	let gate = withResolvers<void>()
-	let reentrantProcessed = withResolvers<void>()
-	let laterProcessed = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let reentrantProcessed = Promise.withResolvers<void>()
+	let laterProcessed = Promise.withResolvers<void>()
 	let values = Array.from({ length: 32 }, (_, index) => index)
 	await using machine = createMachineRuntime<
 		'ready',
@@ -216,7 +216,7 @@ test('drops a queued burst when its blocked effect rejects', async (tc) => {
 	type Event = { type: 'block' } | { type: 'item'; value: number }
 	type Effect = { type: 'wait' }
 
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let reason = new Error('blocked effect failed')
 	await using machine = createMachineRuntime<
 		'ready',
@@ -272,8 +272,8 @@ test('drops a queued burst when its blocked effect rejects', async (tc) => {
 test('preserves FIFO across large bursts, reentrant tails, and subsequent drains', async (tc) => {
 	type Event = { type: 'block' } | { type: 'item'; value: number }
 	type Effect = { type: 'wait' }
-	let gate = withResolvers<void>()
-	let drained = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let drained = Promise.withResolvers<void>()
 	await using machine = createMachineRuntime<
 		'ready',
 		{ seen: number[]; reentrantAt: number; tail: number },
@@ -304,8 +304,8 @@ test('preserves FIFO across large bursts, reentrant tails, and subsequent drains
 	try {
 		let offset = 0
 		for (let count of [4096, 16384, 65536]) {
-			gate = withResolvers<void>()
-			drained = withResolvers<void>()
+			gate = Promise.withResolvers<void>()
+			drained = Promise.withResolvers<void>()
 			machine.ctx.reentrantAt = offset + Math.floor(count / 2)
 			machine.ctx.tail = offset + count
 			machine.dispatch({ type: 'block' })
@@ -325,9 +325,9 @@ test('preserves FIFO across large bursts, reentrant tails, and subsequent drains
 test('destroy discards the remaining tail after a large burst partially drains', async (tc) => {
 	type Event = { type: 'block' } | { type: 'item'; value: number }
 	type Effect = { type: 'wait'; checkpoint: boolean }
-	let gate = withResolvers<void>()
-	let checkpoint = withResolvers<void>()
-	let checkpointEntered = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let checkpoint = Promise.withResolvers<void>()
+	let checkpointEntered = Promise.withResolvers<void>()
 	await using machine = createMachineRuntime<
 		'ready',
 		{ processed: number },
@@ -383,9 +383,9 @@ test('destroy discards the remaining tail after a large burst partially drains',
 test('releases a consumed event while a later effect blocks the remaining queue', async (tc) => {
 	type Event = { type: 'block'; checkpoint: boolean } | { type: 'item'; payload?: Uint8Array }
 	type Effect = { type: 'wait'; checkpoint: boolean }
-	let gate = withResolvers<void>()
-	let checkpoint = withResolvers<void>()
-	let checkpointEntered = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let checkpoint = Promise.withResolvers<void>()
+	let checkpointEntered = Promise.withResolvers<void>()
 	let collected = false
 	let registry = new FinalizationRegistry<void>(() => {
 		collected = true
@@ -481,7 +481,7 @@ test.skipIf(Boolean(process.versions.bun))(
 
 		type Event = { type: 'block' } | { type: 'item' }
 		type Effect = { type: 'wait' }
-		let gate = withResolvers<void>()
+		let gate = Promise.withResolvers<void>()
 		await using machine = createMachineRuntime<
 			'ready',
 			{ processed: number },
@@ -506,7 +506,7 @@ test.skipIf(Boolean(process.versions.bun))(
 		try {
 			let processed = 0
 			for (let round = 0; round < 3; round++) {
-				gate = withResolvers<void>()
+				gate = Promise.withResolvers<void>()
 				machine.dispatch({ type: 'block' })
 				let single = countPromiseResources(() => {
 					machine.dispatch({ type: 'item' })
@@ -1021,7 +1021,7 @@ test('external close during in-flight drain delivers tail outputs then seals onc
 	// close() must wait for a suspended effect, drain the tail events queued behind
 	// it, deliver their outputs, then seal. The drain's finally and close()'s own
 	// seal race — both must be no-op-idempotent.
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let machine = makeLifecycleMachine()
 	machine.ctx.gate = gate.promise
 
@@ -1061,7 +1061,7 @@ test('destroy during suspended drain drops tail and ends stream gracefully', asy
 	// queued events, delivers outputs emitted BEFORE the destroy, ends the iterator
 	// without throwing (graceful, not faulted), and the drain-finally's seal guard
 	// holds — no double-terminal.
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let machine = makeLifecycleMachine()
 	machine.ctx.gate = gate.promise
 
@@ -1098,7 +1098,7 @@ test('destroy during suspended drain drops tail and ends stream gracefully', asy
 test('ingest source items after close never leak past the seal', async () => {
 	// Ingest racing close: items already ingested before close are delivered, items
 	// produced after close never become events, the machine seals cleanly.
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let machine = makeLifecycleMachine()
 
 	async function* source(): AsyncGenerator<number> {
@@ -1135,7 +1135,7 @@ test('close waiting on drain resolves after destroy without hanging', async () =
 	// close() parked on a suspended drain when destroy() fires: destroy resolves
 	// immediately, the drain loop bails on resume, its finally resolves the deferred
 	// close() is awaiting (no lost wakeup), and close() returns without re-sealing.
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let machine = makeLifecycleMachine()
 	machine.ctx.gate = gate.promise
 
@@ -1303,7 +1303,7 @@ test('resolves external close racing a final transition after a single seal', as
 	// `final` applies first, the external close() parks on the in-flight drain and
 	// resolves only after the machine sealed — both paths converge on exactly one
 	// seal, first reason wins.
-	let gate = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
 	let machine = makeLifecycleMachine()
 	machine.ctx.gate = gate.promise
 
@@ -1385,7 +1385,7 @@ test('ignores dispatch from a detached closure after destroy', async () => {
 	type Ev = { type: 'go' } | { type: 'late' }
 	type Fx = { type: 'fx.detach' }
 
-	let lateDispatched = withResolvers<void>()
+	let lateDispatched = Promise.withResolvers<void>()
 
 	let machine = createMachineRuntime<'s', object, object, Ev, Fx, string>({
 		initialState: 's',

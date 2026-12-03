@@ -2,11 +2,12 @@
 
 Читать на английском: [README.md](README.md)
 
-`@ydbjs/query` — высокоуровневый, типобезопасный клиент для выполнения YQL‑запросов и управления транзакциями в YDB. Поддерживает теговый шаблонный синтаксис, автоматическое связывание параметров, хелперы транзакций и глубокую интеграцию с типовой системой YDB.
+`@ydbjs/query` предоставляет теговый API и клиент для выполнения YQL строкой и управления транзакциями в YDB. Они используют общее преобразование параметров, пул сессий и обработку повторов.
 
 ## Возможности
 
 - Теговый шаблонный синтаксис для YQL
+- SQL строкой и потоковое чтение внутри явных retry callback
 - Типобезопасное связывание параметров (включая сложные/вложенные типы)
 - Транзакции с настройками изоляции и идемпотентности
 - Несколько результирующих наборов и стриминг
@@ -21,10 +22,11 @@ npm install @ydbjs/core @ydbjs/query
 
 ## Как это работает
 
-- **Query‑клиент**: создайте клиент `query(driver)`. Он возвращает теговую функцию для YQL и хелперы транзакций.
+- **Теговые запросы**: `query(driver)` возвращает теговую функцию для YQL с автоматическим связыванием параметров и методами работы с транзакциями.
+- **Клиент для SQL строкой**: `new QueryClient(driver)` предоставляет `retrySession(options, callback)` и `retryTransaction(options, callback)`. Настройки можно опустить; callback всегда передаётся последним. Он получает сессию или транзакцию и сигнал отмены текущей попытки. `query(client)` добавляет теговый интерфейс с общим пулом и жизненным циклом.
 - **Пул сессий**: сессии автоматически переиспользуются между запросами и транзакциями (размер пула по умолчанию: 50). Настройка: `query(driver, { poolOptions: { maxSize: 100 } })`.
 - **Сессии и транзакции**: управление жизненным циклом выполняется автоматически. Можно запускать одиночные запросы или объединять несколько запросов в транзакцию через `begin`/`transaction`.
-- **Параметры.** Для интерполяции тегового SQL, `session.execute()` и `session.stream()` подходят обычные значения JavaScript. Для `.parameter()` или `.param()` в v6 передайте типизированный YDB Value, например `new Int32(42)`.
+- **Параметры.** В шаблон, в `.parameter()` (или `.param()`) и в объект параметров для `execute()` или `stream()` можно передавать обычные значения JavaScript. SDK сам определяет их типы YDB. Если запросу нужен конкретный тип YDB, используйте соответствующий класс из SDK.
 - **Безопасность типов**: все значения конвертируются с помощью `@ydbjs/value`. Сложные и вложенные типы обрабатываются автоматически.
 - **Результаты**: YDB может возвращать несколько наборов результатов за один запрос.
 - **Статистика**: используйте `.withStats()` или `.stats()` для доступа к статистике выполнения.
@@ -33,11 +35,11 @@ npm install @ydbjs/core @ydbjs/query
 
 ### SQL строкой, поток и повтор callback
 
-В v6 класс `QueryClient` доступен из `@ydbjs/query/client`. Его методы запуска — `retrySession(options, callback)` и `retryTransaction(options, callback)`, либо `retrySession(callback)` и `retryTransaction(callback)` с настройками по умолчанию. Callback всегда передаётся последним. Также доступны `close()`, `destroy()` и structured disposal. Callback получает `(session, signal)` для текущей попытки. У корневого клиента нет методов `execute()`, `stream()`, `do()` и `transaction()`.
+В V7 класс `QueryClient` экспортируется из `@ydbjs/query`. Его методы запуска — `retrySession(options, callback)` и `retryTransaction(options, callback)`, либо `retrySession(callback)` и `retryTransaction(callback)` с настройками по умолчанию. Callback всегда передаётся последним. Также доступны `close()`, `destroy()` и structured disposal. Callback получает `(session, signal)` для текущей попытки. У корневого клиента нет методов `execute()`, `stream()`, `do()` и `transaction()`.
 
 `session.execute()` принимает SQL строкой без изменений, именованные параметры и настройки запроса, накапливает ответ и возвращает `{ resultSets, stats, metadata }`. `session.stream()` возвращает части ответа. Если в базе не включены неявные типы параметров, объявляйте их через YQL `DECLARE`.
 
-В корне `@ydbjs/query` имя `QueryClient` обозначает тип SQL-тега. `query(driver)` и `query(client)` предоставляют удобный теговый API с методами `sql.do()`, `sql.begin()` и `sql.transaction()`. `query(client)` использует тот же пул и жизненный цикл, что и переданный клиент.
+Прежний callable-тип называется `SQLClient`. `query(driver)` и `query(client)` предоставляют удобный теговый API с методами `sql.do()`, `sql.begin()` и `sql.transaction()`. `query(client)` использует тот же пул и жизненный цикл, что и переданный клиент.
 
 `client.driver` возвращает драйвер, переданный в конструктор. За него отвечает вызывающий код. Закрывайте драйвер после всех клиентов, которые его используют.
 
@@ -47,8 +49,7 @@ npm install @ydbjs/core @ydbjs/query
 Самостоятельный запрос с тегом `sql` один раз кодирует текст, настройки и параметры при первом запуске, до ожидания сессии. Автоматические повторы используют эти закрытые от вызывающего кода байты и добавляют текущий ID сессии. Повтор получает исходный текст, типы и значения, даже если вызывающий код изменил `Buffer`, содержимое `Value` или заменил параметр у объекта запроса. Внутри `sql.do()` и `sql.begin()` повторяется весь пользовательский callback, который может создать новый запрос.
 
 ```ts
-import { query } from '@ydbjs/query'
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient, query } from '@ydbjs/query'
 
 type Row = { id: bigint }
 
@@ -99,11 +100,13 @@ let result = await client.retryTransaction(
 
 `beforeCommit()` вызывается перед RPC commit, в том числе для подготовки операций Topic. Старое имя `onCommit()` сохранено для совместимости. Ошибка `onClose()` после подтверждённого commit не запускает транзакцию заново. Аргумент `committed: false` означает отсутствие подтверждения commit, а не доказанный rollback при неизвестном исходе.
 
-Ошибка cleanup после подтверждённого commit возвращается как `TransactionCompletionError` с `committed: true`; исходная ошибка доступна через `cause`. Такой результат не повторяется даже внешним SDK-ретраером.
+Ошибка cleanup после подтверждённого commit возвращается как `TransactionCompletionError` с `committed: true`; исходная ошибка доступна через `cause`. Такой результат не повторяется даже внешним SDK-ретраером. В V7 сравнение ошибки close-hook по идентичности нужно перенести на `cause`.
 
 Отмена прекращает ожидание пользовательских hooks, даже если они игнорируют сигнал; RPC rollback получает отдельный ограниченный бюджет. Если commit уже подтверждён, отмена тоже возвращается через `TransactionCompletionError`. Остальные причины отмены сохраняются без изменения, кроме ошибок БД или сессии, допускающих повтор: они оборачиваются в `AbortError` с исходной причиной в `cause`, чтобы внешний ретраер не повторил отменённый callback.
 
 Одна FSM на пул управляет приёмом операций, созданием и выдачей сессий, очередью и закрытием. Во временных объектах запросов FSM нет; контроллер отмены создаётся при запуске или явной отмене. Исход транзакции и границы повтора callback остаются в executor.
+
+Выбор границ повтора и владения ресурсами разобран в [английском описании](README.md#ownership-and-retry-boundaries), со ссылками на другие SDK. [Демонстрация](../../examples/query-clients/src/demo.ts) использует raw-клиент и теговый API с общим пулом. [Измеритель памяти](../../examples/query-clients/src/memory.ts) читает поток внутри `retrySession()` и поддерживает результаты от 1 строки до 4 GiB, включая медленного потребителя; принудительный GC вызывается только после чтения. [Примеры запуска](README.md#examples) используют собранные файлы напрямую и локальную YDB; там же приведены ссылки на проверенные инварианты `ydbd`.
 
 ### Быстрый старт
 
@@ -121,6 +124,8 @@ console.log(resultSets) // [ [ { sum: 2 } ] ]
 
 ### Параметризованные запросы
 
+Тег `sql` подставляет в текст запроса имена параметров (`$p0`, `$p1`, …). Значение и тип YDB каждого параметра SDK передаёт отдельно от текста запроса. В V7 тег больше не добавляет `DECLARE`. В YDB 26.3.1.20 запросы с неявными типами параметров входят в [тесты Query Service](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/kqp/ut/query/kqp_params_ut.cpp#L1196-L1228).
+
 ```ts
 const userId = 42n
 const userName = 'Alice'
@@ -130,12 +135,28 @@ await sql`
 `
 ```
 
-#### Именованные параметры и кастомные типы
+#### Именованные параметры
+
+Если имя параметра уже есть в тексте запроса, передайте значение по имени.
+
+```ts
+let id = 42n
+
+await sql`SELECT $id AS id`.parameter('id', id)
+```
+
+Если в базе отключены неявные типы параметров, добавьте `DECLARE $id AS Int64;` перед `SELECT`. В YDB 26.3.1.20 объявление нужно для `Null`, `EmptyList`, `EmptyDict` и контейнеров с типом элемента `Null`, например `List<Null>`. Если тип элемента известен, передайте отсутствующее значение как `Optional<T>`, а пустой список как `List<T>` с конкретным типом `T`. [Пустые значения](../value/README.md#empty-values)
+
+#### Как задать тип параметра явно
+
+Для JavaScript-значения типа `bigint` SDK выбирает `Int64`. Если нужно передать беззнаковое число выше верхней границы `Int64`, укажите `Uint64` явно.
 
 ```ts
 import { Uint64 } from '@ydbjs/value/primitive'
-const id = new Uint64(123n)
-await sql`SELECT * FROM users WHERE id = $id`.parameter('id', id)
+
+let id = new Uint64(2n ** 63n)
+
+await sql`SELECT ${id} AS id`
 ```
 
 #### Массивы, структуры и табличные параметры
@@ -168,7 +189,7 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 ```ts
 import { StatsMode } from '@ydbjs/api/query'
 // Несколько наборов результатов
-type Result = [{ id: number }, { count: bigint }]
+type Result = [{ id: number }, { count: number }]
 let [rows, [{ count }]] =
   await sql<Result>`SELECT id FROM users; SELECT COUNT(*) as count FROM users;`
 
@@ -203,16 +224,19 @@ await sql`SELECT * FROM users`
   .withStats(StatsMode.FULL)
 ```
 
-В `sql.begin()` и `sql.transaction()` задавайте изоляцию и идемпотентность на транзакции. Для отдельного запроса можно сократить таймаут и запросить статистику.
+Внутри `sql.begin()` / `sql.transaction()` методы `isolation()` и `idempotent()` не переопределяют настройки транзакции. `timeout()` отдельного запроса продолжает действовать в пределах оставшегося общего времени, а `withStats()` запрашивает статистику этого запроса.
 
 ### Конвертация значений и безопасность типов
 
-Все значения конвертируются с помощью `@ydbjs/value`. См. документацию `@ydbjs/value` по типам и правилам конвертации. Можно передавать нативные типы JS или использовать классы YDB для полного контроля.
+SDK преобразует значения JavaScript в параметры YDB. Например, обычный объект становится структурой `Struct`. [Соответствие типов](../value/README.md#infer-types-from-javascript)
 
 ```ts
-import { fromJs } from '@ydbjs/value'
-await sql`SELECT * FROM users WHERE meta = ${fromJs({ foo: 'bar' })}`
+let meta = { foo: 'bar' }
+
+await sql`SELECT * FROM users WHERE meta = ${meta}`
 ```
+
+Результаты с `Variant`, в том числе внутри контейнеров, доступны только в raw mode: `session.execute(text, parameters, { raw: true })` или `.raw()` у tagged SQL. Обычная конвертация отклоняет такие значения. Raw-ячейки сохраняют protobuf `Ydb.Value`, а наборы результатов `QueryClient` — схемы в `columns[].type`. SDK не предоставляет типизированные значения `Variant` и не определяет выбранную альтернативу по неоднозначным wire-данным.
 
 ## Статистика запросов
 
@@ -245,35 +269,29 @@ await sql`SELECT * FROM users ${unsafe('ORDER BY created_at DESC')}`
 
 Заметка по безопасности: identifier() лишь экранирует обратные кавычки и оборачивает имя в обратные кавычки. Не передавайте туда непроверенный ввод — используйте валидацию/allow‑list.
 
+При интерполяции и привязке по имени SDK передаёт значения отдельно от текста запроса. В JSON-объекте поля `type` и `encode` остаются обычными полями данных. Текст SQL, фрагменты для `unsafe()` и строковый разделитель для `join()` должны поступать из доверенного кода. Геттеры, прокси и пользовательские реализации `Value` могут выполнять код при преобразовании.
+
 ## Завершение клиента
 
 `close()` запрещает запуск новых запросов и транзакций, ждёт завершения уже принятых операций и освобождает их сессии. Текущие операции могут закончить retry и commit. `await using` вызывает `close()`.
 
 ```ts
-import { query } from '@ydbjs/query'
-import { QueryClient } from '@ydbjs/query/client'
-
-let client = new QueryClient(driver)
-let sql = query(client)
+let sql = query(driver)
 let statement = sql`SELECT 1 AS id`.execute()
-await client.close()
+await sql.close()
 let result = await statement
 ```
 
 `destroy()` немедленно отменяет запросы, транзакции и работу с сессиями, очищает пул и запрещает дальнейшее выполнение. `using` вызывает `destroy()`. Новые RPC rollback и DeleteSession при этом не отправляются: после отмены attach-стримов сессии очищает YDB. Уже запущенный пользовательский callback получает отменённый сигнал; его собственный асинхронный код должен учитывать этот сигнал.
 
 ```ts
-import { query } from '@ydbjs/query'
-import { QueryClient } from '@ydbjs/query/client'
-
-using client = new QueryClient(driver)
-let sql = query(client)
+using sql = query(driver)
 let statement = sql`SELECT 1 AS id`
 let result = statement.then(
   (rows) => rows,
   (error) => error
 )
-client.destroy()
+sql.destroy()
 await result
 ```
 

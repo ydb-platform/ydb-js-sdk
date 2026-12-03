@@ -2,8 +2,7 @@
 import { expect, inject, test } from 'vitest'
 import type { Value as WireValue } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query/client'
-import { query } from '@ydbjs/query'
+import { QueryClient, query } from '@ydbjs/query'
 import { Decimal, DecimalType } from '@ydbjs/value/decimal'
 
 type WireRow = { value: WireValue }

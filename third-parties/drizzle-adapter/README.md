@@ -20,7 +20,7 @@ The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.tea
 npm install @ydbjs/drizzle-adapter drizzle-orm
 ```
 
-Requires Node.js 20.19+ and `drizzle-orm@^0.45.2`.
+Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1` and `drizzle-orm@^0.45.2`.
 
 ## How It Works
 
@@ -252,7 +252,7 @@ await migrate(db, {
 
 Use `bytes()` for binary `String`, `text()` for `Utf8`.
 
-`date()`, `datetime()`, `timestamp()` and the `currentUtc*` helpers return JavaScript `Date` values. Date-only columns use UTC midnight. `interval()` returns a number of microseconds. A remote executor can supply these values as SDK wrappers or native JavaScript values.
+Date and time columns and `currentUtc*` helpers return JavaScript `Date` values, including when the supplied Query client uses `temporal: true`. Date-only columns use UTC midnight; timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`, and `interval64()` reads them as a `bigint`.
 
 ## Error Handling
 
@@ -270,7 +270,7 @@ Mapped errors carry non-enumerable `kind`, `retryable`, `statusCode`, and the or
 
 ## Limitations
 
-- ESM-only; Node.js 20.19+; no CommonJS build
+- ESM-only; Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`; no CommonJS build
 - Transactions are not nestable through the adapter — use one boundary per unit of work
 - `references()` is metadata for Drizzle relations; YDB does not enforce foreign keys
 - Unique indexes must be created with `CREATE TABLE`; adding one to an existing table is rejected by the DDL builder
@@ -283,7 +283,7 @@ Mapped errors carry non-enumerable `kind`, `retryable`, `statusCode`, and the or
 npm run build --workspace=@ydbjs/drizzle-adapter
 npm run test:unit --workspace=@ydbjs/drizzle-adapter
 npm run test:int --workspace=@ydbjs/drizzle-adapter   # requires Docker for ydbplatform/local-ydb
-npm run attw --workspace=@ydbjs/drizzle-adapter
+npx --yes -w @ydbjs/drizzle-adapter @arethetypeswrong/cli@0.18.5 --pack --profile esm-only
 npm run check:surface --workspace=@ydbjs/drizzle-adapter
 ```
 

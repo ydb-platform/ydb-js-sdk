@@ -2,7 +2,7 @@ import { channel } from 'node:diagnostics_channel'
 
 import { afterAll, expect, inject, test } from 'vitest'
 
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { Driver } from '@ydbjs/core'
 
 import { Session, SessionBusyError } from '../src/session.ts'
@@ -51,7 +51,7 @@ test('rejects new waiters once the wait queue hits the cap', async (tc) => {
 
 	let held = await pool.acquire(tc.signal)
 	let queued = channel('ydb:query.session.waiter.enqueued')
-	let full = withResolvers<void>()
+	let full = Promise.withResolvers<void>()
 	let count = 0
 	let onQueued = (event: unknown) => {
 		if ((event as { driver: unknown }).driver === driver.identity && ++count === 2)

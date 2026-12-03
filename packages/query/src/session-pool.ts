@@ -1,4 +1,3 @@
-import { withResolvers as deferred } from '@ydbjs/abortable'
 import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
@@ -127,7 +126,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 	#emergency = new AbortController()
 	#closedError = new SessionPoolClosedError()
 	#full = Symbol('pool full')
-	#shutdown: ReturnType<typeof deferred<void>> | undefined
+	#shutdown: ReturnType<typeof Promise.withResolvers<void>> | undefined
 
 	constructor(driver: Driver, options: SessionPoolOptions = {}) {
 		this.#driver = driver
@@ -221,7 +220,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 			this.signal.throwIfAborted()
 			signal?.throwIfAborted()
 			let request = this.#nextRequest++
-			let acquisition = deferred<SessionLease>()
+			let deferred = Promise.withResolvers<SessionLease>()
 			let onAbort = () =>
 				this.#machine.dispatch({ type: 'cancel', request, reason: signal!.reason })
 			let observed =
@@ -235,13 +234,13 @@ export class SessionPool implements AsyncDisposable, Disposable {
 			this.#requests.set(request, {
 				signal,
 				enter: observed ? AsyncLocalStorage.snapshot() : undefined,
-				resolve: acquisition.resolve,
-				reject: acquisition.reject,
+				resolve: deferred.resolve,
+				reject: deferred.reject,
 				detach: () => signal?.removeEventListener('abort', onAbort),
 			})
 			signal?.addEventListener('abort', onAbort, { once: true })
 			this.#machine.dispatch({ type: 'acquire', request })
-			return await acquisition.promise
+			return await deferred.promise
 		} catch (error) {
 			if (!signal?.aborted)
 				sessionAcquireFailedCh.publish({
@@ -267,14 +266,14 @@ export class SessionPool implements AsyncDisposable, Disposable {
 		if (this.#shutdown) return this.#shutdown.promise
 		// Reentrant diagnostics can request shutdown while the actor is applying effects.
 		// The promise is the synchronous admission fence until that queued event is reduced.
-		this.#shutdown = deferred<void>()
+		this.#shutdown = Promise.withResolvers<void>()
 		this.#machine.dispatch({ type: 'close' })
 		return this.#shutdown.promise
 	}
 
 	destroy(): void {
 		if (this.#emergency.signal.aborted) return
-		this.#shutdown ??= deferred<void>()
+		this.#shutdown ??= Promise.withResolvers<void>()
 		this.#emergency.abort(this.#closedError)
 		this.#stop.abort(this.#closedError)
 		this.#machine.dispatch({ type: 'destroy' })

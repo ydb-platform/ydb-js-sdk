@@ -2,7 +2,7 @@ import { EventEmitter, once } from 'node:events'
 import { FakeEmbeddings } from '@langchain/core/utils/testing'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
-import type { QueryClient } from '@ydbjs/query/client'
+import type { QueryClient } from '@ydbjs/query'
 import { expect, test } from 'vitest'
 
 import { YDBVectorStore } from './index.ts'

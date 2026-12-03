@@ -192,7 +192,7 @@ export class ServiceAccountCredentialsProvider extends CredentialsProvider {
 		}
 
 		if (this.#promise) {
-			return signal ? abortable(signal, this.#promise) : this.#promise
+			return abortable(signal, this.#promise)
 		}
 
 		if (this.#token && this.#token.expires_at <= now && !this.#expiredReported) {
@@ -209,7 +209,7 @@ export class ServiceAccountCredentialsProvider extends CredentialsProvider {
 			this.#promise = null
 		})
 
-		return signal ? abortable(signal, this.#promise) : this.#promise
+		return abortable(signal, this.#promise)
 	}
 
 	/**

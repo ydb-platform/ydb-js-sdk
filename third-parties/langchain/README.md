@@ -4,7 +4,7 @@
 
 ## Installation
 
-Requires Node.js `>=20.19.0`.
+Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 
 ```bash
 npm install @ydbjs/langchain @langchain/core
@@ -72,13 +72,11 @@ driver.close()
 
 ### Sharing a QueryClient
 
-Use `@ydbjs/query` 6.4 or later in the v6 line for the `@ydbjs/query/client` entry point.
-
 Pass `queryClient` to share an existing session pool across stores and application queries. The caller owns the shared client and its driver.
 
 ```typescript
 import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient } from '@ydbjs/query'
 import { YDBVectorStore } from '@ydbjs/langchain'
 import { OpenAIEmbeddings } from '@langchain/openai'
 
@@ -112,7 +110,7 @@ A successful `await store.drop()` consumes the initial drop option even on an un
 
 ### Inserting documents
 
-`addDocuments(documents, { ids })` and `addVectors(vectors, documents, { ids })` accept explicit IDs. `options.ids` takes precedence over `Document.id`. If neither is supplied, the store generates a UUID. The `ids` array must contain one non-empty string per document. The store checks `options.ids` before embedding or schema initialization.
+`addDocuments(documents, { ids })` and `addVectors(vectors, documents, { ids })` accept explicit IDs. `options.ids` takes precedence over `Document.id`. If neither is supplied, the store generates a UUID. The `ids` array must contain one non-empty string per document. IDs are validated before embedding or schema initialization.
 
 ```typescript
 await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
@@ -121,9 +119,9 @@ await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
 
 Inserting the same ID replaces the document (`UPSERT`). This also applies to IDs supplied by LangChain `index()` with a `RecordManager`.
 
-`addDocuments` calls the embedding model once with all input texts. `batchSize` limits the number of documents in each YDB write and defaults to 32. Batches run sequentially and commit separately. If a later batch fails, earlier writes remain. Supply stable IDs to reuse them when retrying a failed call.
+`batchSize` limits both embedding requests and YDB write batches; the default is 32 documents. Batches run sequentially and commit separately. If a later batch fails, earlier writes remain. Use stable IDs when retrying a failed call: generated UUIDs stay fixed across internal write retries, but a new call generates new UUIDs.
 
-For precomputed embeddings, `addVectors` and `similaritySearchVectorWithScore` accept `number[]` and `Float32Array` vectors. Both use the same YDB String encoding of little-endian Float32 coordinates followed by the format marker. Set `indexVectorDimension` to the dimension produced by your model when enabling a vector index.
+Embeddings must be non-empty, contain finite Float32 values, and have a consistent dimension within an ingestion call. With an index, ingestion and query vectors must match `indexVectorDimension`. Without an index, the store does not infer the dimension of existing rows; use a table with compatible embeddings when changing models.
 
 ### Metadata filtering
 

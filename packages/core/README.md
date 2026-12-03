@@ -1,6 +1,6 @@
 # @ydbjs/core
 
-The `@ydbjs/core` package provides the core driver and connection management for YDB in JavaScript/TypeScript. It is the foundation for all YDB client operations, handling connection pooling, service client creation, authentication, and middleware.
+The `@ydbjs/core` package provides the core driver and connection management for YDB in JavaScript/TypeScript. It is the foundation for all YDB client operations, handling connection pooling, service client creation, authentication, and HTTP/2 transport.
 
 ## Features
 
@@ -9,7 +9,7 @@ The `@ydbjs/core` package provides the core driver and connection management for
 - Pluggable authentication via `@ydbjs/auth` providers
 - Automatic endpoint discovery and failover
 - TypeScript support with type definitions
-- Compatible with Node.js and modern runtimes
+- Compatible with Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`
 
 ## Installation
 
@@ -20,10 +20,20 @@ npm install @ydbjs/core
 ## How It Works
 
 - **Driver**: The main entry point. Manages connections, endpoint discovery, and authentication.
-- **Connection Pool**: Maintains and balances gRPC channels to YDB endpoints.
+- **Connection Pool**: Maintains and balances HTTP/2 connections to YDB endpoints.
 - **Service Clients**: Use `driver.createClient(ServiceDefinition)` to get a typed client for any YDB gRPC service (from `@ydbjs/api`).
 - **Authentication**: Pass a credentials provider from `@ydbjs/auth` to the driver for static, token, anonymous, or cloud metadata authentication.
-- **Middleware**: Internal middleware handles metadata, authentication, and debugging.
+- **Metadata hooks**: Add tracing or application headers before the driver stamps its required headers and credentials.
+
+`Driver.createClient()` returns a typed asynchronous client: unary methods return a `Promise`, response streams return an `AsyncIterable`, and request streams accept an `AsyncIterable`. Pass `{ signal }` to cancel a call. Per-call options accept an absolute `deadline`, plain `metadata` records, and `onHeader` / `onTrailer` callbacks. RPC failures expose `RpcError.code`, `details`, and trailing `metadata` from `@ydbjs/grpc`.
+
+The driver owns connections. A service client's `close()` immediately cancels its active calls and token waits, discards buffered responses, and prevents new calls through that client. Other service clients and the driver's shared connections remain usable.
+
+For an endpoint absent from discovery, await `driver.createPinnedClient(service, { nodeId, endpoint, hard }, signal)`. It requires discovery to be enabled, waits for pin publication, and returns a disposable async client. `close()` or `[Symbol.dispose]()` releases that client's pin. Ordinary `createClient(service, nodeId)` and `createClient(service, { nodeId, hard })` remain synchronous.
+
+Register a synchronous `addMetadataHook(metadata => { ... })` before creating a driver to add tracing or application headers. The driver snapshots registrations at construction; disposing the registration affects future drivers. Caller metadata is copied, and authentication, database, application, and SDK headers are applied after hooks.
+
+Use `transportOptions` to configure keepalive intervals, connection and stream window sizes, and message byte limits. TLS configuration belongs in `secureOptions`; an explicit server name can be set through `transportOptions.tls.servername`.
 
 ## Usage
 
@@ -43,6 +53,29 @@ console.log(endpoints)
 driver.close()
 ```
 
+### Closing the driver
+
+`using driver = new Driver(...)` and `driver.close()` immediately cancel active RPCs and close all connections, with or without discovery. The driver has no asynchronous disposal or shutdown grace period.
+
+Declare topic readers and writers after the driver so their `await using` cleanup finishes before the driver's synchronous cleanup:
+
+```ts
+import { Driver } from '@ydbjs/core'
+import { createTopicWriter } from '@ydbjs/topic'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using writer = createTopicWriter(driver, {
+  topic: '/local/events',
+  producer: 'example',
+})
+
+writer.write(new TextEncoder().encode('hello'))
+```
+
+At scope exit, the writer first drains accepted messages and waits for acknowledgements under its own shutdown timeout. The driver then closes its connections. Readers likewise retain their graceful commit handling; closing the driver first cancels that work.
+
+Closing the Driver cancels local RPCs. A request already received by YDB may still complete; cancellation does not confirm that its server-side work was rolled back.
+
 ### Using Authentication Providers
 
 ```ts
@@ -61,13 +94,42 @@ await driver.ready()
 
 You can also use `AccessTokenCredentialsProvider`, `AnonymousCredentialsProvider`, or `MetadataCredentialsProvider` from `@ydbjs/auth`.
 
-### Closing the Driver
+### Token acquisition timeout
 
-Always close the driver when done to release resources:
+`ydb.sdk.token_timeout_ms` limits the time spent waiting for `credentialsProvider.getToken()` before each RPC (default 10000 ms). Values must be integers from 0 to 4294967295; zero leaves no time budget. Expiry rejects the call with `RpcError` and `Status.DEADLINE_EXCEEDED` without cancelling the provider's refresh. No RPC is sent after token acquisition fails or its wait times out.
+
+An earlier call deadline or caller cancellation takes precedence. The original absolute deadline still covers both authentication and the RPC; obtaining a token does not restart it. Driver calls `getToken()` without forwarding the RPC signal. Each caller owns only its wait: cancelling one RPC or closing its Driver does not interrupt a refresh shared with another caller. Providers bound their own network work independently. The `driver.token` getter follows the same wait timeout and is cancelled when its Driver closes.
 
 ```ts
-driver.close()
+using driver = new Driver(connectionString, {
+  credentialsProvider,
+  'ydb.sdk.token_timeout_ms': 1000,
+})
+
+let discovery = driver.createClient(DiscoveryServiceDefinition)
+await discovery.whoAmI({}, { deadline: Date.now() + 5000, signal })
 ```
+
+The call allows up to one second for credentials within the overall five-second budget.
+
+### Bridge (2DC) clusters
+
+On a bridge cluster, discovery reports a pile per endpoint. The driver routes only to
+endpoints whose pile is `PRIMARY`, `PROMOTED`, or `SYNCHRONIZED`; endpoints in any other
+pile state (and any pile absent from `pile_states`) are kept out of the normal routing
+tiers, used only as a last resort when every pile is unusable. To also keep traffic on
+the primary pile — falling back to the synchronized pile only when the primary has no
+available node — enable `ydb.sdk.prefer_primary_pile`:
+
+```ts
+const driver = new Driver('grpc://localhost:2136/local', {
+  'ydb.sdk.prefer_primary_pile': true,
+})
+```
+
+It is opt-in, soft (fallback preserved), and a no-op on a non-bridge cluster. In bridge
+mode it takes precedence over `ydb.sdk.locality_enabled` (a pile already maps to a
+datacenter, so the two are not combined).
 
 ## Observability via `node:diagnostics_channel`
 
@@ -84,12 +146,14 @@ All payloads share the same identity envelope, so multi-driver consumers can dis
 
 ```ts
 type DriverIdentity = {
-  address: string // host:port the driver was constructed with
-  port: number | undefined
   database: string // YDB database path
-  registeredAt: number // Date.now() at Driver construction
+  address: string // host the driver was constructed with
+  port?: number // port the driver was constructed with, if any
 }
 ```
+
+The identity object reference is stable for the driver's lifetime, so subscribers
+can use it directly as a `Map` / `WeakMap` key to attribute events per driver.
 
 Time values follow Node.js conventions:
 
@@ -109,29 +173,44 @@ Time values follow Node.js conventions:
 
 #### Discovery
 
-| Channel                          | Type    | Payload                                                                                                           |
-| -------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
-| `tracing:ydb:driver.discovery`   | tracing | `{ driver: DriverIdentity }`                                                                                      |
-| `ydb:driver.discovery.completed` | publish | `{ driver: DriverIdentity, addedCount: number, removedCount: number, totalCount: number, duration: number }` (ms) |
+| Channel                          | Type    | Payload                                                                                                                                                                                                 |
+| -------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tracing:ydb:driver.discovery`   | tracing | `{ driver: DriverIdentity }`                                                                                                                                                                            |
+| `ydb:driver.discovery.completed` | publish | `{ driver, addedCount, removedCount, totalCount, duration }` (ms) plus `selfLocation: string, piles: { name, status }[], primaryPile?: string` (topology roster; `piles` empty on a non-bridge cluster) |
 
 #### Connection pool
 
-All connection-pool channels carry `{ driver: DriverIdentity, nodeId: bigint, address: string, location: string }` plus the extra field listed below.
+All connection-pool channels carry `{ driver: DriverIdentity, nodeId: bigint, address: string, location: string, pile: string }` (`pile` is `''` on a non-bridge cluster) plus the extra field listed below.
 
 | Channel                              | Type    | Extra fields                                                      |
 | ------------------------------------ | ------- | ----------------------------------------------------------------- |
-| `ydb:driver.connection.added`        | publish | (none)                                                            |
-| `ydb:driver.connection.pessimized`   | publish | `until: number` — epoch ms when the pessimization window ends     |
+| `ydb:driver.connection.added`        | publish | (none) — also fired when a retired node reappears (revived)       |
+| `ydb:driver.connection.pessimized`   | publish | (none) — pessimization has no fixed timer                         |
 | `ydb:driver.connection.unpessimized` | publish | `duration: number` — ms the connection actually stayed pessimized |
 | `ydb:driver.connection.retired`      | publish | `reason: 'stale_active' \| 'stale_pessimized'`                    |
-| `ydb:driver.connection.removed`      | publish | `reason: 'replaced' \| 'idle' \| 'pool_close'`                    |
+| `ydb:driver.connection.removed`      | publish | `reason: 'idle' \| 'pool_close'`                                  |
 
 The pool exposes two distinct teardown events for connections:
 
-- `retired` — the connection was removed from active routing (e.g. its endpoint disappeared from discovery), but its gRPC channel is left open so in-flight streams can drain.
-- `removed` — the gRPC channel was physically closed. The `reason` field distinguishes whether it was a replacement, an idle teardown, or a pool shutdown.
+- `retired` — the connection was removed from active routing (its endpoint disappeared from discovery), but its gRPC channel is left open so in-flight streams can drain. A reappearing node revives the same channel and re-emits `connection.added`. A same-node address change re-dials silently: the old channel is dropped and the next RPC dials the new address — no `retired`/`removed` events fire, since the node identity is unchanged.
+- `removed` — the gRPC channel was physically closed. The `reason` field distinguishes an idle teardown (`idle`) from a pool shutdown (`pool_close`).
+
+`connection.added`/`retired`/`discovery.completed` for a discovery round are published inside the `tracing:ydb:driver.discovery` span, so trace subscribers see them as span events/attributes.
 
 A gauge of "alive channels" can be reconstructed from the delta between `connection.added` and `connection.removed`. A gauge of "routable connections" should also subtract `retired`. `@ydbjs/telemetry` does this with an in-memory `Map<DriverIdentity, ConnectionState>`.
+
+#### Bridge topology & pool stats
+
+Additional channels surface bridge (2DC) topology and an aggregate routing snapshot. All carry `{ driver: DriverIdentity }`.
+
+| Channel                             | Type    | Extra fields                                                                                                                                                                                   |
+| ----------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ydb:driver.connection.pool.opened` | publish | `config: { localityEnabled, preferPrimaryPile, degradedThreshold, discoveryIntervalMs, idleIntervalMs, retiredGraceMs }` — fired once at construction                                          |
+| `ydb:driver.connection.pool.stats`  | publish | `total, prefer, fallback, pessimized: number, piles: { name, status, nodes }[]` — emitted whenever routing changes                                                                             |
+| `ydb:driver.pile.changed`           | publish | `selfLocation, before: {name,status}[], after: {name,status}[], primaryBefore?, primaryAfter?: string` — fired only when the pile roster/statuses change (published inside the discovery span) |
+| `ydb:driver.pile.fallback`          | publish | `active: boolean, primaryPile?: string` — edge-triggered when `preferPrimaryPile` starts/stops serving from the SYNCHRONIZED fallback tier                                                     |
+
+`pool.opened` is the config baseline for a subscriber that attaches before the first round; `pool.stats` is the topology baseline for one that attaches mid-life (it re-emits on every routable-set change). On a non-bridge cluster `piles` is empty, `pile.changed` never fires, and `pile.fallback` never fires (it is gated on `preferPrimaryPile`).
 
 ### Subscribing
 

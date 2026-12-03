@@ -1,5 +1,5 @@
 import { create } from '@bufbuild/protobuf'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import {
 	type StreamReadMessage_CommitOffsetRequest,
@@ -8,11 +8,11 @@ import {
 	TopicServiceDefinition,
 } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
-import { createTopicTestServer } from './test-server.fixtures.ts'
+import { Server } from '@ydbjs/grpc'
 import { expect, test } from 'vitest'
 
 import type { TopicMessage } from '../message.ts'
-import { createTopicReader } from './reader.ts'
+import { createTopicReader } from './index.ts'
 import {
 	commitOffsetResponse,
 	initResponse,
@@ -49,20 +49,17 @@ function endPartitionSession(childPartitionIds: bigint[]) {
 
 test('declares autopartitioning support in the init request', async () => {
 	let requests = new Map<string, StreamReadMessage_InitRequest>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(input) {
-				for await (let { clientMessage } of input) {
-					if (clientMessage.case === 'initRequest') {
-						requests.set(clientMessage.value.consumer, clientMessage.value)
-						yield initResponse()
-					}
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(input) {
+			for await (let { clientMessage } of input) {
+				if (clientMessage.case === 'initRequest') {
+					requests.set(clientMessage.value.consumer, clientMessage.value)
+					yield initResponse()
 				}
-			},
-		}
-	)
+			}
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -82,37 +79,32 @@ test('declares autopartitioning support in the init request', async () => {
 
 test('keeps a split parent committable until its offsets are acked', async (tc) => {
 	let commits: StreamReadMessage_CommitOffsetRequest[] = []
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({ partitionSessionId: 1n, partitionId: 0n })
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						yield readResponse({
-							partitionSessionId: 1n,
-							messages: [0n, 1n, 2n].map((offset) => ({
-								offset,
-								seqNo: offset + 1n,
-								data: bytes(String(offset)),
-							})),
-						})
-						yield endPartitionSession([1n, 2n])
-					}
-					if (clientMessage.case === 'commitOffsetRequest') {
-						commits.push(clientMessage.value)
-						yield commitOffsetResponse([
-							{ partitionSessionId: 1n, committedOffset: 3n },
-						])
-					}
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({ partitionSessionId: 1n, partitionId: 0n })
 				}
-			},
-		}
-	)
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					yield readResponse({
+						partitionSessionId: 1n,
+						messages: [0n, 1n, 2n].map((offset) => ({
+							offset,
+							seqNo: offset + 1n,
+							data: bytes(String(offset)),
+						})),
+					})
+					yield endPartitionSession([1n, 2n])
+				}
+				if (clientMessage.case === 'commitOffsetRequest') {
+					commits.push(clientMessage.value)
+					yield commitOffsetResponse([{ partitionSessionId: 1n, committedOffset: 3n }])
+				}
+			}
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -136,38 +128,33 @@ test('keeps a split parent committable until its offsets are acked', async (tc) 
 })
 
 test('reads split children alongside the ended parent', async (tc) => {
-	let parentDelivered = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(requests, context) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({ partitionSessionId: 1n, partitionId: 0n })
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						let partitionSessionId = clientMessage.value.partitionSessionId
-						let payload =
-							partitionSessionId === 1n
-								? 'parent'
-								: `child-${partitionSessionId - 1n}`
-						yield readResponse({
-							partitionSessionId,
-							messages: [{ offset: 0n, seqNo: 1n, data: bytes(payload) }],
-						})
-						if (partitionSessionId === 1n) {
-							await abortable(context.signal, parentDelivered.promise)
-							yield endPartitionSession([1n, 2n])
-							yield startPartitionSession({ partitionSessionId: 2n, partitionId: 1n })
-							yield startPartitionSession({ partitionSessionId: 3n, partitionId: 2n })
-						}
+	let parentDelivered = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests, context) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({ partitionSessionId: 1n, partitionId: 0n })
+				}
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					let partitionSessionId = clientMessage.value.partitionSessionId
+					let payload =
+						partitionSessionId === 1n ? 'parent' : `child-${partitionSessionId - 1n}`
+					yield readResponse({
+						partitionSessionId,
+						messages: [{ offset: 0n, seqNo: 1n, data: bytes(payload) }],
+					})
+					if (partitionSessionId === 1n) {
+						await abortable(context.signal, parentDelivered.promise)
+						yield endPartitionSession([1n, 2n])
+						yield startPartitionSession({ partitionSessionId: 2n, partitionId: 1n })
+						yield startPartitionSession({ partitionSessionId: 3n, partitionId: 2n })
 					}
 				}
-			},
-		}
-	)
+			}
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -198,45 +185,42 @@ test('reads split children alongside the ended parent', async (tc) => {
 
 test('delivers child data granted before the parent commit is acked', async (tc) => {
 	let commits: StreamReadMessage_CommitOffsetRequest[] = []
-	let childDelivered = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(requests, context) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({ partitionSessionId: 1n, partitionId: 0n })
-					}
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						let partitionSessionId = clientMessage.value.partitionSessionId
-						yield readResponse({
-							partitionSessionId,
-							messages: [
-								{
-									offset: 0n,
-									seqNo: 1n,
-									data: bytes(partitionSessionId === 1n ? 'parent' : 'child'),
-								},
-							],
-						})
-						if (partitionSessionId === 1n) yield endPartitionSession([1n])
-						else {
-							await abortable(context.signal, childDelivered.promise)
-							yield commitOffsetResponse([
-								{ partitionSessionId: 1n, committedOffset: 1n },
-							])
-						}
-					}
-					if (clientMessage.case === 'commitOffsetRequest') {
-						commits.push(clientMessage.value)
-						yield startPartitionSession({ partitionSessionId: 2n, partitionId: 1n })
+	let childDelivered = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests, context) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({ partitionSessionId: 1n, partitionId: 0n })
+				}
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					let partitionSessionId = clientMessage.value.partitionSessionId
+					yield readResponse({
+						partitionSessionId,
+						messages: [
+							{
+								offset: 0n,
+								seqNo: 1n,
+								data: bytes(partitionSessionId === 1n ? 'parent' : 'child'),
+							},
+						],
+					})
+					if (partitionSessionId === 1n) yield endPartitionSession([1n])
+					else {
+						await abortable(context.signal, childDelivered.promise)
+						yield commitOffsetResponse([
+							{ partitionSessionId: 1n, committedOffset: 1n },
+						])
 					}
 				}
-			},
-		}
-	)
+				if (clientMessage.case === 'commitOffsetRequest') {
+					commits.push(clientMessage.value)
+					yield startPartitionSession({ partitionSessionId: 2n, partitionId: 1n })
+				}
+			}
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
@@ -261,48 +245,41 @@ test('delivers child data granted before the parent commit is acked', async (tc)
 test('delivers a granted child after an ended parent is forcibly stopped', async (tc) => {
 	let grants: bigint[] = []
 	let commits: StreamReadMessage_CommitOffsetRequest[] = []
-	let parentStopped = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(
-		{ streamRead: TopicServiceDefinition.streamRead },
-		{
-			async *streamRead(requests) {
-				for await (let { clientMessage } of requests) {
-					if (clientMessage.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({ partitionSessionId: 1n, partitionId: 0n })
-					}
-					if (clientMessage.case === 'readRequest')
-						grants.push(clientMessage.value.bytesSize)
-					if (clientMessage.case === 'startPartitionSessionResponse') {
-						let partitionSessionId = clientMessage.value.partitionSessionId
-						yield readResponse({
-							partitionSessionId,
-							bytesSize: partitionSessionId === 1n ? 11n : 17n,
-							messages: [
-								{
-									offset: 0n,
-									seqNo: 1n,
-									data: bytes(partitionSessionId === 1n ? 'parent' : 'child'),
-								},
-							],
-						})
-						if (partitionSessionId === 1n) {
-							yield endPartitionSession([1n])
-							yield startPartitionSession({ partitionSessionId: 2n, partitionId: 1n })
-						} else
-							yield stopPartitionSession({ partitionSessionId: 1n, graceful: false })
-					}
-					if (clientMessage.case === 'commitOffsetRequest') {
-						commits.push(clientMessage.value)
-						yield commitOffsetResponse([
-							{ partitionSessionId: 2n, committedOffset: 1n },
-						])
-					}
+	let parentStopped = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage } of requests) {
+				if (clientMessage.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({ partitionSessionId: 1n, partitionId: 0n })
 				}
-			},
-		}
-	)
+				if (clientMessage.case === 'readRequest') grants.push(clientMessage.value.bytesSize)
+				if (clientMessage.case === 'startPartitionSessionResponse') {
+					let partitionSessionId = clientMessage.value.partitionSessionId
+					yield readResponse({
+						partitionSessionId,
+						bytesSize: partitionSessionId === 1n ? 11n : 17n,
+						messages: [
+							{
+								offset: 0n,
+								seqNo: 1n,
+								data: bytes(partitionSessionId === 1n ? 'parent' : 'child'),
+							},
+						],
+					})
+					if (partitionSessionId === 1n) {
+						yield endPartitionSession([1n])
+						yield startPartitionSession({ partitionSessionId: 2n, partitionId: 1n })
+					} else yield stopPartitionSession({ partitionSessionId: 1n, graceful: false })
+				}
+				if (clientMessage.case === 'commitOffsetRequest') {
+					commits.push(clientMessage.value)
+					yield commitOffsetResponse([{ partitionSessionId: 2n, committedOffset: 1n }])
+				}
+			}
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,

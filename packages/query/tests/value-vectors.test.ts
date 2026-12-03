@@ -1,7 +1,6 @@
 import { expect, inject, test } from 'vitest'
 import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query/client'
-import { query } from '@ydbjs/query'
+import { QueryClient, query } from '@ydbjs/query'
 import { BitVector, Float32Vector, Int8Vector, Uint8Vector } from '@ydbjs/value/vector'
 
 let cases = [

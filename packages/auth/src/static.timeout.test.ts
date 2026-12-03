@@ -1,9 +1,9 @@
 import { create } from '@bufbuild/protobuf'
 import { anyPack } from '@bufbuild/protobuf/wkt'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { AuthServiceDefinition, LoginResponseSchema, LoginResultSchema } from '@ydbjs/api/auth'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
-import { createServer } from 'nice-grpc'
+import { Server } from '@ydbjs/grpc'
 import { expect, test, vi } from 'vitest'
 
 import { StaticCredentialsProvider } from './static.ts'
@@ -24,18 +24,14 @@ function loginResponse(expiresIn = 600) {
 }
 
 test('allocates a provider timeout only when starting a login', async (tc) => {
-	let server = createServer()
-	tc.onTestFinished(() => server.forceShutdown())
+	using server = new Server()
 	let logins = 0
-	server.add(
-		{ login: AuthServiceDefinition.login },
-		{
-			async login() {
-				logins++
-				return loginResponse()
-			},
-		}
-	)
+	server.add(AuthServiceDefinition, {
+		async login() {
+			logins++
+			return loginResponse()
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	let provider = new StaticCredentialsProvider(
 		{ username: 'test', password: 'test' },
@@ -51,22 +47,18 @@ test('allocates a provider timeout only when starting a login', async (tc) => {
 })
 
 test('allocates one default timeout when concurrent calls share a refresh', async (tc) => {
-	let server = createServer()
-	tc.onTestFinished(() => server.forceShutdown())
-	let started = withResolvers<void>()
-	let release = withResolvers<void>()
+	using server = new Server()
+	let started = Promise.withResolvers<void>()
+	let release = Promise.withResolvers<void>()
 	let logins = 0
-	server.add(
-		{ login: AuthServiceDefinition.login },
-		{
-			async login(_request, context) {
-				logins++
-				started.resolve()
-				await abortable(context.signal, release.promise)
-				return loginResponse()
-			},
-		}
-	)
+	server.add(AuthServiceDefinition, {
+		async login(_request, context) {
+			logins++
+			started.resolve()
+			await abortable(context.signal, release.promise)
+			return loginResponse()
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	let provider = new StaticCredentialsProvider(
 		{ username: 'test', password: 'test' },
@@ -86,24 +78,20 @@ test('allocates one default timeout when concurrent calls share a refresh', asyn
 })
 
 test('keeps a background refresh independent of the caller signal', async (tc) => {
-	let server = createServer()
-	tc.onTestFinished(() => server.forceShutdown())
-	let started = withResolvers<void>()
-	let release = withResolvers<void>()
+	using server = new Server()
+	let started = Promise.withResolvers<void>()
+	let release = Promise.withResolvers<void>()
 	let logins = 0
-	server.add(
-		{ login: AuthServiceDefinition.login },
-		{
-			async login(_request, context) {
-				logins++
-				if (logins === 2) {
-					started.resolve()
-					await abortable(context.signal, release.promise)
-				}
-				return loginResponse(logins === 1 ? 90 : 600)
-			},
-		}
-	)
+	server.add(AuthServiceDefinition, {
+		async login(_request, context) {
+			logins++
+			if (logins === 2) {
+				started.resolve()
+				await abortable(context.signal, release.promise)
+			}
+			return loginResponse(logins === 1 ? 90 : 600)
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	let provider = new StaticCredentialsProvider(
 		{ username: 'test', password: 'test' },
@@ -128,22 +116,18 @@ test('keeps a background refresh independent of the caller signal', async (tc) =
 })
 
 test('cancels initiating and joining waits without cancelling the shared login', async (tc) => {
-	let server = createServer()
-	tc.onTestFinished(() => server.forceShutdown())
-	let started = withResolvers<AbortSignal>()
-	let release = withResolvers<void>()
+	using server = new Server()
+	let started = Promise.withResolvers<AbortSignal>()
+	let release = Promise.withResolvers<void>()
 	let logins = 0
-	server.add(
-		{ login: AuthServiceDefinition.login },
-		{
-			async login(_request, context) {
-				logins++
-				started.resolve(context.signal)
-				await abortable(context.signal, release.promise)
-				return loginResponse()
-			},
-		}
-	)
+	server.add(AuthServiceDefinition, {
+		async login(_request, context) {
+			logins++
+			started.resolve(context.signal)
+			await abortable(context.signal, release.promise)
+			return loginResponse()
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	let provider = new StaticCredentialsProvider(
 		{ username: 'test', password: 'test' },
@@ -173,19 +157,15 @@ test('cancels initiating and joining waits without cancelling the shared login',
 	expect(logins).toBe(1)
 })
 
-test('rejects an already cancelled token request without starting login', async (tc) => {
-	let server = createServer()
-	tc.onTestFinished(() => server.forceShutdown())
+test('rejects an already cancelled token request without starting login', async () => {
+	using server = new Server()
 	let logins = 0
-	server.add(
-		{ login: AuthServiceDefinition.login },
-		{
-			async login() {
-				logins++
-				return loginResponse()
-			},
-		}
-	)
+	server.add(AuthServiceDefinition, {
+		async login() {
+			logins++
+			return loginResponse()
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	let provider = new StaticCredentialsProvider(
 		{ username: 'test', password: 'test' },
@@ -200,21 +180,17 @@ test('rejects an already cancelled token request without starting login', async 
 })
 
 test('bounds a shared login by its own timeout after all callers cancel', async (tc) => {
-	let server = createServer()
-	tc.onTestFinished(() => server.forceShutdown())
-	let started = withResolvers<AbortSignal>()
+	using server = new Server()
+	let started = Promise.withResolvers<AbortSignal>()
 	let logins = 0
-	server.add(
-		{ login: AuthServiceDefinition.login },
-		{
-			async login(_request, context) {
-				logins++
-				started.resolve(context.signal)
-				await abortable(context.signal, new Promise<void>(() => {}))
-				return loginResponse()
-			},
-		}
-	)
+	server.add(AuthServiceDefinition, {
+		async login(_request, context) {
+			logins++
+			started.resolve(context.signal)
+			await abortable(context.signal, new Promise<void>(() => {}))
+			return loginResponse()
+		},
+	})
 	let port = await server.listen('127.0.0.1:0')
 	let provider = new StaticCredentialsProvider(
 		{ username: 'test', password: 'test' },

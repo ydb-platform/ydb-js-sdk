@@ -19,6 +19,14 @@ let sql = query(driver)
 let rows = await sql`SELECT 1 AS one`
 ```
 
+### Результаты в формате Temporal
+
+Включите преобразование при создании клиента через `query(driver, { temporal: true })` или `new QueryClient(driver, { temporal: true })`. Тег `query(client)` наследует настройку. Она действует на значения в обычных и потоковых результатах, в том числе внутри контейнеров. Вывод типов параметров остаётся прежним.
+
+Для этой настройки нужен `globalThis.Temporal`. В Node.js 22/24 установите `temporal-polyfill` и импортируйте `temporal-polyfill/global` при запуске приложения. В среде со встроенным Temporal этот шаг можно пропустить. Если Temporal недоступен, клиент выбросит ошибку при создании.
+
+В режиме `raw` SDK отдаёт значения в protobuf-формате. `TzDate` и `TzDate32` остаются значениями SDK в обоих режимах преобразования. Правила ввода и преобразования результатов приведены в [описании `@ydbjs/value`](https://github.com/ydb-platform/ydb-js-sdk/tree/main/packages/value#temporal-setup).
+
 ### Наборы результатов
 
 `session.execute()` возвращает объект `QueryResult<T>` с полями `resultSets`, `stats` и `metadata`.
@@ -28,7 +36,7 @@ Tagged SQL возвращает массив массивов строк; ста
 Для потока по-прежнему указывается тип одной строки: `session.stream<Row>()` выдаёт части с `rows`, `columns`, `truncated` и `resultSetIndex` внутри callback ретраера.
 
 ```ts
-import { QueryClient } from '@ydbjs/query/client'
+import { QueryClient } from '@ydbjs/query'
 
 type UserRow = { id: bigint }
 type CountRow = { count: bigint }
@@ -70,15 +78,15 @@ console.log(
   - mode: StatsMode.<...> из `@ydbjs/api/query` (например, StatsMode.FULL).
 
 - `values()` и `raw()` — форматы результата:
-  - По умолчанию: массив объектов `{ columnName: value }`.
-  - `values()`: массив массивов значений в порядке колонок.
-  - `raw()`: получить protobuf-значения `Ydb.Value`. Типы колонок доступны через `session.execute()` в `result.resultSets[0].columns`.
+  - По умолчанию: каждый набор содержит объекты `{ columnName: value }`.
+  - `values()`: каждый набор содержит строки в виде массивов значений в порядке колонок.
+  - `raw()`: вернуть protobuf-значения `Ydb.Value` без конвертации в JS. Их типы доступны в результате `QueryClient` через `result.resultSets[0].columns`.
 
 - `syntax(mode)` — синтаксис текста (по умолчанию `YQL_V1`).
 
 - `pool(poolId)` — назначение пула (если сконфигурирован на стороне YDB Query сервисов).
 
-- `parameter(name, value)` / `param(name, value)` — привязать типизированное значение YDB по имени. Передайте `undefined`, чтобы снять привязку.
+- `parameter(name, value)` / `param(name, value)` — привязать JS-значение или явный YDB Value по имени. Передайте `undefined`, чтобы удалить привязку.
 
 - `signal(abortSignal)` — подмешать внешний AbortSignal.
 
@@ -111,9 +119,7 @@ await q
 - Именованные параметры:
 
 ```ts
-import { Int32 } from '@ydbjs/value/primitive'
-
-await sql`SELECT $id AS id`.parameter('id', new Int32(42))
+await sql`SELECT $id AS id`.parameter('id', 42)
 ```
 
 - Комплексные типы (массивы, структуры) и табличные параметры через `AS_TABLE(${arrayOfObjects})`.

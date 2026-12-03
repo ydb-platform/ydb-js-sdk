@@ -1,15 +1,6 @@
-import { AnonymousCredentialsProvider } from '@ydbjs/auth/anonymous'
-import { AccessTokenCredentialsProvider } from '@ydbjs/auth/access-token'
-import {
-	createTopicTestServer,
-	readService,
-	transactionReadService,
-	waitForPeerCancellation,
-} from './test-server.fixtures.ts'
 import { create } from '@bufbuild/protobuf'
 import { DurationSchema, TimestampSchema } from '@bufbuild/protobuf/wkt'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
-import * as zlib from 'node:zlib'
 import { once } from 'node:events'
 
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
@@ -20,18 +11,19 @@ import {
 	StreamReadMessage_FromServerSchema,
 	type StreamReadMessage_InitRequest,
 	type StreamReadMessage_StartPartitionSessionResponse,
+	TopicServiceDefinition,
 	type UpdateOffsetsInTransactionRequest,
 	UpdateOffsetsInTransactionResponseSchema,
 } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { YDBError } from '@ydbjs/error'
-import { ServerError, Status } from 'nice-grpc'
+import { RpcError, Server, Status } from '@ydbjs/grpc'
 import { expect, test, vi } from 'vitest'
 
 import { ZSTD_CODEC } from '../codec.ts'
 import type { TopicMessage } from '../message.ts'
-import { TopicReader, createTopicReader } from './reader.ts'
+import { TopicReader, createTopicReader } from './index.ts'
 import {
 	commitOffsetResponse,
 	failureResponse,
@@ -77,9 +69,9 @@ test.for([0n, -1n])('rejects an unusable read-credit window of %s bytes', (maxBu
 })
 
 test('requests the full buffer as read credit after init', async () => {
-	let observed = withResolvers<{ consumer: string; bytes: bigint }>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let observed = Promise.withResolvers<{ consumer: string; bytes: bigint }>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			let consumer = ''
 			for await (let { clientMessage: request } of requests) {
@@ -92,7 +84,7 @@ test('requests the full buffer as read credit after init', async () => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -104,9 +96,9 @@ test('requests the full buffer as read credit after init', async () => {
 })
 
 test('acknowledges a started partition session with its id', async () => {
-	let started = withResolvers<bigint>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let started = Promise.withResolvers<bigint>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') yield initResponse()
@@ -117,7 +109,7 @@ test('acknowledges a started partition session with its id', async () => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -127,8 +119,8 @@ test('acknowledges a started partition session with its id', async () => {
 })
 
 test('surfaces decoded messages through read()', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -147,7 +139,7 @@ test('surfaces decoded messages through read()', async (tc) => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -160,9 +152,9 @@ test('surfaces decoded messages through read()', async (tc) => {
 })
 
 test('honors the deprecated waitMs alias for batchWindowMs', async (tc) => {
-	let ready = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let ready = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') yield initResponse()
@@ -170,7 +162,7 @@ test('honors the deprecated waitMs alias for batchWindowMs', async (tc) => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -184,10 +176,10 @@ test('honors the deprecated waitMs alias for batchWindowMs', async (tc) => {
 })
 
 test('resolves commit() when the server acknowledges the offset', async (tc) => {
-	let observed = withResolvers<StreamReadMessage_CommitOffsetRequest>()
-	let acknowledge = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let observed = Promise.withResolvers<StreamReadMessage_CommitOffsetRequest>()
+	let acknowledge = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -207,7 +199,7 @@ test('resolves commit() when the server acknowledges the offset', async (tc) => 
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -223,15 +215,15 @@ test('resolves commit() when the server acknowledges the offset', async (tc) => 
 
 test.for([
 	{ name: 'clean end', error: undefined },
-	{ name: 'server deadline', error: new ServerError(Status.DEADLINE_EXCEEDED, 'deadline') },
+	{ name: 'server deadline', error: new RpcError(Status.DEADLINE_EXCEEDED, 'deadline') },
 	{ name: 'server timeout', error: new YDBError(StatusIds_StatusCode.TIMEOUT, []) },
 	{ name: 'expired session', error: new YDBError(StatusIds_StatusCode.SESSION_EXPIRED, []) },
 	{ name: 'indeterminate result', error: new YDBError(StatusIds_StatusCode.UNDETERMINED, []) },
 ])('preserves the pending commit across $name', async ({ error }, tc) => {
 	let streams = 0
-	let resent = withResolvers<StreamReadMessage_CommitOffsetRequest>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let resent = Promise.withResolvers<StreamReadMessage_CommitOffsetRequest>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			let id = BigInt(++streams)
 			for await (let { clientMessage: request } of requests) {
@@ -264,7 +256,7 @@ test.for([
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -279,10 +271,10 @@ test.for([
 
 test('a tx reader binds offsets read across a reconnect to the transaction commit', async (tc) => {
 	let offsets: UpdateOffsetsInTransactionRequest[] = []
-	let reconnect = withResolvers<void>()
+	let reconnect = Promise.withResolvers<void>()
 	let streams = 0
-	using server = createTopicTestServer()
-	server.add(transactionReadService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			let id = BigInt(++streams)
 			for await (let { clientMessage: request } of requests) {
@@ -310,14 +302,14 @@ test('a tx reader binds offsets read across a reconnect to the transaction commi
 				}
 			}
 		},
-		async updateOffsetsInTransaction(request) {
+		updateOffsetsInTransaction(request) {
 			offsets.push(request)
 			return create(UpdateOffsetsInTransactionResponseSchema, {
 				operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
 			})
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -342,8 +334,8 @@ test('a tx reader binds offsets read across a reconnect to the transaction commi
 
 test('throws on a manual commit() from a tx reader', async (tc) => {
 	let commits: unknown[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -359,7 +351,7 @@ test('throws on a manual commit() from a tx reader', async (tc) => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -382,9 +374,9 @@ test('renders the tx distinction in the inspect tag', () => {
 test('reopens the stream after a transport drop', async () => {
 	let streams = 0
 	let firstSessionCount = 0
-	let reopened = withResolvers<string>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let reopened = Promise.withResolvers<string>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			let id = ++streams
 			for await (let { clientMessage: request } of requests) {
@@ -403,7 +395,7 @@ test('reopens the stream after a transport drop', async () => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -415,8 +407,8 @@ test('reopens the stream after a transport drop', async () => {
 })
 
 test('fails terminally on a non-retryable status and rejects the pending commit', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -433,7 +425,7 @@ test('fails terminally on a non-retryable status and rejects the pending commit'
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -446,8 +438,8 @@ test('fails terminally on a non-retryable status and rejects the pending commit'
 })
 
 test('read() throws the terminal error instead of ending cleanly', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') yield initResponse()
@@ -456,7 +448,7 @@ test('read() throws the terminal error instead of ending cleanly', async (tc) =>
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -473,9 +465,9 @@ test('read() throws the terminal error instead of ending cleanly', async (tc) =>
 
 test('retryOnSchemeError keeps reconnecting on SCHEME_ERROR instead of terminating', async () => {
 	let streams = 0
-	let started = withResolvers<bigint>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let started = Promise.withResolvers<bigint>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			let id = ++streams
 			for await (let { clientMessage: request } of requests) {
@@ -493,7 +485,7 @@ test('retryOnSchemeError keeps reconnecting on SCHEME_ERROR instead of terminati
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -509,9 +501,9 @@ test('retryOnSchemeError keeps reconnecting on SCHEME_ERROR instead of terminati
 
 test('replenishes read credit once the consumer drains a batch', async (tc) => {
 	let credits: bigint[] = []
-	let replenished = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let replenished = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -531,7 +523,7 @@ test('replenishes read credit once the consumer drains a batch', async (tc) => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -547,8 +539,8 @@ test('reports buffered bytes and publishes every change', async (tc) => {
 	using changes = capture<{ bufferedBytes: bigint; consumer: string; topics: string[] }>(
 		'ydb:topic.reader.buffer.changed'
 	)
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -564,7 +556,7 @@ test('reports buffered bytes and publishes every change', async (tc) => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -591,8 +583,8 @@ test('publishes session-started, partition-started, and committed diagnostics', 
 	using committed = capture<{ partitionId: bigint; committedOffset: bigint }>(
 		'ydb:topic.reader.committed'
 	)
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -609,7 +601,7 @@ test('publishes session-started, partition-started, and committed diagnostics', 
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -625,45 +617,40 @@ test('publishes session-started, partition-started, and committed diagnostics', 
 	expect(committed.payloads.at(-1)!.committedOffset).toBe(1n)
 })
 
-test.skipIf(!zlib.zstdCompressSync)(
-	'decodes a zstd-compressed batch delivered by the server',
-	async (tc) => {
-		let payload = bytes('zstd payload that must round-trip through decompression')
-		using server = createTopicTestServer()
-		server.add(readService, {
-			async *streamRead(requests) {
-				for await (let { clientMessage: request } of requests) {
-					if (request.case === 'initRequest') {
-						yield initResponse()
-						yield startPartitionSession({ partitionSessionId: 1n, partitionId: 10n })
-					}
-					if (request.case === 'startPartitionSessionResponse')
-						yield readResponse({
-							partitionSessionId: 1n,
-							codec: Codec.ZSTD,
-							messages: [
-								{ offset: 0n, seqNo: 1n, data: ZSTD_CODEC.compress(payload) },
-							],
-						})
+test('decodes a zstd-compressed batch delivered by the server', async (tc) => {
+	let payload = bytes('zstd payload that must round-trip through decompression')
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
+		async *streamRead(requests) {
+			for await (let { clientMessage: request } of requests) {
+				if (request.case === 'initRequest') {
+					yield initResponse()
+					yield startPartitionSession({ partitionSessionId: 1n, partitionId: 10n })
 				}
-			},
-		})
-		let port = await server.listen('127.0.0.1:0')
-		using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
-			'ydb.sdk.enable_discovery': false,
-		})
-		using reader = createTopicReader(driver, { topic: '/t', consumer: 'c' })
-		let [message] = await collect(reader, 1, tc.signal)
-		expect(text(message!.payload)).toBe(text(payload))
-		expect(message!.codec).toBe(Codec.ZSTD)
-	}
-)
+				if (request.case === 'startPartitionSessionResponse')
+					yield readResponse({
+						partitionSessionId: 1n,
+						codec: Codec.ZSTD,
+						messages: [{ offset: 0n, seqNo: 1n, data: ZSTD_CODEC.compress(payload) }],
+					})
+			}
+		},
+	})
+	let port = await server.listen()
+	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
+		'ydb.sdk.enable_discovery': false,
+	})
+	using reader = createTopicReader(driver, { topic: '/t', consumer: 'c' })
+	let [message] = await collect(reader, 1, tc.signal)
+	expect(text(message!.payload)).toBe(text(payload))
+	expect(message!.codec).toBe(Codec.ZSTD)
+})
 
 test('sends only well-formed offset ranges when a message is committed twice', async (tc) => {
 	let ranges: { start: bigint; end: bigint }[] = []
-	let ended = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let ended = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			try {
 				for await (let { clientMessage: request } of requests) {
@@ -694,7 +681,7 @@ test('sends only well-formed offset ranges when a message is committed twice', a
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -709,8 +696,8 @@ test('sends only well-formed offset ranges when a message is committed twice', a
 })
 
 test('resolves a pending commit covered by stop_partition committed_offset', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -731,7 +718,7 @@ test('resolves a pending commit covered by stop_partition committed_offset', asy
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -744,10 +731,10 @@ test('resolves a pending commit covered by stop_partition committed_offset', asy
 test('sends a commit issued during a graceful stop and completes the handoff', async (tc) => {
 	let commits: StreamReadMessage_FromClient['clientMessage'][] = []
 	let stopResponses = 0
-	let stopped = withResolvers<void>()
-	let stopRequested = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let stopped = Promise.withResolvers<void>()
+	let stopRequested = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -778,7 +765,7 @@ test('sends a commit issued during a graceful stop and completes the handoff', a
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -803,11 +790,11 @@ test('sends a commit issued during a graceful stop and completes the handoff', a
 
 test('drops buffered messages of a force-stopped partition and still releases their credit', async (tc) => {
 	let credits: bigint[] = []
-	let stop = withResolvers<void>()
-	let stopped = withResolvers<void>()
-	let replenished = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let stop = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
+	let replenished = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -833,7 +820,7 @@ test('drops buffered messages of a force-stopped partition and still releases th
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -857,10 +844,10 @@ test('drops buffered messages of a force-stopped partition and still releases th
 })
 
 test('rejects a commit for a batch yielded before its partition force-stopped', async (tc) => {
-	let stop = withResolvers<void>()
-	let stopped = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let stop = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -878,7 +865,7 @@ test('rejects a commit for a batch yielded before its partition force-stopped', 
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -898,8 +885,8 @@ test('rejects a commit for a batch yielded before its partition force-stopped', 
 
 test('invokes onPartitionSessionStop and keeps the reader alive on a force stop', async (tc) => {
 	let stops: bigint[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -919,7 +906,7 @@ test('invokes onPartitionSessionStop and keeps the reader alive on a force stop'
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -937,13 +924,13 @@ test('invokes onPartitionSessionStop and keeps the reader alive on a force stop'
 
 test('buffers a commit issued before the reconnected stream re-grants the partition', async (tc) => {
 	let streams = 0
-	let reconnect = withResolvers<void>()
-	let reconnected = withResolvers<void>()
-	let grant = withResolvers<void>()
+	let reconnect = Promise.withResolvers<void>()
+	let reconnected = Promise.withResolvers<void>()
+	let grant = Promise.withResolvers<void>()
 	let sent: StreamReadMessage_FromClient[] = []
-	let resent = withResolvers<bigint>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let resent = Promise.withResolvers<bigint>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			let id = BigInt(++streams)
 			for await (let message of requests) {
@@ -974,7 +961,7 @@ test('buffers a commit issued before the reconnected stream re-grants the partit
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -995,9 +982,9 @@ test('buffers a commit issued before the reconnected stream re-grants the partit
 })
 
 test('keeps the iterator alive past limit total messages (limit is a per-batch cap)', async (tc) => {
-	let more = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let more = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1021,7 +1008,7 @@ test('keeps the iterator alive past limit total messages (limit is a per-batch c
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1050,14 +1037,14 @@ test('keeps the iterator alive past limit total messages (limit is a per-batch c
 })
 
 test('throws a single-consumer error on a second concurrent read()', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests)
 				if (request.case === 'initRequest') yield initResponse()
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1071,8 +1058,8 @@ test('throws a single-consumer error on a second concurrent read()', async (tc) 
 })
 
 test('delivers a message with codec UNSPECIFIED as a raw payload', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1088,7 +1075,7 @@ test('delivers a message with codec UNSPECIFIED as a raw payload', async (tc) =>
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1098,8 +1085,8 @@ test('delivers a message with codec UNSPECIFIED as a raw payload', async (tc) =>
 })
 
 test('fails the reader with an actionable error on an unknown codec', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1117,7 +1104,7 @@ test('fails the reader with an actionable error on an unknown codec', async (tc)
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1140,8 +1127,8 @@ test('fails the reader with an actionable error on an unknown codec', async (tc)
 
 test('decodes with a custom codecMap entry for a non-built-in codec', async (tc) => {
 	let reverse = (payload: Uint8Array) => Uint8Array.from(payload).reverse()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1157,7 +1144,7 @@ test('decodes with a custom codecMap entry for a non-built-in codec', async (tc)
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1173,8 +1160,8 @@ test('decodes with a custom codecMap entry for a non-built-in codec', async (tc)
 })
 
 test('fails the reader with a contextual error on a corrupt payload', async (tc) => {
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1190,7 +1177,7 @@ test('fails the reader with a contextual error on a corrupt payload', async (tc)
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1212,9 +1199,9 @@ test('fails the reader with a contextual error on a corrupt payload', async (tc)
 
 test('keeps tx offset ranges isolated per partition under equal and lower redelivery', async (tc) => {
 	let offsets: UpdateOffsetsInTransactionRequest[] = []
-	let higher = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(transactionReadService, {
+	let higher = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			let started = 0
 			for await (let { clientMessage: request } of requests) {
@@ -1253,14 +1240,14 @@ test('keeps tx offset ranges isolated per partition under equal and lower redeli
 				}
 			}
 		},
-		async updateOffsetsInTransaction(request) {
+		updateOffsetsInTransaction(request) {
 			offsets.push(request)
 			return create(UpdateOffsetsInTransactionResponseSchema, {
 				operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
 			})
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1283,10 +1270,10 @@ test('keeps tx offset ranges isolated per partition under equal and lower redeli
 
 test('keeps the tx offset range monotonic when the server redelivers lower offsets after reconnect', async (tc) => {
 	let offsets: UpdateOffsetsInTransactionRequest[] = []
-	let reconnect = withResolvers<void>()
+	let reconnect = Promise.withResolvers<void>()
 	let streams = 0
-	using server = createTopicTestServer()
-	server.add(transactionReadService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			let id = BigInt(++streams)
 			for await (let { clientMessage: request } of requests) {
@@ -1309,14 +1296,14 @@ test('keeps the tx offset range monotonic when the server redelivers lower offse
 				}
 			}
 		},
-		async updateOffsetsInTransaction(request) {
+		updateOffsetsInTransaction(request) {
 			offsets.push(request)
 			return create(UpdateOffsetsInTransactionResponseSchema, {
 				operation: { ready: true, status: StatusIds_StatusCode.SUCCESS },
 			})
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1335,8 +1322,8 @@ test('keeps the tx offset range monotonic when the server redelivers lower offse
 test('re-sends a reconciled commit only after the start response on the new stream', async (tc) => {
 	let streams = 0
 	let received: StreamReadMessage_FromClient[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			let id = BigInt(++streams)
 			for await (let message of requests) {
@@ -1361,7 +1348,7 @@ test('re-sends a reconciled commit only after the start response on the new stre
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1381,12 +1368,12 @@ test('re-sends a reconciled commit only after the start response on the new stre
 })
 
 test('withholds the start response until the async hook resolves', async () => {
-	let gate = withResolvers<void>()
-	let entered = withResolvers<void>()
+	let gate = Promise.withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
 	let acknowledgments: StreamReadMessage_StartPartitionSessionResponse[] = []
-	let acknowledged = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let acknowledged = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1404,7 +1391,7 @@ test('withholds the start response until the async hook resolves', async () => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1431,10 +1418,10 @@ test('withholds the start response until the async hook resolves', async () => {
 test('keeps other partitions and destroy() working while a start hook hangs', async (tc) => {
 	let hung = 0
 	let started: bigint[] = []
-	let aborted = withResolvers<void>()
+	let aborted = Promise.withResolvers<void>()
 	let cancelled = false
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			context.signal.addEventListener(
 				'abort',
@@ -1460,10 +1447,9 @@ test('keeps other partitions and destroy() working while a start hook hangs', as
 				if (request.case === 'commitOffsetRequest')
 					yield commitOffsetResponse([{ partitionSessionId: 2n, committedOffset: 1n }])
 			}
-			await waitForPeerCancellation(context.signal)
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1489,8 +1475,8 @@ test('keeps other partitions and destroy() working while a start hook hangs', as
 
 test('sends the start response without offsets when the hook throws and keeps reading', async (tc) => {
 	let acknowledgments: StreamReadMessage_StartPartitionSessionResponse[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1511,7 +1497,7 @@ test('sends the start response without offsets when the hook throws and keeps re
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1530,9 +1516,9 @@ test('sends the start response without offsets when the hook throws and keeps re
 
 test('releases a response only after its final limit slice is yielded', async (tc) => {
 	let credits: bigint[] = []
-	let replenished = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let replenished = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1557,7 +1543,7 @@ test('releases a response only after its final limit slice is yielded', async (t
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1577,10 +1563,10 @@ test('releases a response only after its final limit slice is yielded', async (t
 })
 
 test('keeps blocking past a fully filtered chunk until a delivered chunk arrives', async (tc) => {
-	let deliver = withResolvers<void>()
-	let stopped = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let deliver = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1607,7 +1593,7 @@ test('keeps blocking past a fully filtered chunk until a delivered chunk arrives
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1631,10 +1617,10 @@ test('keeps blocking past a fully filtered chunk until a delivered chunk arrives
 })
 
 test('delivers buffered messages of an ended partition and commits them', async (tc) => {
-	let ended = withResolvers<void>()
+	let ended = Promise.withResolvers<void>()
 	let commitPartitionCounts: number[] = []
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1664,7 +1650,7 @@ test('delivers buffered messages of an ended partition and commits them', async 
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1686,11 +1672,11 @@ test('delivers buffered messages of an ended partition and commits them', async 
 })
 
 test('delivers buffered messages while a graceful stop waits on pending commits', async (tc) => {
-	let acknowledge = withResolvers<void>()
-	let stopped = withResolvers<void>()
+	let acknowledge = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	let stops = 0
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1718,7 +1704,7 @@ test('delivers buffered messages while a graceful stop waits on pending commits'
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1735,9 +1721,9 @@ test('delivers buffered messages while a graceful stop waits on pending commits'
 })
 
 test('sends a token refresh on the update interval', async () => {
-	let refreshed = withResolvers<string>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let refreshed = Promise.withResolvers<string>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') yield initResponse()
@@ -1745,10 +1731,10 @@ test('sends a token refresh on the update interval', async () => {
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
-		credentialsProvider: new AccessTokenCredentialsProvider({ token: 'current-token' }),
+		credentialsProvider: { getToken: () => Promise.resolve('current-token') },
 	})
 	using reader = createTopicReader(driver, {
 		topic: '/t',
@@ -1762,9 +1748,9 @@ test('sends a token refresh on the update interval', async () => {
 test('keeps refreshing the token on the new stream after a reconnect', async () => {
 	let streams = 0
 	let tokens: string[] = []
-	let refreshed = withResolvers<void>()
-	using server = createTopicTestServer()
-	server.add(readService, {
+	let refreshed = Promise.withResolvers<void>()
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			let id = ++streams
 			for await (let { clientMessage: request } of requests) {
@@ -1777,10 +1763,10 @@ test('keeps refreshing the token on the new stream after a reconnect', async () 
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
-		credentialsProvider: new AccessTokenCredentialsProvider({ token: 'current-token' }),
+		credentialsProvider: { getToken: () => Promise.resolve('current-token') },
 	})
 	using reader = createTopicReader(driver, {
 		topic: '/t',
@@ -1794,14 +1780,14 @@ test('keeps refreshing the token on the new stream after a reconnect', async () 
 })
 
 test('coalesces credential acquisition and refreshes without an ACK for the previous token', async () => {
-	let pending = withResolvers<string>()
-	let ready = withResolvers<void>()
-	let refreshed = withResolvers<void>()
+	let pending = Promise.withResolvers<string>()
+	let ready = Promise.withResolvers<void>()
+	let refreshed = Promise.withResolvers<void>()
 	let tokens: string[] = []
 	let refresh = vi.fn(() => pending.promise)
 	let refreshing = false
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			for await (let { clientMessage: request } of requests) {
 				if (request.case === 'initRequest') {
@@ -1816,12 +1802,12 @@ test('coalesces credential acquisition and refreshes without an ACK for the prev
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
-		credentialsProvider: Object.assign(new AnonymousCredentialsProvider(), {
+		credentialsProvider: {
 			getToken: () => (refreshing ? refresh() : Promise.resolve('initial-token')),
-		}),
+		},
 	})
 	using reader = createTopicReader(driver, {
 		topic: '/t',
@@ -1839,11 +1825,11 @@ test('coalesces credential acquisition and refreshes without an ACK for the prev
 })
 
 test('closes gracefully and aborts the underlying stream', async () => {
-	let ready = withResolvers<void>()
-	let aborted = withResolvers<void>()
+	let ready = Promise.withResolvers<void>()
+	let aborted = Promise.withResolvers<void>()
 	let cancelled = false
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			context.signal.addEventListener(
 				'abort',
@@ -1860,10 +1846,9 @@ test('closes gracefully and aborts the underlying stream', async () => {
 				}
 				if (request.case === 'startPartitionSessionResponse') ready.resolve()
 			}
-			await waitForPeerCancellation(context.signal)
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1875,12 +1860,12 @@ test('closes gracefully and aborts the underlying stream', async () => {
 })
 
 test('waits for pending commit acknowledgements during async disposal', async (tc) => {
-	let requested = withResolvers<void>()
-	let acknowledge = withResolvers<void>()
-	let aborted = withResolvers<void>()
+	let requested = Promise.withResolvers<void>()
+	let acknowledge = Promise.withResolvers<void>()
+	let aborted = Promise.withResolvers<void>()
 	let cancelled = false
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests, context) {
 			context.signal.addEventListener(
 				'abort',
@@ -1906,10 +1891,9 @@ test('waits for pending commit acknowledgements during async disposal', async (t
 					yield commitOffsetResponse([{ partitionSessionId: 1n, committedOffset: 1n }])
 				}
 			}
-			await waitForPeerCancellation(context.signal)
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})
@@ -1932,10 +1916,10 @@ test('waits for pending commit acknowledgements during async disposal', async (t
 
 test('keeps the configured source filters when caller-owned options change', async () => {
 	let initializations: StreamReadMessage_InitRequest[] = []
-	let reopened = withResolvers<void>()
+	let reopened = Promise.withResolvers<void>()
 	let streams = 0
-	using server = createTopicTestServer()
-	server.add(readService, {
+	using server = new Server()
+	server.add(TopicServiceDefinition, {
 		async *streamRead(requests) {
 			let id = ++streams
 			for await (let { clientMessage: request } of requests) {
@@ -1948,7 +1932,7 @@ test('keeps the configured source filters when caller-owned options change', asy
 			}
 		},
 	})
-	let port = await server.listen('127.0.0.1:0')
+	let port = await server.listen()
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.enable_discovery': false,
 	})

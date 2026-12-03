@@ -1,11 +1,6 @@
-import {
-	createTopicTestServer,
-	waitForPeerCancellation,
-	writeService,
-} from '../reader/test-server.fixtures.ts'
 import { create } from '@bufbuild/protobuf'
 import { anyPack } from '@bufbuild/protobuf/wkt'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { DiscoveryServiceDefinition, ListEndpointsResultSchema } from '@ydbjs/api/discovery'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import {
@@ -14,7 +9,7 @@ import {
 	TopicServiceDefinition,
 } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
-
+import { Server } from '@ydbjs/grpc'
 import { expect, test, vi } from 'vitest'
 
 import { initResponse } from './writer.fixtures.ts'
@@ -28,27 +23,24 @@ test.for([
 ])(
 	'preserves the $failure reason during completion-hook reentry (graceful close: $graceful)',
 	async ({ graceful, failure }, tc) => {
-		let received = withResolvers<AbortSignal>()
+		let received = Promise.withResolvers<AbortSignal>()
 		let port = 0
-		using server = createTopicTestServer()
-		server.add(
-			{ listEndpoints: DiscoveryServiceDefinition.listEndpoints },
-			{
-				async listEndpoints() {
-					let result = create(ListEndpointsResultSchema, {
-						endpoints: [{ nodeId: 1, address: '127.0.0.1', port }],
-					})
-					return {
-						operation: {
-							ready: true,
-							status: StatusIds_StatusCode.SUCCESS,
-							result: anyPack(ListEndpointsResultSchema, result),
-						},
-					}
-				},
-			}
-		)
-		server.add(writeService, {
+		using server = new Server()
+		server.add(DiscoveryServiceDefinition, {
+			listEndpoints() {
+				let result = create(ListEndpointsResultSchema, {
+					endpoints: [{ nodeId: 1, address: '127.0.0.1', port }],
+				})
+				return {
+					operation: {
+						ready: true,
+						status: StatusIds_StatusCode.SUCCESS,
+						result: anyPack(ListEndpointsResultSchema, result),
+					},
+				}
+			},
+		})
+		server.add(TopicServiceDefinition, {
 			async *streamWrite(requests, context) {
 				for await (let request of requests) {
 					if (request.clientMessage.case === 'initRequest') {
@@ -57,7 +49,6 @@ test.for([
 						received.resolve(context.signal)
 					}
 				}
-				await waitForPeerCancellation(context.signal)
 			},
 		})
 		port = await server.listen('127.0.0.1:0')
@@ -100,7 +91,7 @@ test.for([
 			stopped = writer.flush(tc.signal).catch((error: unknown) => error)
 		}
 
-		await expect.poll(() => completions).toBe(1)
+		expect(completions).toBe(1)
 		let stoppedError = await stopped
 		expect(stoppedError).toBe(reason)
 		let flushError = await flushed
@@ -117,27 +108,24 @@ test.for([
 test('preserves a rejected codec error when its completion hook destroys the writer', async (tc) => {
 	let writes = 0
 	let completions = 0
-	let received = withResolvers<AbortSignal>()
+	let received = Promise.withResolvers<AbortSignal>()
 	let port = 0
-	using server = createTopicTestServer()
-	server.add(
-		{ listEndpoints: DiscoveryServiceDefinition.listEndpoints },
-		{
-			async listEndpoints() {
-				let result = create(ListEndpointsResultSchema, {
-					endpoints: [{ nodeId: 1, address: '127.0.0.1', port }],
-				})
-				return {
-					operation: {
-						ready: true,
-						status: StatusIds_StatusCode.SUCCESS,
-						result: anyPack(ListEndpointsResultSchema, result),
-					},
-				}
-			},
-		}
-	)
-	server.add(writeService, {
+	using server = new Server()
+	server.add(DiscoveryServiceDefinition, {
+		listEndpoints() {
+			let result = create(ListEndpointsResultSchema, {
+				endpoints: [{ nodeId: 1, address: '127.0.0.1', port }],
+			})
+			return {
+				operation: {
+					ready: true,
+					status: StatusIds_StatusCode.SUCCESS,
+					result: anyPack(ListEndpointsResultSchema, result),
+				},
+			}
+		},
+	})
+	server.add(TopicServiceDefinition, {
 		async *streamWrite(requests, context) {
 			for await (let request of requests) {
 				if (request.clientMessage.case === 'initRequest') {
@@ -153,7 +141,6 @@ test('preserves a rejected codec error when its completion hook destroys the wri
 					writes++
 				}
 			}
-			await waitForPeerCancellation(context.signal)
 		},
 	})
 	port = await server.listen('127.0.0.1:0')
@@ -178,7 +165,7 @@ test('preserves a rejected codec error when its completion hook destroys the wri
 	expect(failure).toMatchObject({
 		message: `Codec ${Codec.RAW} is not allowed by the topic (supported codecs: ${Codec.GZIP})`,
 	})
-	await expect.poll(() => completions).toBe(1)
+	expect(completions).toBe(1)
 	expect(writes).toBe(0)
 	let closed = writer.close(tc.signal)
 	await expect(closed).rejects.toBe(failure)

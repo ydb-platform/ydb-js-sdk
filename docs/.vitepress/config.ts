@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress'
 
 const base = process.env.DOCS_BASE || '/'
-const sitemapHostname = process.env.SITE_HOSTNAME || 'https://ydb-platform.github.io/ydb-js-sdk'
+const sitemapHostname = process.env.SITE_HOSTNAME || 'https://ydb.js.org'
 
 // https://vitepress.dev/reference/site-config
 export default defineConfig({
@@ -605,6 +605,14 @@ export default defineConfig({
 						],
 					},
 				],
+			},
+		},
+	},
+	vite: {
+		build: {
+			rollupOptions: {
+				// @vueuse/core ships misplaced /* #__PURE__ */ comments that Rolldown (Vite 8) can't attach; silence the noise.
+				checks: { invalidAnnotation: false },
 			},
 		},
 	},

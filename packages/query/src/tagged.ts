@@ -1,23 +1,19 @@
-import type { Value } from '@ydbjs/value'
-import { typeToString } from '@ydbjs/value/print'
+import { type JSValue, type Value, fromJs } from '@ydbjs/value'
 import type { StatementOptions } from './client.js'
+import type { ResultTypes } from './result.js'
 
-export type TaggedResultTypes = any[]
-export type DefaultResultTypes = unknown[]
-export type ValueRows<_T extends TaggedResultTypes> = [unknown][]
-export type Parameter = Value
+export type TaggedResultTypes = ResultTypes
+export type DefaultResultTypes = ResultTypes
+export type ValueRows<T extends ResultTypes> = Extract<
+	{ [Index in keyof T]: unknown[] },
+	ResultTypes
+>
+export type Parameter = JSValue
 
-export function bindValue(value: Parameter): Value {
-	return value
-}
-
+export let bindValue = fromJs
 export function taggedOptions(options: StatementOptions): StatementOptions {
 	return options
 }
-
-export function taggedText(text: string, parameters: Record<string, Value>): string {
-	for (let [name, value] of Object.entries(parameters)) {
-		text = 'DECLARE ' + name + ' AS ' + typeToString(value.type) + ';\n' + text
-	}
+export function taggedText(text: string, _parameters: Record<string, Value>): string {
 	return text
 }

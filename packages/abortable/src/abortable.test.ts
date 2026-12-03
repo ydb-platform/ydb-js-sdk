@@ -2,10 +2,10 @@ import { getEventListeners } from 'node:events'
 
 import { expect, test } from 'vitest'
 
-import { abortable, withResolvers } from './index.ts'
+import { abortable } from './index.ts'
 
 test('returns the original promise without a signal', async () => {
-	let pending = withResolvers<string>()
+	let pending = Promise.withResolvers<string>()
 	let result = abortable(undefined, pending.promise)
 
 	expect(result).toBe(pending.promise)
@@ -73,7 +73,7 @@ test('throws immediately when signal aborted with reason', async () => {
 })
 
 test('observes a later rejection when the signal was already aborted', async () => {
-	let pending = withResolvers<string>()
+	let pending = Promise.withResolvers<string>()
 	let reason = new Error('Caller already cancelled')
 	let result = abortable(AbortSignal.abort(reason), pending.promise)
 
@@ -91,7 +91,7 @@ test('aborts when signal aborted during promise execution', async () => {
 
 	let result = abortable(controller.signal, promise)
 
-	// Abort after a short delay
+	// 10ms abort fires well before the 100ms resolve, proving abort wins the race
 	setTimeout(() => controller.abort(), 10)
 
 	await expect(result).rejects.toThrow('aborted')
@@ -157,7 +157,7 @@ test('handles promise that never resolves with abort', async () => {
 
 test('observes a later rejection after the caller cancels', async () => {
 	let controller = new AbortController()
-	let pending = withResolvers<string>()
+	let pending = Promise.withResolvers<string>()
 	let reason = new Error('Caller cancelled')
 	let result = abortable(controller.signal, pending.promise)
 
@@ -269,7 +269,7 @@ test('handles extremely fast abort timing', async () => {
 test('cancels one caller without cancelling another wait for the same promise', async () => {
 	let first = new AbortController()
 	let second = new AbortController()
-	let pending = withResolvers<string>()
+	let pending = Promise.withResolvers<string>()
 	let reason = new Error('First caller cancelled')
 	let firstResult = abortable(first.signal, pending.promise)
 	let secondResult = abortable(second.signal, pending.promise)

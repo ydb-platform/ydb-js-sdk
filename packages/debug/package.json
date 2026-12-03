@@ -33,7 +33,10 @@
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
 	"exports": {
-		".": "./dist/index.js"
+		".": {
+			"development": "./src/index.ts",
+			"default": "./dist/index.js"
+		}
 	},
 	"publishConfig": {
 		"access": "public",
@@ -42,18 +45,16 @@
 	"scripts": {
 		"clean": "rm -rf dist",
 		"build": "tsc",
-		"test": "vitest --run",
-		"attw": "attw --pack --profile esm-only"
+		"test": "vitest --run"
 	},
 	"dependencies": {
-		"debug": "^4.4.0",
-		"supports-color": "^10.2.2"
+		"debug": "^4.4.3"
 	},
 	"devDependencies": {
-		"@types/debug": "^4.1.12"
+		"@types/debug": "^4.1.13"
 	},
 	"engines": {
-		"node": ">=20.19.0",
+		"node": "^22.23.5 || ^24.22.3 || >=26.13.1",
 		"npm": ">=10"
 	},
 	"engineStrict": true

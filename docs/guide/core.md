@@ -183,7 +183,7 @@ await driver.ready()
 
 ## Build your own provider
 
-Implement `CredentialsProvider` with `getToken(force?, signal?)`. The provider middleware automatically sets `x-ydb-auth-ticket` for all calls.
+Implement `CredentialsProvider.getToken(force?, signal?)`. The Driver obtains the token and sets `x-ydb-auth-ticket`, database and SDK headers before sending the RPC. The provider owns its cache and token refresh; it does not install middleware.
 
 Concurrent callers should share one refresh. In this example, `fetchTokenSomehow(signal)` performs the token request and returns `{ value, expiresAt }`, where `expiresAt` is the token's expiry time in Unix milliseconds. Pass the provider's signal to that network request.
 
@@ -224,18 +224,13 @@ using driver = new Driver(process.env['YDB_CONNECTION_STRING']!, {
 await driver.ready()
 ```
 
-Tips:
+The timeout is created only when a new token request starts. A cached read or a caller joining the existing refresh creates no additional provider timeout. The refresh clears `#refreshPromise` on both success and failure, so a later call can try again. Providers with short-lived tokens can also start a refresh before expiry while continuing to return the current token.
 
-- Cache the token and refresh it proactively (like `StaticCredentialsProvider`).
-- Mind timeouts: `ydb.sdk.token_timeout_ms` in driver options.
+### RPC deadline and caller cancellation
 
-### Why AbortSignal matters and how to handle aborts
+The Driver calls `getToken()` without the RPC signal. It limits its own wait with `ydb.sdk.token_timeout_ms` (default 10000 ms), the call deadline and caller cancellation. A token-wait timeout rejects with `Status.DEADLINE_EXCEEDED`; cancellation preserves the caller's original reason. The same absolute RPC deadline covers authorization and the RPC itself, without restarting after token acquisition.
 
-Before sending an RPC, the driver passes `getToken()` a signal bounded by the call's cancellation and `ydb.sdk.token_timeout_ms`. Once the token is ready the token timer is cleared and the RPC continues under the original call signal.
-
-A provider that honors this signal ends the wait on timeout. A provider that ignores it can keep its own Promise pending, but returning a late token cannot dispatch the expired RPC.
-
-Give a shared refresh its own timeout. `abortable(signal, refreshPromise)` ends one caller’s wait and leaves the result available to other callers.
+For callers that invoke `provider.getToken(false, signal)` directly, `abortable` cancels only their wait. The shared request continues under its provider-owned timeout, can populate the cache and remains available to other callers. Cancelling one RPC or closing its Driver therefore does not cancel a refresh used by another request.
 
 ## Low-level service clients
 

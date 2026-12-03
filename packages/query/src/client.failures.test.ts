@@ -1,12 +1,13 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { create } from '@bufbuild/protobuf'
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import {
 	CommitTransactionResponseSchema,
+	QueryServiceDefinition,
 	RollbackTransactionResponseSchema,
 } from '@ydbjs/api/query'
-import { Status as RpcStatus, ServerError } from 'nice-grpc'
+import { ProtocolError, RpcError, Status as RpcStatus } from '@ydbjs/grpc'
 import { YDBError } from '@ydbjs/error'
 import { Int32 } from '@ydbjs/value/primitive'
 
@@ -83,9 +84,7 @@ test('callback executors do not expose mutable transaction internals', async (tc
 test('mutating operation options after admission cannot enable retries for an uncertain write', async (tc) => {
 	using server = await startClientServer({
 		async *executeQuery() {
-			yield await Promise.reject(
-				new ServerError(RpcStatus.UNAVAILABLE, 'write response lost')
-			)
+			yield await Promise.reject(new RpcError(RpcStatus.UNAVAILABLE, 'write response lost'))
 		},
 	})
 	await using client = new QueryClient(server.driver)
@@ -201,7 +200,7 @@ test('a tagged query preserves bound byte and typed parameters across retries', 
 	for (let request of server.executions) {
 		expect(request.query).toMatchObject({
 			case: 'queryContent',
-			value: { text: 'DECLARE $p1 AS Int32;\nDECLARE $p0 AS String;\nSELECT $p0, $p1' },
+			value: { text: 'SELECT $p0, $p1' },
 		})
 
 		let bytes = request.parameters.$p0?.value?.value
@@ -271,7 +270,7 @@ test('synchronous precommit failure still observes failures from already-started
 test('a close hook cannot send new statements after the transaction has committed', async (tc) => {
 	let committed = false
 	using server = await startClientServer({
-		async commitTransaction() {
+		commitTransaction() {
 			committed = true
 			return create(CommitTransactionResponseSchema, { status: Status.SUCCESS })
 		},
@@ -321,10 +320,10 @@ test('a confirmed commit stays successful when its session ends during close hoo
 
 test('an unknown commit outcome remains a transport error after rollback reports NOT_FOUND', async (tc) => {
 	using server = await startClientServer({
-		async commitTransaction() {
-			throw new ServerError(RpcStatus.UNAVAILABLE, 'commit response lost')
+		commitTransaction() {
+			throw new RpcError(RpcStatus.UNAVAILABLE, 'commit response lost')
 		},
-		async rollbackTransaction() {
+		rollbackTransaction() {
 			return create(RollbackTransactionResponseSchema, { status: Status.NOT_FOUND })
 		},
 	})
@@ -337,7 +336,7 @@ test('an unknown commit outcome remains a transport error after rollback reports
 				callbacks++
 			}
 		)
-	).rejects.toMatchObject({ code: RpcStatus.UNAVAILABLE, details: 'commit response lost' })
+	).rejects.toMatchObject({ code: RpcStatus.UNAVAILABLE, message: 'commit response lost' })
 	expect(callbacks).toBe(1)
 	expect(server.begins).toHaveLength(1)
 	expect(server.commits).toHaveLength(1)
@@ -347,9 +346,8 @@ test('an unknown commit outcome remains a transport error after rollback reports
 test('retrying an idempotent uncertain commit reexecutes the whole transaction on a fresh session', async (tc) => {
 	let commits = 0
 	using server = await startClientServer({
-		async commitTransaction() {
-			if (++commits === 1)
-				throw new ServerError(RpcStatus.UNAVAILABLE, 'commit response lost')
+		commitTransaction() {
+			if (++commits === 1) throw new RpcError(RpcStatus.UNAVAILABLE, 'commit response lost')
 			return create(CommitTransactionResponseSchema, { status: Status.SUCCESS })
 		},
 	})
@@ -370,8 +368,36 @@ test('retrying an idempotent uncertain commit reexecutes the whole transaction o
 	expect(server.commits[1]!.txId).not.toBe(server.commits[0]!.txId)
 })
 
+test('malformed response protobuf is not retried or replaced by session invalidation', async (tc) => {
+	// Corrupt only response bytes so the real transport and protobuf decoder report the failure.
+	let serializer = vi.spyOn(QueryServiceDefinition.executeQuery, 'responseSerialize')
+	serializer.mockReturnValue(new Uint8Array([0xff]))
+	try {
+		using server = await startClientServer()
+		await using client = new QueryClient(server.driver)
+		let failure = await client
+			.retrySession(
+				{
+					signal: tc.signal,
+					idempotent: true,
+					retry: { budget: 2, strategy: 0 },
+				},
+				(session) => session.execute('SELECT 1')
+			)
+			.catch((error: unknown) => error)
+		expect(failure).toBeInstanceOf(ProtocolError)
+		expect(failure).toMatchObject({
+			message: 'Response deserialization failed',
+			cause: expect.any(Error),
+		})
+		expect(server.executions).toHaveLength(1)
+	} finally {
+		serializer.mockRestore()
+	}
+})
+
 test('session death releases a scoped stream without another consumer read', async (tc) => {
-	let stopped = withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	using server = await startClientServer({
 		async *executeQuery(_request, context) {
 			yield resultPart([1])
@@ -417,7 +443,7 @@ test('legacy ambient transactions cannot capture another client or explicit core
 })
 
 test('legacy query cancellation preserves an arbitrary caller abort reason', async (tc) => {
-	let entered = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
 	using server = await startClientServer({
 		async *executeQuery(_request, context) {
 			entered.resolve()

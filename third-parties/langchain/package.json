@@ -1,7 +1,7 @@
 {
 	"name": "@ydbjs/langchain",
 	"version": "0.1.0",
-	"description": "YDB integration for LangChain.js — VectorStore backed by YDB.",
+	"description": "YDB integration for LangChain.js \u2014 VectorStore backed by YDB.",
 	"keywords": [
 		"database",
 		"langchain",
@@ -44,8 +44,7 @@
 		"build": "tsc",
 		"test": "vitest --run",
 		"test:unit": "vitest --run --project uni",
-		"test:int": "vitest --run --project int",
-		"attw": "attw --pack --profile esm-only"
+		"test:int": "vitest --run --project int"
 	},
 	"dependencies": {
 		"@ydbjs/core": "^6.3.1",
@@ -57,10 +56,10 @@
 		"@langchain/core": ">=1.0.0 <2.0.0"
 	},
 	"devDependencies": {
-		"@langchain/core": "^1.1.0"
+		"@langchain/core": "^1.3.0"
 	},
 	"engines": {
-		"node": ">=20.19.0",
+		"node": "^22.23.5 || ^24.22.3 || >=26.13.1",
 		"npm": ">=10"
 	},
 	"engineStrict": true

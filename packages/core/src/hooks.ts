@@ -1,3 +1,27 @@
+import { loggers } from '@ydbjs/debug'
+
+let dbg = loggers.driver.extend('hooks')
+
+/**
+ * Invoke a user hook, swallowing and logging any throw. A hook must never break
+ * the request path or the driver's internal loops, so both the routing transport and
+ * the `EndpointPool` route their hook calls through here. Returns the hook's
+ * value (or `undefined` if it is unset or threw).
+ */
+export let safeHook = function safeHook<A, R>(
+	name: string,
+	fn: ((arg: A) => R) | undefined,
+	arg?: A
+): R | undefined {
+	if (fn === undefined) return undefined
+	try {
+		return fn(arg as A)
+	} catch (error) {
+		dbg.log('hook %s threw an error (swallowed): %O', name, error)
+		return undefined
+	}
+}
+
 /**
  * Read-only snapshot of endpoint metadata from discovery.
  */
@@ -7,10 +31,13 @@ export interface EndpointInfo {
 	readonly address: string
 	/** Datacenter / availability zone, e.g. 'sas', 'vla' */
 	readonly location: string
+	/** Bridge pile name; '' on a non-bridge cluster. */
+	readonly pile: string
 }
 
 /**
- * Fired synchronously inside BalancedChannel.createCall(), in the caller's
+ * Fired synchronously inside routing transport dispatch, in the caller's
+ * async context, when an RPC is dispatched to a selected endpoint.
  */
 export interface CallStartEvent {
 	/** Full gRPC method path, e.g. '/Ydb.Query.V1.QueryService/ExecuteQuery' */
@@ -34,7 +61,7 @@ export interface CallCompleteEvent {
 	/** gRPC status code: 0 = OK, 14 = UNAVAILABLE, etc. */
 	grpcStatusCode: number
 	/**
-	 * Wall-clock time from createCall() to onReceiveStatus, in milliseconds.
+	 * Wall-clock time from endpoint selection to the terminal status, in milliseconds.
 	 *
 	 * For unary RPCs this is the round-trip latency. For streaming RPCs
 	 * (server-streaming, bidi) this includes the entire stream lifetime —
@@ -51,8 +78,9 @@ export interface PessimizeEvent {
 }
 
 /**
- * Fired when a previously pessimized connection is restored to active rotation
- * after the pessimization timeout elapsed.
+ * Fired when a previously pessimized connection is restored to active rotation —
+ * on the next successful RPC to it, or a blanket un-ban on any successful
+ * discovery round (there is no fixed pessimization timer).
  */
 export interface UnpessimizeEvent {
 	endpoint: EndpointInfo
@@ -62,14 +90,18 @@ export interface UnpessimizeEvent {
  * Fired when a discovery round completed successfully.
  */
 export interface DiscoveryEvent {
-	/**
-	 * Datacenter where the discovery endpoint itself is located
-	 * (from ListEndpointsResult.selfLocation). Together with
-	 * EndpointInfo.location, allows detecting cross-DC routing.
-	 */
+	/** Endpoints that entered routing this round (newly discovered or revived). */
 	added: ReadonlyArray<EndpointInfo>
+	/** Endpoints that left routing this round (retired — dropped from discovery). */
 	removed: ReadonlyArray<EndpointInfo>
+	/** Round duration in milliseconds. */
 	duration: number
+	/**
+	 * The full known endpoint set after this round — includes pessimized and
+	 * retired (affinity-only) entries, not just the balanced-routable ones, so a
+	 * node retired by this round appears in both `removed` and here until it is
+	 * reaped.
+	 */
 	endpoints: ReadonlyArray<EndpointInfo>
 }
 
@@ -130,8 +162,9 @@ export interface DriverHooks {
 	onPessimize?(event: PessimizeEvent): void
 
 	/**
-	 * A previously pessimized connection was restored to active rotation
-	 * after the pessimization timeout elapsed.
+	 * A previously pessimized connection was restored to active rotation — on the
+	 * next successful RPC to it, or a blanket un-ban on a successful discovery
+	 * round.
 	 */
 	onUnpessimize?(event: UnpessimizeEvent): void
 

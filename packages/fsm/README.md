@@ -20,7 +20,7 @@ It is designed for long-lived async workflows where predictable state transition
 npm install @ydbjs/fsm
 ```
 
-Requires Node.js `>= 20.19.0`.
+Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 
 ## Quick Start
 
@@ -189,6 +189,16 @@ For full design rationale, see [DESIGN.md](./DESIGN.md).
 npm run build
 npm run test
 ```
+
+From the repository root, run the isolated scaling benchmarks:
+
+```sh
+npm run bench -- packages/fsm/src
+```
+
+The benchmarks measure complete bursts, including creation and cleanup, at 128, 4000 and 64000 items.
+Vitest reports wall time for each complete burst.
+The generic CI Bench job runs the workspace benchmarks on Node 22, 24 and 26 after the Test matrix succeeds, without rebuilding sources. Vitest prints results in the job log and saves a JSON artifact.
 
 ## License
 

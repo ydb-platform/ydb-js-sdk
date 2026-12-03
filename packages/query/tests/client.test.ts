@@ -2,17 +2,19 @@ import { expect, inject, test } from 'vitest'
 import { StatsMode } from '@ydbjs/api/query'
 import { Type_PrimitiveTypeId, type Value } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
-import { Optional } from '@ydbjs/value/optional'
-import { Int32Type } from '@ydbjs/value/primitive'
+import { QueryClient, query } from '@ydbjs/query'
 import type { TopicClient } from '@ydbjs/topic'
-import { QueryClient, TransactionCompletionError } from '@ydbjs/query/client'
 import { Uint64 } from '@ydbjs/value/primitive'
+import { Int32Type } from '@ydbjs/value/primitive'
+import { Optional } from '@ydbjs/value/optional'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
-import { YDBError } from '@ydbjs/error'
+import { TransactionCompletionError, YDBError } from '@ydbjs/error'
 
 type IdRow = { id: bigint }
 type NumberRow = { id: number }
 type RawRow = Value[]
+type NestedStructRow = { nested: object }
+type PrototypeFieldsRow = { fields: Record<string, unknown> }
 
 function createDriver() {
 	return new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
@@ -54,6 +56,23 @@ test('a postcommit error cannot repeat a real update through an outer SDK retrie
 			session.execute(`DROP TABLE IF EXISTS \`${table}\`;`)
 		)
 	}
+})
+
+test('result rows and nested structs have null prototypes', async (tc) => {
+	using driver = createDriver()
+	await using client = new QueryClient(driver)
+
+	let result = await client.retrySession({ signal: tc.signal }, (session) =>
+		session.execute<[NestedStructRow]>(
+			'SELECT AsStruct(1 AS `__proto__`, 2 AS `constructor`) AS nested;'
+		)
+	)
+	let row = result.resultSets[0]!.rows[0]!
+	let nested = row.nested
+
+	expect(nested).toEqual(JSON.parse('{"__proto__":1,"constructor":2}'))
+	expect(Object.getPrototypeOf(row)).toBe(null)
+	expect(Object.getPrototypeOf(nested)).toBe(null)
 })
 
 test('nested optional nulls decode correctly and retain their wire presence', async (tc) => {
@@ -165,7 +184,7 @@ test('query statistics and trailers arrive with the completed result', async (tc
 	)
 	expect(result.resultSets[0]!.rows).toEqual([{ id: 1 }])
 	expect(result.stats).toBeDefined()
-	expect(result.metadata?.get('x-ydb-consumed-units')).toEqual(expect.any(String))
+	expect(result.metadata).toMatchObject({ 'x-ydb-consumed-units': expect.any(String) })
 })
 
 test('retrySession keeps sequential buffered and streamed queries inside its session scope', async (tc) => {
@@ -233,6 +252,7 @@ test('transaction precommit hooks can finish writes before the commit becomes vi
 		await client.retryTransaction({ signal: tc.signal }, async (tx) => {
 			let topicTransaction: Parameters<TopicClient['createTxWriter']>[0] = tx
 			expect(topicTransaction.transactionId.length).toBeGreaterThan(0)
+			expect(topicTransaction.nodeId).toBe(tx.nodeId)
 			topicTransaction.onCommit(async (signal) => {
 				expect(signal).toBe(tx.signal)
 				await tx.execute(write, { id: new Uint64(2n), value: 'hook' })
@@ -353,25 +373,39 @@ test('breaking an unfinished stream rejects its scope and allows a fresh query',
 	expect(result.resultSets[0]!.rows).toEqual([{ id: 7 }])
 })
 
-test('a trailer observer failure rejects the operation without replay', async ({ signal }) => {
+test('the tagged facade and plain client share a pool and transaction behavior', async (tc) => {
 	using driver = createDriver()
-	await using client = new QueryClient(driver)
-	let cause = new Error('trailer observer')
-	let attempts = 0
-	let result = client.retrySession({ signal, idempotent: true }, async (session) => {
-		attempts++
-		return session.execute(
-			'SELECT 1',
-			{},
-			{
-				onMetadata() {
-					throw cause
-				},
-			}
-		)
+	await using client = new QueryClient(driver, { poolOptions: { maxSize: 1 } })
+	let sql = query(client)
+	let tagged = await sql`SELECT ${new Uint64(42n)} AS id`.signal(tc.signal)
+	let plain = await client.retrySession(
+		{
+			signal: tc.signal,
+		},
+		(session) => session.execute('SELECT 43ul AS id')
+	)
+	let inTransaction = await sql.begin({ signal: tc.signal }, async (tx) => {
+		return await tx`SELECT ${new Uint64(44n)} AS id`
 	})
-	await expect(result).rejects.toMatchObject({ cause })
-	expect(attempts).toBe(1)
+	expect(tagged).toEqual([[{ id: 42n }]])
+	expect(plain.resultSets[0]!.rows).toEqual([{ id: 43n }])
+	expect(inTransaction).toEqual([[{ id: 44n }]])
+})
+
+test('JSON prototype names remain data through parameter binding and result conversion', async (tc) => {
+	using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
+	await using sql = query(driver)
+	let input = JSON.parse(
+		'{"__proto__":{"access":"data"},"constructor":{"prototype":{"access":"data"}}}'
+	)
+
+	let result = await sql<[PrototypeFieldsRow]>`SELECT ${input} AS fields;`.signal(tc.signal)
+	let value = result[0]![0]!.fields
+
+	expect(value).toEqual(input)
+	expect(Object.getPrototypeOf(value)).toBe(null)
+	expect(Object.getPrototypeOf(value.__proto__)).toBe(null)
+	expect(Object.hasOwn(Object.prototype, 'access')).toBe(false)
 })
 
 test('preserves a synchronous cancellation when the callback also rejects', async ({ signal }) => {

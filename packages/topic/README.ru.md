@@ -7,7 +7,6 @@
 ## Переход с writer2
 
 Импортируйте `TopicWriter` из `@ydbjs/topic` и передавайте имя производителя в `producer`.
-Устаревший импорт `@ydbjs/topic/writer2` ведёт к тому же конструктору и принимает прежнее поле `producerId`.
 Подтверждённый номер записи возвращает `await writer.flush()`.
 
 ## Возможности
@@ -24,7 +23,9 @@
 npm install @ydbjs/topic
 ```
 
-Требуется Node.js >= 20.19.
+Требуется Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
+
+Контрибьюторам: карты внутренних конечных автоматов — в [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Быстрый старт
 
@@ -89,8 +90,8 @@ await using writer = createTopicWriter(driver, {
 
 - `topic`: `string | TopicReaderSource | TopicReaderSource[]` — путь или источники с фильтрами
 - `consumer`: `string` — имя консюмера
-- `codecMap?`: `Map<Codec | number, CompressionCodec>` — свои кодеки для распаковки
-- `maxBufferBytes?`: `bigint` — лимит внутреннего буфера (по умолчанию ~4 МБ)
+- `codecMap?`: `Map<Codec | number, CompressionCodec>` — свои кодеки для распаковки (встроенные: RAW, GZIP, ZSTD)
+- `maxBufferBytes?`: `bigint` — бюджет чтения с учётом буферизованных ответов, сохраняемый при переподключении (по умолчанию 8 МиБ); большое сообщение может его превысить
 - `updateTokenIntervalMs?`: `number` — период обновления токена (по умолчанию 60000)
 - `gracefulShutdownTimeoutMs?`: `number` — дедлайн принудительного закрытия для graceful `close()`, после него ожидающие коммиты отбрасываются (по умолчанию 30000)
 - `recoveryWindowMs?`: `number` — окно реконнекта; по умолчанию неограниченно (реконнект вечно, ждём сервер/топик), передайте конечное значение в мс, чтобы ограничить
@@ -99,6 +100,10 @@ await using writer = createTopicWriter(driver, {
 - `onPartitionSessionStart?` — настройка оффсетов при старте сессии
 - `onPartitionSessionStop?` — при мягкой остановке вызывается, пока сессия ещё принимает коммиты, и ожидается до отправки ответа серверу — последний шанс закоммитить обработанное; при жёсткой остановке и завершении партиции — информационный
 - `onCommittedOffset?` — уведомление о каждом серверном подтверждении коммита (ack, watermark из stop-запроса, override оффсета)
+
+`reader.bufferedBytes` показывает рассчитанный сервером объём данных, который ридер сейчас удерживает и ещё не полностью выдал через `read()`.
+
+Сообщения остаются в закодированном виде до выдачи через `read()`. `maxBufferBytes` ограничивает кредит чтения, а не объём распакованных данных или RSS; `read({ limit })` ограничивает число сообщений, декодируемых для одного батча. Обычный `close()` сохраняет непрочитанный хвост. `destroy()` немедленно останавливает транспорт и таймеры ридера, отклоняет ожидающие операции и удаляет непрочитанные данные; повторно использовать ридер нельзя. Терминальные ошибки также удаляют непрочитанные данные. Ошибка декодирования возникает при чтении соответствующего сообщения.
 
 TopicReaderSource поддерживает фильтры партиций и временные селекторы:
 
@@ -117,16 +122,22 @@ const source = {
 const t = topic(driver)
 await using reader = t.createReader({ topic: source, consumer: 'svc-a' })
 
-for await (const batch of reader.read({ limit: 100, waitMs: 1000 })) {
+for await (const batch of reader.read({ limit: 100, batchWindowMs: 1000 })) {
   if (!batch.length) continue
 
   for (const m of batch) doSomething(m)
 
+  // Вариант A: простой — await commit
   await reader.commit(batch)
+
+  // Вариант B: быстрый — fire‑and‑forget
+  // void reader.commit(batch)
 }
 ```
 
-Всегда обрабатывайте результат `reader.commit()`. Дожидайтесь подтверждения для всей обработанной пачки. `onCommittedOffset` сообщает о подтверждённых смещениях.
+Перформанс‑заметка: `await commit()` в горячем пути снижает пропускную способность. Для высоких нагрузок используйте fire‑and‑forget плюс `onCommittedOffset`.
+
+Семантика коммита: каждое сообщение подтверждает только свой диапазон оффсетов (плюс серверную «дыру» непосредственно перед ним — retention-гэпы и пропуски `readFrom`). Сообщение, которое вы намеренно не закоммитили, не будет покрыто коммитами других сообщений, а сервер продвигает оффсет консьюмера только по непрерывно подтверждённым интервалам — упавшее сообщение удерживает committed offset позади себя и будет передоставлено после рестарта. Коммитить можно в любом порядке; `await commit()` позднего сообщения резолвится, когда закоммичены и предшествующие.
 
 ## Writer
 
@@ -136,12 +147,17 @@ for await (const batch of reader.read({ limit: 100, waitMs: 1000 })) {
 - `tx?`: `TX` — транзакция для записи
 - `producer?`: `string` — id продюсера (по умолчанию генерируется)
 - `codec?`: `CompressionCodec` — сжатие (RAW/GZIP/ZSTD или своё)
-- `maxBufferBytes?`: `bigint` — лимит буфера (по умолчанию 256 МБ)
+- `maxBufferBytes?`: `bigint` — лимит неподтверждённых payload после сжатия и байтов ключей/значений metadata (по умолчанию 256 МиБ); служебные JS-объекты в него не входят
 - `maxInflightCount?`: `number` — максимум сообщений «в полёте» (по умолчанию 1000)
-- `flushIntervalMs?`: `number` — периодический флаш (по умолчанию 10 мс)
+- `flushIntervalMs?`: `number` — периодическая отправка неполного батча (по умолчанию 1000 мс)
 - `updateTokenIntervalMs?`: `number` — период обновления токена (по умолчанию 60000)
-- `retryConfig?(signal)` — настройка ретраев соединения
+- `gracefulShutdownTimeoutMs?`: `number` — дедлайн принудительного закрытия для graceful `close()` (по умолчанию 30000)
+- `recoveryWindowMs?`: `number` — окно реконнекта; по умолчанию неограниченно (реконнект вечно, ждём сервер/топик), передайте конечное значение в мс, чтобы ограничить
+- `retryOnSchemeError?`: `boolean` — ретраить SCHEME_ERROR (например, топик ещё не создан); по умолчанию выключено, включите, чтобы ждать создания топика
+- `partitionId?` / `messageGroupId?` — привязка/маршрутизация записи (взаимоисключающие)
 - `onAck?(seqNo, status)` — колбэк подтверждений
+
+`write()` отклоняет metadata, если сумма байтов ключей в UTF-8 и значений превышает 4096, до копирования и изменения seqNo. ACK и восстановление после reconnect освобождают бюджет payload и metadata.
 
 ### Запись
 
@@ -153,8 +169,9 @@ await using writer = t.createWriter({
 })
 
 const payload = new TextEncoder().encode(JSON.stringify({ foo: 'bar', ts: Date.now() }))
-const seqNo = writer.write(payload)
-await writer.flush()
+writer.write(payload) // fire-and-forget (void)
+// flush() возвращает последний подтверждённый seqNo
+const lastSeqNo = await writer.flush()
 ```
 
 `write()` принимает только `Uint8Array` — строки/объекты кодируйте самостоятельно.
@@ -224,8 +241,7 @@ await using writer = createTopicWriter(driver, {
 
 - `@ydbjs/topic`: `topic(driver)` и типы
 - `@ydbjs/topic/reader`: `createTopicReader`, `createTopicTxReader` и типы
-- `@ydbjs/topic/writer`: `createTopicWriter`, `createTopicTxWriter` и типы
-- `@ydbjs/topic/writer2`: устаревший импорт класса TopicWriter
+- `@ydbjs/topic/writer`: `createTopicWriter`, `createTopicTxWriter` и типы, включая `TopicTxWriter`
 
 ## Лицензия
 

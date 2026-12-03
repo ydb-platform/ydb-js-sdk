@@ -1,4 +1,4 @@
-import type { Attributes } from '@opentelemetry/api'
+import type { MetricAttributes } from '@opentelemetry/api'
 import {
 	ATTR_DB_NAMESPACE,
 	ATTR_DB_RESPONSE_STATUS_CODE,
@@ -11,12 +11,12 @@ import {
 import type { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import type { DriverIdentity } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
-import { ClientError } from 'nice-grpc'
+import { isServiceError } from '@ydbjs/error'
 
 // Keys used by BOTH pipelines live here. Span-only identifiers go in
 // `spans.ts`; metric-only tag enums go in `metrics.ts`.
 
-export type BaseAttributes = Attributes & { [ATTR_DB_SYSTEM_NAME]: 'ydb' }
+export type BaseAttributes = MetricAttributes & { [ATTR_DB_SYSTEM_NAME]: 'ydb' }
 
 export let BASE_ATTRIBUTES: BaseAttributes = { [ATTR_DB_SYSTEM_NAME]: 'ydb' }
 
@@ -24,6 +24,8 @@ export let BASE_ATTRIBUTES: BaseAttributes = { [ATTR_DB_SYSTEM_NAME]: 'ydb' }
 // introduce snake_case variants of the same concept.
 export let ATTR_YDB_NODE_ID = 'ydb.node.id'
 export let ATTR_YDB_NODE_DC = 'ydb.node.dc'
+// Bridge (2DC) pile the node belongs to; '' / absent on a non-bridge cluster.
+export let ATTR_YDB_NODE_PILE = 'ydb.node.pile'
 
 /**
  * Per-driver identity attributes (`db.namespace`, `server.address`,
@@ -31,9 +33,9 @@ export let ATTR_YDB_NODE_DC = 'ydb.node.dc'
  * callers can spread the result unconditionally. Used by both the traces
  * and the metrics pipeline.
  */
-export function identityAttrs(driver: DriverIdentity | undefined): Attributes {
+export function identityAttrs(driver: DriverIdentity | undefined): MetricAttributes {
 	if (!driver) return {}
-	let attrs: Attributes = {
+	let attrs: MetricAttributes = {
 		[ATTR_DB_NAMESPACE]: driver.database,
 		[ATTR_SERVER_ADDRESS]: driver.address,
 	}
@@ -73,7 +75,7 @@ export function recordErrorAttributes(error: unknown): {
 		}
 	}
 
-	if (error instanceof ClientError) {
+	if (isServiceError(error)) {
 		return { [ATTR_ERROR_TYPE]: 'transport_error' }
 	}
 

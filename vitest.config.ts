@@ -1,14 +1,21 @@
 import { defineConfig } from 'vitest/config'
 
-// The standalone transport requires native Promise.withResolvers; legacy SDK packages support Node 20.
-let unsupportedTransport = typeof Promise.withResolvers === 'function' ? [] : ['packages/grpc/**']
-
+// Every packages/* package.json "exports" carries a "development" condition
+// pointing at its src/**.ts (see AGENTS.md); resolving with that condition
+// makes @ydbjs/* imports hit source directly instead of ./dist/**.js, so
+// tests run against live edits and v8 coverage attributes back to src/**.ts.
 export default defineConfig({
+	resolve: {
+		conditions: ['development'],
+	},
 	test: {
 		execArgv: ['--expose-gc'],
 		vmMemoryLimit: '300Mb',
 		projects: [
 			{
+				resolve: {
+					conditions: ['development'],
+				},
 				test: {
 					name: {
 						label: 'uni',
@@ -19,8 +26,8 @@ export default defineConfig({
 						'third-parties/*/src/**/*.test.ts',
 						'tests/slo/lib/**/*.test.ts',
 					],
-					exclude: unsupportedTransport,
 					environment: 'node',
+					setupFiles: ['./vitest.setup.runtime.ts'],
 					execArgv: ['--expose-gc'],
 					benchmark: {
 						include: [
@@ -31,6 +38,9 @@ export default defineConfig({
 				},
 			},
 			{
+				resolve: {
+					conditions: ['development'],
+				},
 				test: {
 					name: {
 						label: 'int',
@@ -39,9 +49,10 @@ export default defineConfig({
 					include: [
 						'packages/*/tests/**/*.test.ts',
 						'third-parties/*/tests/**/*.test.ts',
+						'packages/grpc/interop/**/*.test.ts',
 					],
-					exclude: unsupportedTransport,
 					environment: 'node',
+					setupFiles: ['./vitest.setup.runtime.ts'],
 					execArgv: ['--expose-gc'],
 					globalSetup: './vitest.setup.ydb.ts',
 					testTimeout: 60000,
@@ -55,6 +66,9 @@ export default defineConfig({
 				},
 			},
 			{
+				resolve: {
+					conditions: ['development'],
+				},
 				test: {
 					name: {
 						label: 'e2e',
@@ -62,6 +76,7 @@ export default defineConfig({
 					},
 					include: ['e2e/**/*.test.ts'],
 					environment: 'node',
+					setupFiles: ['./vitest.setup.runtime.ts'],
 					globalSetup: './vitest.setup.ydb.ts',
 					testTimeout: 60000,
 					hookTimeout: 30000,
@@ -74,15 +89,20 @@ export default defineConfig({
 		],
 		passWithNoTests: true,
 		coverage: {
+			provider: 'v8',
+			reporter: ['text', 'lcovonly', 'html'],
+			reportsDirectory: './coverage',
+			include: ['packages/*/src/**/*.ts', 'third-parties/*/src/**/*.ts'],
 			exclude: [
-				'packages/api/**',
-				'examples/**',
+				'packages/api/src/gen/**',
 				'**/coverage/**',
 				'**/tests/**',
 				'**/dist/**',
 				'**/vitest.*',
 				'**/*.test.ts',
 				'**/*.bench.ts',
+				// Test scaffolding — fakes/harnesses, not product code.
+				'**/*.fixtures.ts',
 			],
 		},
 	},

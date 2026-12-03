@@ -1,8 +1,8 @@
 import { channel } from 'node:diagnostics_channel'
 
-import { abortable, withResolvers } from '@ydbjs/abortable'
+import { abortable } from '@ydbjs/abortable'
 import type { Driver } from '@ydbjs/core'
-import { type OperationOptions, QueryClient, type QueryStream } from './client.ts'
+import { type OperationOptions, QueryClient, type QueryStream } from '@ydbjs/query'
 import { expect, test } from 'vitest'
 
 import { onAbort, resultPart, startClientServer } from './client.fixtures.ts'
@@ -16,9 +16,9 @@ test.for(['session-body', 'transaction-body', 'transaction-precommit'] as const)
 		using server = await startClientServer()
 		using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
 		let caller = new AbortController()
-		let entered = withResolvers<void>()
-		let release = withResolvers<void>()
-		let finished = withResolvers<void>()
+		let entered = Promise.withResolvers<void>()
+		let release = Promise.withResolvers<void>()
+		let finished = Promise.withResolvers<void>()
 		let body = async () => {
 			entered.resolve()
 			try {
@@ -57,7 +57,7 @@ function observePool(driver: Driver) {
 	let events: string[] = []
 	let acquired: string[] = []
 	let released: string[] = []
-	let waiting = withResolvers<void>()
+	let waiting = Promise.withResolvers<void>()
 	let subscriptions = [
 		['acquired', (id: string) => acquired.push(id)],
 		['released', (id: string) => released.push(id)],
@@ -87,9 +87,9 @@ function observePool(driver: Driver) {
 }
 
 function holdStream(client: QueryClient, options: OperationOptions) {
-	let ready = withResolvers<QueryStream<IdRow>>()
-	let release = withResolvers<void>()
-	let finished = withResolvers<void>()
+	let ready = Promise.withResolvers<QueryStream<IdRow>>()
+	let release = Promise.withResolvers<void>()
+	let finished = Promise.withResolvers<void>()
 	let attempts = 0
 	let outcome = client
 		.retrySession(options, async (executor) => {
@@ -190,6 +190,17 @@ let streamLifetimeCases: StreamLifetimeCase[] = [
 	},
 	{
 		state: 'paused',
+		action: 'return',
+		check({ next, operation }) {
+			expect(next).toMatchObject({ done: true })
+			expect(operation).toBeInstanceOf(Error)
+			expect(operation).toMatchObject({
+				message: expect.stringMatching(/closed before completion/i),
+			})
+		},
+	},
+	{
+		state: 'paused',
 		action: 'abort',
 		check({ next, operation, callerReason }) {
 			expect(next).toBe(callerReason)
@@ -211,8 +222,8 @@ let streamLifetimeCases: StreamLifetimeCase[] = [
 for (let scenario of streamLifetimeCases) {
 	let { state, action } = scenario
 	test(`stream lifetime model: ${state} -> ${action} -> closed`, async (tc) => {
-		let entered = withResolvers<void>()
-		let stopped = withResolvers<void>()
+		let entered = Promise.withResolvers<void>()
+		let stopped = Promise.withResolvers<void>()
 		let caller = new AbortController()
 		let reason = new Error('caller ended the operation')
 		using server = await startClientServer({
@@ -301,8 +312,8 @@ for (let scenario of streamLifetimeCases) {
 
 for (let state of ['pending', 'paused'] as const) {
 	test(`session death closes a ${state} scoped stream without another consumer read`, async (tc) => {
-		let entered = withResolvers<string>()
-		let stopped = withResolvers<void>()
+		let entered = Promise.withResolvers<string>()
+		let stopped = Promise.withResolvers<void>()
 		using server = await startClientServer({
 			async *executeQuery(request, context) {
 				entered.resolve(request.sessionId)
@@ -350,7 +361,7 @@ for (let state of ['pending', 'paused'] as const) {
 }
 
 test('close drains a paused accepted stream and rejects new operations', async (tc) => {
-	let continueReading = withResolvers<void>()
+	let continueReading = Promise.withResolvers<void>()
 	using server = await startClientServer({
 		async *executeQuery(_request, context) {
 			yield resultPart([1])
@@ -396,11 +407,68 @@ test('close drains a paused accepted stream and rejects new operations', async (
 	}
 })
 
+test('returning a held stream releases a queued sibling onto a fresh session', async (tc) => {
+	let stopped = Promise.withResolvers<void>()
+	using server = await startClientServer({
+		async *executeQuery(request, context) {
+			if (request.query.case === 'queryContent' && request.query.value.text === 'sibling') {
+				yield resultPart([2])
+				return
+			}
+			try {
+				yield resultPart([1])
+				await onAbort(context.signal)
+			} finally {
+				stopped.resolve()
+			}
+		},
+	})
+	using trace = observePool(server.driver)
+	using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
+	let held = holdStream(client, {
+		signal: tc.signal,
+		idempotent: true,
+		retry: { budget: 3, strategy: 0 },
+	})
+	let stream = await abortable(tc.signal, held.ready)
+	try {
+		await stream.next()
+		let sibling = client.retrySession(
+			{
+				signal: tc.signal,
+			},
+			(session) => session.execute('sibling')
+		)
+		await abortable(tc.signal, trace.waiting)
+
+		expect(server.executions).toHaveLength(1)
+		await stream.return()
+		held.release()
+		let failure = await abortable(tc.signal, held.outcome)
+		let result = await sibling
+		await abortable(tc.signal, stopped.promise)
+		await abortable(tc.signal, client.close())
+
+		expect(result.resultSets[0]?.rows).toEqual([{ id: 2 }])
+		expect(failure).toMatchObject({
+			message: expect.stringMatching(/closed before completion/i),
+		})
+		expect(held.attempts).toBe(1)
+		expect(server.executions).toHaveLength(2)
+		expect(server.executions[1]!.sessionId).not.toBe(server.executions[0]!.sessionId)
+		expect(trace.acquired).toHaveLength(2)
+		expect(trace.released).toEqual(trace.acquired)
+	} finally {
+		held.release()
+		await abortable(tc.signal, held.finished)
+	}
+})
+
 test('destroy releases a callback lease while its consumer remains blocked', async (tc) => {
-	let entered = withResolvers<void>()
-	let continueCallback = withResolvers<void>()
-	let callbackFinished = withResolvers<void>()
-	let stopped = withResolvers<void>()
+	let entered = Promise.withResolvers<void>()
+	let continueCallback = Promise.withResolvers<void>()
+	let callbackFinished = Promise.withResolvers<void>()
+	let stopped = Promise.withResolvers<void>()
 	using server = await startClientServer({
 		async *executeQuery(_request, context) {
 			try {
