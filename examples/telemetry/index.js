@@ -58,51 +58,40 @@ let instrumentation = register({
 //    teardown order is observable: workload → query close → driver close →
 //    instrumentation disable → SDK shutdown.
 let driver = new Driver(connectionString)
-await driver.ready()
-
 let sql = query(driver)
+try {
+	await driver.ready()
+	// 4. Wrap the workload in a user-created span. The propagation middleware in
+	//    `@ydbjs/core` reads `context.active()` on every outgoing RPC and injects
+	//    W3C `traceparent` / `tracestate` headers — so the server sees this trace
+	//    id and any future server-side instrumentation can correlate.
+	let tracer = trace.getTracer('ydb-telemetry-example')
 
-// `Query` extends `EventEmitter`; its `.finally` aborts an internal controller
-// which can synthesise a stray `'error'` event after the awaited result is
-// already resolved. Demos silence it; production code should attach
-// `.on('error', …)` per query or install a process-level handler.
-process.on('uncaughtException', (err) => {
-	if (err instanceof Error && err.name === 'AbortError') return
-	throw err
-})
+	await tracer.startActiveSpan('demo.workload', async (span) => {
+		try {
+			console.log('\n# 1. single-shot SELECT 1\n')
+			let [[row]] = await sql`SELECT 1 AS n`
+			console.log(`  → result: ${JSON.stringify(row)}\n`)
 
-// 4. Wrap the workload in a user-created span. The propagation middleware in
-//    `@ydbjs/core` reads `context.active()` on every outgoing RPC and injects
-//    W3C `traceparent` / `tracestate` headers — so the server sees this trace
-//    id and any future server-side instrumentation can correlate.
-let tracer = trace.getTracer('ydb-telemetry-example')
+			console.log('\n# 2. transaction with two SELECTs\n')
+			let result = await sql.begin(async (tx) => {
+				let [[a]] = await tx`SELECT 1 AS a`
+				let [[b]] = await tx`SELECT ${a.a + 1} AS b`
+				return b.b
+			})
+			console.log(`  → result: ${result}\n`)
+		} finally {
+			span.end()
+		}
+	})
 
-await tracer.startActiveSpan('demo.workload', async (span) => {
+	console.log('\n# done, shutting down\n')
+} finally {
 	try {
-		console.log('\n# 1. single-shot SELECT 1\n')
-		let [[row]] = await sql`SELECT 1 AS n`
-		console.log(`  → result: ${JSON.stringify(row)}\n`)
-
-		console.log('\n# 2. transaction with two SELECTs\n')
-		let result = await sql.begin(async (tx) => {
-			let [[a]] = await tx`SELECT 1 AS a`
-			let [[b]] = await tx`SELECT ${a.a + 1} AS b`
-			return b.b
-		})
-		console.log(`  → result: ${result}\n`)
+		await sql.close()
 	} finally {
-		span.end()
+		driver.close()
+		instrumentation.disable()
+		await sdk.shutdown()
 	}
-})
-
-console.log('\n# done, shutting down\n')
-
-// 5. Drain query (publishes `session.closed{pool_close}` for each pooled
-//    session) → close driver (publishes `driver.closed`) → disable
-//    instrumentation so any post-shutdown events stop generating spans →
-//    flush the OTel SDK so the final span batch and metric tick reach the
-//    collector before the process exits.
-await sql[Symbol.asyncDispose]()
-driver[Symbol.dispose]()
-instrumentation.disable()
-await sdk.shutdown()
+}

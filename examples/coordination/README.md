@@ -1,7 +1,7 @@
 # @ydbjs/coordination — Examples
 
 Runnable examples for the `@ydbjs/coordination` package.
-Each file covers one real-world use case independently.
+Each file covers one real-world use case independently. The npm scripts compile `using` and `await using` for runtimes without native syntax support.
 
 ## Prerequisites
 

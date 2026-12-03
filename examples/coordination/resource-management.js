@@ -1,7 +1,7 @@
 /**
  * Resource Management with `await using`
  *
- * JavaScript's Explicit Resource Management proposal (TC39 stage 4, Node >= 18)
+ * JavaScript's Explicit Resource Management syntax
  * gives us `using` and `await using` — a language-level guarantee that a
  * resource is disposed when the enclosing scope exits, no matter how it exits:
  * normal return, thrown exception, or early `break`/`return` inside a loop.
@@ -17,19 +17,20 @@
  * `await using` equivalent so the difference is unmistakable.
  */
 
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { CoordinationClient } from '@ydbjs/coordination'
 import { Driver } from '@ydbjs/core'
 
 let connectionString = process.env.YDB_CONNECTION_STRING ?? 'grpc://localhost:2136/local'
-let driver = new Driver(connectionString)
-await driver.ready()
+using driver = new Driver(connectionString)
+await driver.ready(AbortSignal.timeout(10_000))
 let client = new CoordinationClient(driver)
 
 let utf8 = new TextEncoder()
 
-let nodePath = '/local/resource-management-example'
+let nodePath = `${driver.database}/resource-management-example-${randomUUID()}`
 
 // ── 1. Session lifetime ───────────────────────────────────────────────────────
 
@@ -190,58 +191,40 @@ async function campaignExample(signal) {
 
 async function main() {
 	let ctrl = new AbortController()
-	setTimeout(() => ctrl.abort(new Error('example timeout')), 10_000)
-
+	let signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(10_000)])
+	await client.createNode(nodePath, {}, signal)
 	try {
-		await client.createNode(nodePath, {})
-	} catch {
-		// Node may already exist.
-	}
+		{
+			await using session = await client.createSession(nodePath, {}, signal)
+			await session.semaphore('quota').create({ limit: 10 }, signal)
+			await session.semaphore('leader').create({ limit: 1 }, signal)
+		}
 
-	// Ensure semaphores used by examples exist before running them.
-	try {
-		await using session = await client.createSession(nodePath, {}, ctrl.signal)
-		await session.semaphore('quota').create({ limit: 10 }, ctrl.signal)
-	} catch {
-		// May already exist.
-	}
-
-	try {
-		await using session = await client.createSession(nodePath, {}, ctrl.signal)
-		await session.semaphore('leader').create({ limit: 1 }, ctrl.signal)
-	} catch {
-		// May already exist.
-	}
-
-	try {
 		console.log('\n── 1. Session lifetime ─────────────────────────────')
-		await oldSessionUsage(ctrl.signal)
-		await newSessionUsage(ctrl.signal)
+		await oldSessionUsage(signal)
+		await newSessionUsage(signal)
 
 		console.log('\n── 2. Lock / Lease lifetime ────────────────────────')
-		await oldLockUsage(ctrl.signal)
-		await newLockUsage(ctrl.signal)
+		await oldLockUsage(signal)
+		await newLockUsage(signal)
 
 		console.log('\n── 3. Error safety ─────────────────────────────────')
-		await oldErrorSafety(ctrl.signal).catch((e) => console.log('[old] caught:', e.message))
-		await newErrorSafety(ctrl.signal).catch((e) => console.log('[new] caught:', e.message))
+		await oldErrorSafety(signal).catch((e) => console.log('[old] caught:', e.message))
+		await newErrorSafety(signal).catch((e) => console.log('[new] caught:', e.message))
 
 		console.log('\n── 4. Multiple resources ───────────────────────────')
-		await oldMultiResource(ctrl.signal)
-		await newMultiResource(ctrl.signal)
+		await oldMultiResource(signal)
+		await newMultiResource(signal)
 
 		console.log('\n── 5. Leadership ───────────────────────────────────')
-		await campaignExample(ctrl.signal)
+		await campaignExample(signal)
 
+		signal.throwIfAborted()
 		console.log('\nAll examples completed.')
 	} finally {
 		ctrl.abort()
-		await client.dropNode(nodePath).catch(() => {})
-		driver.close()
+		await client.dropNode(nodePath, AbortSignal.timeout(5000))
 	}
 }
 
-main().catch((error) => {
-	console.error(error)
-	process.exit(1)
-})
+await main()

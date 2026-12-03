@@ -8,11 +8,13 @@
 	},
 	"scripts": {
 		"start": "node index.js",
-		"dev": "DEBUG=ydbjs:* node index.js"
+		"dev": "DEBUG=ydbjs:* node index.js",
+		"test": "node --test e2e.js"
 	},
 	"dependencies": {
 		"@langchain/openai": "^1.0.0",
-		"@ydbjs/langchain": "*"
+		"@ydbjs/langchain": "*",
+		"@langchain/core": "^1.1.48"
 	},
 	"engines": {
 		"node": ">=20.19.0",

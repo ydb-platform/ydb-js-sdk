@@ -148,44 +148,33 @@ let enableDiscovery = process.env.ENABLE_DISCOVERY === '1'
 console.log(`# diagnostics example, connecting to ${connectionString}`)
 console.log(`# discovery=${enableDiscovery ? 'on' : 'off'}\n`)
 
-// `using` for the driver and `await using` for the query client — dispose
-// runs in reverse order so the session pool drains (publishing
-// `session.closed{pool_close}`) BEFORE `driver.close()` fires `driver.closed`.
-using driver = new Driver(connectionString, {
+let driver = new Driver(connectionString, {
 	'ydb.sdk.enable_discovery': enableDiscovery,
 })
-await driver.ready()
+let sql = query(driver)
+try {
+	await driver.ready()
+	console.log('\n# 1. single-shot SELECT 1\n')
+	{
+		let [[row]] = await sql`SELECT 1 AS n`
+		console.log(`\n  → result: ${JSON.stringify(row)}\n`)
+	}
 
-await using sql = query(driver)
+	console.log('\n# 2. transaction with two SELECTs\n')
+	{
+		let result = await sql.begin(async (tx) => {
+			let [[a]] = await tx`SELECT 1 AS a`
+			let [[b]] = await tx`SELECT ${a.a + 1} AS b`
+			return b.b
+		})
+		console.log(`\n  → result: ${result}\n`)
+	}
 
-// `Query` extends `EventEmitter`. Its `.finally` aborts an internal controller
-// which can synthesise a stray `'error'` event after the awaited result is
-// already resolved — unhandled by default. Demos run with the noisy event
-// silenced; production code should attach `.on('error', …)` per query or
-// install a process-level handler.
-process.on('uncaughtException', (err) => {
-	if (err instanceof Error && err.name === 'AbortError') return
-	throw err
-})
-
-console.log('\n# 1. single-shot SELECT 1\n')
-{
-	let [[row]] = await sql`SELECT 1 AS n`
-	console.log(`\n  → result: ${JSON.stringify(row)}\n`)
+	console.log('\n# done, shutting down\n')
+} finally {
+	try {
+		await sql.close()
+	} finally {
+		driver.close()
+	}
 }
-
-console.log('\n# 2. transaction with two SELECTs\n')
-{
-	let result = await sql.begin(async (tx) => {
-		let [[a]] = await tx`SELECT 1 AS a`
-		let [[b]] = await tx`SELECT ${a.a + 1} AS b`
-		return b.b
-	})
-	console.log(`\n  → result: ${result}\n`)
-}
-
-console.log('\n# done, shutting down\n')
-
-// `await using` above releases sql first (drains the session pool, fires
-// `session.closed{pool_close}`), then `using driver` closes the driver and
-// fires `driver.closed`. No manual close() calls needed.
