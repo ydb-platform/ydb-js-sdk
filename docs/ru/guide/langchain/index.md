@@ -9,9 +9,13 @@ description: 'YDB VectorStore для LangChain.js: KNN-поиск, фильтр�
 
 ## Установка
 
+Требуется Node.js `>=20.19.0`.
+
 ```bash
 npm install @ydbjs/langchain @langchain/core
 ```
+
+Для примера с OpenAI установите `@langchain/openai` и задайте `OPENAI_API_KEY`.
 
 ## Быстрый старт
 
@@ -27,7 +31,7 @@ await store.addDocuments([
   { pageContent: 'LangChain поддерживает YDB', metadata: { source: 'docs' } },
 ])
 
-const results = await store.similaritySearch('YDB векторный поиск', 4)
+let results = await store.similaritySearch('YDB векторный поиск', 4)
 console.log(results)
 ```
 
@@ -37,41 +41,66 @@ console.log(results)
 
 ### Driver, управляемый стором (connection string)
 
-Стор создаёт Driver и владеет им. Используйте `await using` или вызывайте `store.close()` по завершении.
+Если передать строку подключения, стор сам создаст `Driver` и `QueryClient`. Используйте `await using` или вызовите `await store.close()`, чтобы дождаться закрытия пула сессий и драйвера.
 
 ```typescript
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   connectionString: 'grpc://localhost:2136/local',
 })
+
 // ...
-store.close()
+
+await store.close()
 ```
 
 ### Driver, управляемый вызывающим кодом
 
-Передайте готовый экземпляр `Driver` — его жизненный цикл остаётся за вами.
+Если передать готовый `Driver`, стор создаст собственный клиент запросов. Вызовите `await store.close()`, чтобы закрыть его пул сессий. Драйвер можно закрыть, когда с ним закончат работать все клиенты.
 
 ```typescript
 import { Driver } from '@ydbjs/core'
 
-const driver = new Driver('grpc://localhost:2136/local')
+let driver = new Driver('grpc://localhost:2136/local')
+
 await driver.ready()
 
-const store = new YDBVectorStore(embeddings, { driver })
+let store = new YDBVectorStore(embeddings, { driver })
+
 // ...
+
+await store.close()
 driver.close()
+```
+
+### Общий QueryClient
+
+В ветке v6 точка входа `@ydbjs/query/client` доступна начиная с `@ydbjs/query` 6.4.
+
+Передайте `queryClient`, чтобы векторный поиск и остальные запросы приложения использовали один пул сессий. Общим клиентом и драйвером управляет приложение. Сначала закройте все сторы, затем клиент и последним драйвер. В примере ниже `await using` задаёт такой порядок при выходе из блока.
+
+```typescript
+import { Driver } from '@ydbjs/core'
+import { QueryClient } from '@ydbjs/query/client'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using queryClient = new QueryClient(driver)
+await using store = new YDBVectorStore(embeddings, { queryClient })
+
+await store.similaritySearch('векторный поиск в YDB', 4)
 ```
 
 ## Статические хелперы
 
 ```typescript
 // Создать стор и вставить документы за один вызов
-const store = await YDBVectorStore.fromDocuments(docs, embeddings, {
+let store = await YDBVectorStore.fromDocuments(docs, embeddings, {
   connectionString: 'grpc://localhost:2136/local',
 })
+```
 
+```typescript
 // Подключиться к существующей таблице без CREATE TABLE
-const store = YDBVectorStore.fromExistingTable(embeddings, {
+let store = YDBVectorStore.fromExistingTable(embeddings, {
   driver,
   table: 'my_vectors',
 })
@@ -82,7 +111,7 @@ const store = YDBVectorStore.fromExistingTable(embeddings, {
 ```typescript
 import { Document } from '@langchain/core/documents'
 
-const ids = await store.addDocuments([
+let ids = await store.addDocuments([
   new Document({ pageContent: 'первый документ', metadata: { source: 'wiki' } }),
   new Document({ pageContent: 'второй документ', metadata: { source: 'docs' }, id: 'my-id' }),
 ])
@@ -90,32 +119,44 @@ const ids = await store.addDocuments([
 // ids[1] → 'my-id'
 ```
 
-- Документы без явного `id` получают случайный UUID.
-- Повторная вставка документа с тем же `id` **заменяет** его (семантика UPSERT).
-- Батчи больше 32 документов разбиваются автоматически.
+`addDocuments(documents, { ids })` и `addVectors(vectors, documents, { ids })` принимают явные идентификаторы. `options.ids` имеет приоритет над `Document.id`. Если оба значения отсутствуют, стор генерирует UUID. Массив `ids` должен содержать по одной непустой строке на документ. Стор проверяет `options.ids` до запроса к модели и создания таблицы.
+
+```typescript
+await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
+await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
+```
+
+Повторная вставка с тем же ID заменяет документ (`UPSERT`). Это правило применяется и к ID, которые передаёт LangChain `index()` через `RecordManager`.
+
+`addDocuments` передаёт все тексты модели эмбеддингов за один вызов. `batchSize` задаёт число документов в одной записи в YDB, по умолчанию 32. Стор записывает пакеты последовательно. Если один из них завершится с ошибкой, предыдущие останутся в таблице. Для повторного вызова используйте те же ID.
+
+Методы `addVectors` и `similaritySearchVectorWithScore` принимают готовые векторы в виде `number[]` и `Float32Array`. При включении индекса укажите в `indexVectorDimension` размерность вектора вашей модели.
 
 ## Поиск по сходству
 
 ```typescript
 // Возвращает Document[]
-const docs = await store.similaritySearch('текст запроса', 4)
+let docs = await store.similaritySearch('текст запроса', 4)
 
 // Возвращает [Document, score][]
-const scored = await store.similaritySearchWithScore('текст запроса', 4)
+let scored = await store.similaritySearchWithScore('текст запроса', 4)
 
 // Поиск по готовому вектору эмбеддинга
-const vectorResults = await store.similaritySearchVectorWithScore(queryVector, 4)
+let vectorResults = await store.similaritySearchVectorWithScore(queryVector, 4)
 ```
 
 ## Фильтрация по метаданным
 
-Каждая пара ключ-значение превращается в предикат `JSON_VALUE`; несколько пар объединяются через `AND`.
+Для каждой пары ключ-значение стор строит предикат `JSON_VALUE`, а несколько предикатов объединяет через `AND`. Значения фильтра — строки, ключи — относительные пути JSONPath. Ключ `tenant.id` выбирает поле `id` внутри объекта `tenant`, а `'"tenant.id"'` — поле с буквальным именем `tenant.id`.
 
 ```typescript
-const results = await store.similaritySearch('запрос', 4, {
+let results = await store.similaritySearch('запрос', 4, {
   source: 'docs',
   lang: 'ru',
 })
+
+await store.similaritySearch('query', 4, { 'tenant.id': 'nested-value' })
+await store.similaritySearch('query', 4, { '"tenant.id"': 'literal-value' })
 ```
 
 > **Примечание:** фильтрация по метаданным несовместима с `indexEnabled: true`.
@@ -133,7 +174,7 @@ const results = await store.similaritySearch('запрос', 4, {
 ```typescript
 import { YDBVectorStore, YDBSearchStrategy } from '@ydbjs/langchain'
 
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   driver,
   strategy: YDBSearchStrategy.EuclideanDistance,
 })
@@ -144,10 +185,10 @@ const store = new YDBVectorStore(embeddings, {
 Создайте индекс `vector_kmeans_tree` для сублинейного поиска на больших таблицах.
 
 ```typescript
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   driver,
   indexEnabled: true,
-  vectorDimension: 1536, // пропустить авто-определение размерности
+  indexVectorDimension: 1536, // Размерность вектора модели
 })
 
 await store.addDocuments(docs)
@@ -176,12 +217,14 @@ await store.delete({ deleteAll: true })
 await store.drop()
 ```
 
+`deleteAll` принимает логическое значение. При `deleteAll: true` стор удаляет все строки. Пустой массив `ids` без `deleteAll: true` не выполняет запросов.
+
 ## Переопределение имён колонок
 
 Используйте `columnMap` при подключении к таблице с нестандартной схемой.
 
 ```typescript
-const store = new YDBVectorStore(embeddings, {
+let store = new YDBVectorStore(embeddings, {
   driver,
   table: 'my_vectors',
   columnMap: {
@@ -197,10 +240,10 @@ const store = new YDBVectorStore(embeddings, {
 
 В репозитории есть готовый пример:
 
-- `examples/langchain` — TypeScript CLI-пример со вставкой, поиском, фильтрацией по метаданным, удалением и демонстрацией стратегий поиска.
+- `examples/langchain` — JavaScript CLI-пример со вставкой, поиском, фильтрацией по метаданным, удалением и демонстрацией стратегий поиска.
 
 ```bash
 cd examples/langchain
 npm install
-OPENAI_API_KEY=sk-... npm start
+npm start
 ```
