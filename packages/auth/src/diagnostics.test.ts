@@ -103,7 +103,7 @@ test('publishes ydb:auth.provider.failed when metadata fetch fails', async () =>
 	expect(failed.payloads).toHaveLength(1)
 	let p = failed.payloads[0] as any
 	expect(p.provider).toBe('metadata')
-	expect(p.error).toBeDefined()
+	expect(p.error).toBeInstanceOf(Error)
 })
 
 test('publishes ydb:auth.token.expired once per incident across concurrent metadata calls', async () => {
@@ -201,18 +201,16 @@ test('publishes ydb:auth.token.refreshed with expiresAt for static provider', as
 	expect(p.expiresAt).toBeGreaterThanOrEqual(before + 4 * 60_000)
 })
 
-test('publishes ydb:auth.provider.failed when static login fails', async () => {
+test('publishes ydb:auth.provider.failed when static login fails', async (tc) => {
 	await using server = await startAuthServer({ fail: true })
 	using failed = collect('ydb:auth.provider.failed')
 
 	let provider = new StaticCredentialsProvider({ username: 'u', password: 'p' }, server.endpoint)
 
-	await expect(provider.getToken(true, AbortSignal.timeout(200))).rejects.toThrow(
-		/login boom|aborted/i
-	)
+	await expect(provider.getToken(true, tc.signal)).rejects.toThrow('login boom')
 
 	expect(failed.payloads.length).toBeGreaterThanOrEqual(1)
 	let p = failed.payloads[0] as any
 	expect(p.provider).toBe('static')
-	expect(p.error).toBeDefined()
+	expect(p.error).toBeInstanceOf(Error)
 })

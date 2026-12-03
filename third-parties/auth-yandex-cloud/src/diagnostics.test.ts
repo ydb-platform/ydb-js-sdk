@@ -165,18 +165,16 @@ test('failed background refresh publishes ydb:auth.provider.failed without break
 	expect(failed.payloads[0]).toMatchObject({ provider: 'yc-service-account' })
 })
 
-test('publishes ydb:auth.provider.failed when IAM API rejects the JWT', async () => {
+test('publishes ydb:auth.provider.failed when IAM API rejects the JWT', async (tc) => {
 	global.fetch = vi.fn(async () => new Response('forbidden', { status: 403 }))
 	using failed = collect('ydb:auth.provider.failed')
 
 	let provider = new ServiceAccountCredentialsProvider(mockKey)
 
-	await expect(provider.getToken(true, AbortSignal.timeout(200))).rejects.toThrow(
-		/IAM API error|aborted/i
-	)
+	await expect(provider.getToken(true, tc.signal)).rejects.toThrow('IAM API error')
 
 	expect(failed.payloads.length).toBeGreaterThanOrEqual(1)
 	let p = failed.payloads[0] as any
 	expect(p.provider).toBe('yc-service-account')
-	expect(p.error).toBeDefined()
+	expect(p.error).toBeInstanceOf(Error)
 })
