@@ -5,15 +5,27 @@ import { type JSValue, type Value, fromJs } from '@ydbjs/value'
 export type QueryParameters = Readonly<Record<string, Value | JSValue>>
 
 export function encodeParameters(parameters: QueryParameters): Record<string, TypedValue> {
-	if (parameters === null || typeof parameters !== 'object' || Array.isArray(parameters))
+	if (parameters === null || typeof parameters !== 'object' || Array.isArray(parameters)) {
 		throw new TypeError('Query parameters must be a named object.')
-	let encoded: Record<string, TypedValue> = Object.create(null)
+	}
+
+	let result: Record<string, TypedValue> = Object.create(null)
+
 	for (let [key, input] of Object.entries(parameters)) {
 		let name = key.startsWith('$') ? key : '$' + key
-		if (!/^\$[A-Za-z_][A-Za-z_0-9]*$/.test(name))
+
+		if (!/^\$[A-Za-z_][A-Za-z_0-9]*$/.test(name)) {
 			throw new TypeError(`Invalid query parameter name: ${key}`)
-		if (name in encoded) throw new TypeError(`Duplicate query parameter: ${name}`)
-		if (input === undefined) throw new TypeError(`Query parameter ${name} is undefined.`)
+		}
+
+		if (name in result) {
+			throw new TypeError(`Duplicate query parameter: ${name}`)
+		}
+
+		if (input === undefined) {
+			throw new TypeError(`Query parameter ${name} is undefined.`)
+		}
+
 		let value =
 			input !== null &&
 			typeof input === 'object' &&
@@ -22,10 +34,13 @@ export function encodeParameters(parameters: QueryParameters): Record<string, Ty
 				? (input as Value)
 				: fromJs(input as JSValue)
 		let wire = create(TypedValueSchema, { type: value.type.encode(), value: value.encode() })
+
 		assertParameterType(wire.type!)
-		encoded[name] = wire
+
+		result[name] = wire
 	}
-	return encoded
+
+	return result
 }
 
 function assertParameterType(type: WireType): void {
@@ -39,10 +54,14 @@ function assertParameterType(type: WireType): void {
 			assertParameterType(type.type.value.payload!)
 			break
 		case 'tupleType':
-			for (let item of type.type.value.elements) assertParameterType(item)
+			for (let item of type.type.value.elements) {
+				assertParameterType(item)
+			}
 			break
 		case 'structType':
-			for (let item of type.type.value.members) assertParameterType(item.type!)
+			for (let item of type.type.value.members) {
+				assertParameterType(item.type!)
+			}
 			break
 		case 'variantType':
 			throw new TypeError(

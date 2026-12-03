@@ -19,7 +19,7 @@ export class StructType implements Type {
 			return
 		}
 
-		const indices = names.map((_, i) => i)
+		let indices = names.map((_, i) => i)
 		indices.sort((a, b) => names[a]!.localeCompare(names[b]!))
 
 		for (let i of indices) {
@@ -98,7 +98,7 @@ export class Struct<
 		let types: Type[] = []
 
 		// Sort both arrays based on names
-		const indices = keys.map((_, i) => i)
+		let indices = keys.map((_, i) => i)
 		indices.sort((a, b) => keys[a]!.localeCompare(keys[b]!))
 
 		for (let i of indices) {

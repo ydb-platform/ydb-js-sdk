@@ -85,6 +85,7 @@ export type DriverOptions = {
 
 	'ydb.sdk.application'?: string
 	'ydb.sdk.ready_timeout_ms'?: number
+	/** Maximum token acquisition time before an RPC, in milliseconds. Defaults to 10000. */
 	'ydb.sdk.token_timeout_ms'?: number
 	'ydb.sdk.enable_discovery'?: boolean
 	'ydb.sdk.discovery_timeout_ms'?: number

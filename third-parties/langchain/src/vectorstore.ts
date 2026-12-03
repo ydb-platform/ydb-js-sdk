@@ -50,7 +50,7 @@ export type YDBSearchStrategyType = (typeof YDBSearchStrategy)[keyof typeof YDBS
  * index DDL. `Record` enforces exhaustiveness at compile time — a new strategy
  * added to {@link YDBSearchStrategy} must be added here too.
  */
-const INDEX_STRATEGY_DDL: Record<YDBSearchStrategyType, string> = {
+let INDEX_STRATEGY_DDL: Record<YDBSearchStrategyType, string> = {
 	CosineSimilarity: "similarity = 'cosine'",
 	InnerProductSimilarity: "similarity = 'inner_product'",
 	CosineDistance: "distance = 'cosine'",
@@ -206,7 +206,8 @@ export type YDBVectorStoreQueryClientConfig = YDBVectorStoreBaseConfig &
  * Metadata filter for similarity search.
  *
  * Each key-value pair is translated to a
- * `JSON_VALUE(metadata, '$.key') = 'value'` condition.
+ * `JSON_VALUE(metadata, '$.key') = 'value'` condition. Keys are relative JSON paths:
+ * `tenant.id` selects a nested field; `'"tenant.id"'` selects a literal dotted key.
  * Multiple entries are combined with `AND`.
  *
  * **Limitations:**
@@ -400,7 +401,7 @@ export class YDBVectorStore extends VectorStore {
 				'Either `driver` or a non-empty `connectionString` must be provided. To borrow an existing pool, pass `queryClient`.'
 			)
 		}
-		// The build-info symbol is local to each installed copy of core.
+		// A borrowed driver can be from a different installed copy of core.
 		this.#client.driver[kRegisterLibrary]?.('@ydbjs/langchain', pkg.version)
 	}
 
@@ -654,8 +655,7 @@ export class YDBVectorStore extends VectorStore {
 	 * embedding column.
 	 *
 	 * **When to call:** after inserting the initial batch of documents and before
-	 * the store goes into production.  Documents added after index creation are
-	 * still searchable — YDB scans them without the index, then merges results.
+	 * the store goes into production.
 	 *
 	 * **Trade-off:** the index enables sub-linear search at the cost of recall.
 	 * Tune `indexConfigLevels`, `indexConfigClusters`, and
@@ -688,11 +688,7 @@ export class YDBVectorStore extends VectorStore {
 		)
 	}
 
-	/**
-	 * Drain the QueryClient session pool, then close the Driver if this store
-	 * owns it. With an application Driver, only the store's pool is released.
-	 * With a borrowed QueryClient, its caller keeps both the pool and Driver.
-	 */
+	/** Drain the session pool if the store created it, then close any owned driver. */
 	close(): Promise<void> {
 		if (this.#closing) return this.#closing
 		if (!this.#ownsClient) return (this.#closing = Promise.resolve())
