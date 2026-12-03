@@ -13,7 +13,7 @@
 		"dev": "npm run build --silent && DEBUG=ydbjs:* node dist/index.js"
 	},
 	"dependencies": {
-		"@langchain/openai": "^1.7.0",
+		"@langchain/openai": "^1.8.6",
 		"@ydbjs/langchain": "*",
 		"@langchain/core": "^1.5.1"
 	},

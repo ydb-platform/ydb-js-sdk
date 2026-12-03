@@ -51,7 +51,7 @@ jobs:
         run: |
           version="${PR_NUMBER:+$PR_NUMBER-}$(git rev-parse --short=7 HEAD)"
           npm pkg set "version=$version" -w packages -w third-parties
-          npx --yes pkg-pr-new@0.0.94 publish --no-compact --no-template './packages/*' './third-parties/*'
+          npx --yes pkg-pr-new@0.0.95 publish --no-compact --no-template './packages/*' './third-parties/*'
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   examples:

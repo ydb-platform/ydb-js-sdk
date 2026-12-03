@@ -30,10 +30,10 @@ OpenTelemetry instrumentation for the YDB JavaScript SDK. Subscribes to
 ## Installation
 
 ```sh
-npm install @ydbjs/telemetry @opentelemetry/sdk-node@^0.300
+npm install @ydbjs/telemetry @opentelemetry/sdk-node@^0.302
 ```
 
-This version requires OpenTelemetry API 1.10 and SDK 3.x (experimental packages 0.300.x). Update your providers, processors, and exporters together; SDK 2.x providers do not support API 1.10.
+This version requires OpenTelemetry API 1.10 and SDK 3.x (experimental packages 0.302.x). Update your providers, processors, and exporters together; SDK 2.x providers do not support API 1.10.
 
 ## Usage
 
