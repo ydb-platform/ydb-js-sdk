@@ -91,9 +91,8 @@ export interface YDBVectorStoreBaseConfig {
 	 */
 	strategy?: YDBSearchStrategyType
 	/**
-	 * When `true`, every schema-initialisation step issues `DROP TABLE IF EXISTS`
-	 * before `CREATE TABLE`. Useful during development or testing for a
-	 * guaranteed fresh start. Defaults to `false`.
+	 * Drop the table before the store's first lazy initialization. A confirmed
+	 * drop is consumed even if creating the table subsequently fails. Defaults to `false`.
 	 */
 	dropExistingTable?: boolean
 	/**
@@ -328,7 +327,8 @@ export class YDBVectorStore extends VectorStore {
 	#client: QueryClient
 	#ownsClient = true
 	#ownedDriver?: Driver
-	#promise: Promise<void> | undefined
+	#tableReady: Promise<void> | undefined
+	#pendingDrop: Promise<void> | undefined
 
 	#table: string
 	#columnMap: YDBColumnMap
@@ -411,16 +411,25 @@ export class YDBVectorStore extends VectorStore {
 
 	async #ensureTable(): Promise<void> {
 		this.#assertOpen()
-		this.#promise ??= this.#runInit()
-		await this.#promise
+		if (this.#pendingDrop) {
+			await this.#pendingDrop
+			return this.#ensureTable()
+		}
+		this.#tableReady ??= Promise.resolve()
+			.then(() => this.#runInit())
+			.catch((error: unknown) => {
+				// CREATE IF NOT EXISTS is safe to repeat. An unconfirmed DROP stays failed.
+				if (!this.#dropExistingTable) this.#tableReady = undefined
+				throw error
+			})
+		await this.#tableReady
 	}
 
 	async #runInit(): Promise<void> {
 		let { id, document, embedding, metadata } = this.#columnMap
 		if (this.#dropExistingTable) {
-			await this.#client.retrySession((session) =>
-				session.execute(`DROP TABLE IF EXISTS ${this.#table}`)
-			)
+			await this.#dropTable()
+			this.#dropExistingTable = false
 		}
 		await this.#client.retrySession((session) =>
 			session.execute(`CREATE TABLE IF NOT EXISTS ${this.#table} (
@@ -606,17 +615,29 @@ export class YDBVectorStore extends VectorStore {
 	 */
 	async drop(): Promise<void> {
 		this.#assertOpen()
-		await this.#client.driver.ready()
-		// Wait out any in-flight CREATE TABLE so DROP doesn't race with it.
+		if (this.#pendingDrop) return this.#pendingDrop
+
+		// An explicit drop may recover a failed initialization, or follow a CREATE already in flight.
+		let previous = this.#tableReady ?? Promise.resolve()
+		let dropping = previous.catch(() => {}).then(() => this.#dropTable())
+		this.#pendingDrop = dropping
 		try {
-			await this.#promise
-		} catch {
-			// Init failure is irrelevant — we're dropping the table anyway.
+			await dropping
+			this.#dropExistingTable = false
+			this.#tableReady = undefined
+		} catch (error) {
+			// Reads and writes must see the failure until a caller explicitly requests another drop.
+			this.#tableReady = dropping
+			throw error
+		} finally {
+			this.#pendingDrop = undefined
 		}
+	}
+
+	async #dropTable(): Promise<void> {
 		await this.#client.retrySession((session) =>
 			session.execute(`DROP TABLE IF EXISTS ${this.#table}`)
 		)
-		this.#promise = undefined
 	}
 
 	/**
@@ -760,6 +781,6 @@ export class YDBVectorStore extends VectorStore {
 	}
 
 	#markInitialized(): void {
-		this.#promise = Promise.resolve()
+		this.#tableReady = Promise.resolve()
 	}
 }
