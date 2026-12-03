@@ -14,6 +14,18 @@
 		"vitest/require-mock-type-parameters": "off",
 		"vitest/consistent-test-it": ["error", { "fn": "test" }],
 		"vitest/max-nested-describe": ["error", { "max": 0 }],
+		"vitest/expect-expect": [
+			"error",
+			{
+				"assertFunctionNames": [
+					"expect",
+					"expectTypeOf",
+					"assert",
+					"assertType",
+					"t.expect"
+				]
+			}
+		],
 		"vitest/valid-expect": [
 			"error",
 			{
