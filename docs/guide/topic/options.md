@@ -22,7 +22,7 @@ title: Topic — Options
 Methods and behavior:
 
 - `read({ limit?, batchWindowMs?, signal? })`: `AsyncIterable<TopicMessage[]>`
-  - Returns a sequence of message batches. `limit` caps the total messages fetched per iteration to control latency/memory. `batchWindowMs` sets the max time to accumulate a batch before yielding; on an idle topic, the iterator yields an empty batch `[]`, enabling non‑blocking event loop integration. `signal` cancels waiting/reading.
+  - `limit` caps the number of messages per yielded batch. `batchWindowMs` bounds the time to accumulate it. An idle window yields `[]` and reading continues. `signal` cancels the wait.
 - `commit(messages | message)`: `Promise<void>`
   - Acknowledges the supplied messages per partition. A commit can include a server-side gap immediately before a message. Other delivered messages stay uncommitted until the application commits them.
   - Why: implements at‑least‑once. Commit separates “read” from “processed” and enables safe recovery.

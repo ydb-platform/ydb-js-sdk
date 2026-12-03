@@ -20,7 +20,7 @@ npm install @ydbjs/error@6.0.0-alpha.2
 
 ## Usage
 
-`TransactionCompletionError` from `@ydbjs/error` means the database commit succeeded but a completion hook failed. Its `committed` field is `true`, and `cause` contains the original hook error. Replaying the transaction would repeat work already committed. It differs from `CommitError`, which reports a failed commit response and does not confirm that a commit succeeded.
+`TransactionCompletionError` from `@ydbjs/error` means the database commit succeeded but a completion hook failed. Its `committed` field is `true`, and `cause` contains the original hook error. Replaying the transaction would repeat work already committed.
 
 ### Handling YDB Errors
 

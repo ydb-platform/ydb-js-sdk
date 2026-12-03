@@ -383,7 +383,7 @@ state.
 
 ## Propagation to YDB
 
-`register()` installs a metadata hook through `addMetadataHook` from `@ydbjs/core`. Before each RPC the instrumentation injects the active OpenTelemetry context, including baggage. An active SDK subscriber span supplies the parent span. The globally registered propagator controls the outgoing headers. Driver then supplies its mandatory YDB headers and authentication token.
+`register()` installs a metadata hook through `addMetadataHook` from `@ydbjs/core`. Before each RPC the instrumentation injects the active OpenTelemetry context, including baggage. An active SDK subscriber span supplies the parent span. The globally registered propagator controls the outgoing headers.
 
 Register telemetry before constructing the driver. Each driver captures its registrations at construction.
 

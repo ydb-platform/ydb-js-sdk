@@ -120,7 +120,7 @@ let ids = await store.addDocuments([
 The `ids` array must contain one non-empty string per document.
 For example, `store.addDocuments([doc], { ids: [''] })` rejects before embedding or schema initialization.
 `addVectors` also checks `options.ids` before schema initialization.
-IDs are validated before embedding or schema initialization.
+When `options.ids` is omitted, the store also validates `Document.id` before schema initialization. In `addDocuments` this happens before embedding.
 
 ```typescript
 await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
@@ -229,7 +229,7 @@ await store.drop()
 
 `deleteAll` must be a boolean. With `deleteAll: true`, the store deletes all rows.
 An empty `ids` array without `deleteAll: true` issues no queries.
-Invalid IDs are rejected before schema initialization.
+When `ids` is supplied, `delete()` rejects invalid IDs before schema initialization.
 
 ## Column Name Overrides
 

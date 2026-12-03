@@ -73,7 +73,7 @@ writer.write(new TextEncoder().encode('hello'))
 await writer.flush()
 ```
 
-At scope exit, the writer first drains accepted messages and waits for acknowledgements under its own shutdown timeout. The driver then closes its connections. Readers likewise retain their graceful commit handling; closing the driver first cancels that work. A request already received by YDB can still complete after local cancellation.
+At scope exit, the writer drains accepted messages under its shutdown timeout before the driver closes its connections. A request already received by YDB can still complete after local cancellation.
 
 ### Using Authentication Providers
 

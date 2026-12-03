@@ -117,7 +117,7 @@ A successful `await store.drop()` consumes the initial drop option even on an un
 The `ids` array must contain one non-empty string per document.
 For example, `store.addDocuments([doc], { ids: [''] })` rejects before embedding or schema initialization.
 `addVectors` also checks `options.ids` before schema initialization.
-IDs are validated before embedding or schema initialization.
+When `options.ids` is omitted, the store also validates `Document.id` before schema initialization. In `addDocuments` this happens before embedding.
 
 ```typescript
 await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
