@@ -93,6 +93,12 @@ const ydbVal = fromJs({ a: 1, b: [true, false] })
 console.log(toJs(ydbVal)) // { a: 1, b: [true, false] }
 ```
 
+## Результаты в формате Temporal
+
+Обычные и потоковые запросы возвращают объекты Temporal для дат, меток времени и интервалов, в том числе внутри контейнеров. Например, YDB Timestamp превращается в `Temporal.Instant` с точностью до микросекунды. В режиме raw возвращаются исходные protobuf-ячейки. `TzDate` и `TzDate32` остаются значениями SDK, которые сохраняют дату и зону.
+
+На Node.js 22 и 24 запускайте приложение командой `node --harmony-temporal app.js`. На Node.js 26 и поддерживаемых версиях Bun флаг не нужен. Приложение также может подключить собственный полифил до чтения временных значений. [Настройка и соответствие типов](https://github.com/ydb-platform/ydb-js-sdk/tree/main/packages/value#temporal-setup).
+
 ## Тип колонки в результате запроса
 
 ```ts

@@ -19,12 +19,6 @@ let sql = query(driver)
 let rows = await sql`SELECT 1 AS one`
 ```
 
-### Temporal result conversion
-
-Buffered and streamed queries return Temporal objects for dates, timestamps and intervals, including values nested in containers. A YDB Timestamp becomes a `Temporal.Instant` with exact microsecond precision. Raw queries return protobuf cells. TzDate and TzDate32 stay typed SDK values to preserve both the date and zone.
-
-On Node.js 22 and 24, launch the application with `node --harmony-temporal app.js`. Node.js 26 and supported Bun releases provide Temporal by default. An application can also supply its own global polyfill before reading temporal results. See [setup and the result type mapping](https://github.com/ydb-platform/ydb-js-sdk/tree/main/packages/value#temporal-setup).
-
 ### Result sets
 
 `session.execute()` returns a `QueryResult<T>` object with `resultSets`, `stats` and `metadata`.
@@ -79,6 +73,8 @@ console.log(
   - Default: each result set contains objects `{ columnName: value }`.
   - `values()`: each result set contains row arrays in column order.
   - `raw()`: return protobuf `Ydb.Value` cells from `@ydbjs/api/value` without converting to JS. These cells do not include their type; use `QueryClient` result-set `columns` when the schema is needed.
+
+See [Types and values](./value) for the JavaScript types returned by a query.
 
 - `syntax(mode)` — text syntax (default `YQL_V1`).
 
