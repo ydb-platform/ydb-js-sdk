@@ -5,7 +5,7 @@ plugins:
     out: ./src/gen
 inputs:
   - git_repo: https://github.com/ydb-platform/ydb-api-protos.git
-    branch: master
+    ref: fd3c7b68eb6804a118c9e2309edd144697f165ef
     depth: 1
     exclude_paths:
       - draft

@@ -56,7 +56,7 @@ Unary and client-streaming methods return `Promise<Response>`. Server-streaming 
 
 ### Generating gRPC and Protocol Buffer Files
 
-From `packages/api` in a repository checkout, run the command below. It installs the tools locked in `plugins/package-lock.json` before generation. The root SDK installation and build do not install or run the generators.
+From `packages/api` in a repository checkout, run the command below. It installs the tools locked in `plugins/package-lock.json` before generation. The root SDK installation and build do not install or run the generators. Both Buf templates pin the same `ydb-api-protos` commit. When updating the schema, change both references and regenerate the messages and services together.
 
 ```sh
 npm run generate

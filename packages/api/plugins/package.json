@@ -6,8 +6,8 @@
 		"generate": "cd .. && buf generate --template buf.gen.yaml && buf generate --template buf.gen.grpc.yaml"
 	},
 	"devDependencies": {
-		"@bufbuild/buf": "^1.75.0",
-		"@bufbuild/protoc-gen-es": "^2.17.0",
-		"@bufbuild/protoplugin": "^2.17.0"
+		"@bufbuild/buf": "1.75.0",
+		"@bufbuild/protoc-gen-es": "2.17.0",
+		"@bufbuild/protoplugin": "2.17.0"
 	}
 }
