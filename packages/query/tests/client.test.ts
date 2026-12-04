@@ -1,4 +1,6 @@
+import { channel } from 'node:diagnostics_channel'
 import { expect, inject, test } from 'vitest'
+import { abortable, withResolvers } from '@ydbjs/abortable'
 import { StatsMode } from '@ydbjs/api/query'
 import { Type_PrimitiveTypeId, type Value } from '@ydbjs/api/value'
 import { Driver } from '@ydbjs/core'
@@ -320,37 +322,51 @@ test('streaming reads all server parts without collecting rows', async (tc) => {
 	expect(result.sum).toBe(4999950000n)
 })
 
-test('breaking an unfinished stream rejects its scope and allows a fresh query', async (tc) => {
+test('breaking an unfinished stream rejects its scope and gives a queued query a fresh session', async (tc) => {
 	using driver = createDriver()
 	await using client = new QueryClient(driver, { poolOptions: { maxSize: 1 } })
+	let firstPart = withResolvers<void>()
+	let waiterQueued = withResolvers<void>()
 	let read = 0
 	let attempts = 0
-	await expect(
-		client.retrySession(
-			{ signal: tc.signal, idempotent: true, retry: { budget: 2, strategy: 0 } },
-			async (scope) => {
-				attempts++
-				let stream = scope.stream<IdRow>(rangeQuery, {}, { responsePartLimitBytes: 1024 })
-				for await (let part of stream) {
-					read += part.rows.length
-					break
-				}
-				expect(stream.summary).toBeUndefined()
+	let heldSession: string | undefined
+	let first = client.retrySession(
+		{ signal: tc.signal, idempotent: true, retry: { budget: 2, strategy: 0 } },
+		async (scope) => {
+			attempts++
+			heldSession = scope.sessionId
+			let stream = scope.stream<IdRow>(rangeQuery, {}, { responsePartLimitBytes: 1024 })
+			for await (let part of stream) {
+				read += part.rows.length
+				firstPart.resolve()
+				await abortable(tc.signal, waiterQueued.promise)
+				break
 			}
-		)
-	).rejects.toThrow(/closed before completion/i)
+			expect(stream.summary).toBeUndefined()
+		}
+	)
+	await Promise.race([firstPart.promise, first])
+	let queued = channel('ydb:query.session.waiter.enqueued')
+	let onQueued = (event: unknown) => {
+		if ((event as { driver: unknown }).driver === driver.identity) waiterQueued.resolve()
+	}
+	queued.subscribe(onQueued)
+	try {
+		let [, result] = await Promise.all([
+			expect(first).rejects.toThrow(/closed before completion/i),
+			client.retrySession({ signal: tc.signal }, (session) => {
+				expect(session.sessionId).not.toBe(heldSession)
+				return session.execute('SELECT 7 AS id')
+			}),
+		])
+		expect(result.resultSets[0]!.rows).toEqual([{ id: 7 }])
+	} finally {
+		queued.unsubscribe(onQueued)
+		waiterQueued.resolve()
+	}
 	expect(attempts).toBe(1)
 	expect(read).toBeGreaterThan(0)
 	expect(read).toBeLessThan(100000)
-
-	let result = await client.retrySession(
-		{
-			signal: tc.signal,
-		},
-		(session) => session.execute('SELECT 7 AS id')
-	)
-
-	expect(result.resultSets[0]!.rows).toEqual([{ id: 7 }])
 })
 
 test('a trailer observer failure rejects the operation without replay', async ({ signal }) => {
