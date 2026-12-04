@@ -145,6 +145,14 @@ export function fromYdb(value: Ydb.Value, type: Ydb.Type): Value {
 	return decodeValue(value, type)
 }
 
+function copyUnknownFields(value: Value, fields: NonNullable<Ydb.Value['$unknown']>): void {
+	// The caller may reuse the message and its unknown-field byte views before encoding.
+	value.encode().$unknown = fields.map((field) => ({
+		...field,
+		data: new Uint8Array(field.data),
+	}))
+}
+
 function decodeValue(value: Ydb.Value, type: Ydb.Type, declared?: Type): Value {
 	switch (type.type.case) {
 		case 'typeId':
@@ -156,6 +164,7 @@ function decodeValue(value: Ydb.Value, type: Ydb.Type, declared?: Type): Value {
 			)
 			if (value.high128) pValue.high128 = value.high128
 
+			if (value.$unknown) copyUnknownFields(pValue, value.$unknown)
 			return pValue
 		case 'listType': {
 			let itemType = type.type.value.item!
@@ -167,7 +176,9 @@ function decodeValue(value: Ydb.Value, type: Ydb.Type, declared?: Type): Value {
 				for (let item of value.items) {
 					if (item.value.case !== 'doubleValue')
 						throw new TypeError('Expected a Double list item')
-					list.items.push(new Double(item.value.value))
+					let number = new Double(item.value.value)
+					if (item.$unknown) copyUnknownFields(number, item.$unknown)
+					list.items.push(number)
 				}
 				return list
 			}

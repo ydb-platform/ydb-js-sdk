@@ -7,7 +7,17 @@ import { type JSValue, fromJs, fromYdb, toJs } from './index.js'
 import { List, ListType } from './list.js'
 import { Null, NullType } from './null.js'
 import { Optional, OptionalType } from './optional.js'
-import { FloatType, Int32, Int32Type, Int64Type, TextType, Uint64Type, Uuid } from './primitive.js'
+import {
+	Bytes,
+	Double,
+	FloatType,
+	Int32,
+	Int32Type,
+	Int64Type,
+	TextType,
+	Uint64Type,
+	Uuid,
+} from './primitive.js'
 import { StructType } from './struct.js'
 import { TupleType } from './tuple.js'
 import type { Type } from './type.js'
@@ -43,6 +53,74 @@ test('decoding snapshots the UUID words when a caller reuses the protobuf messag
 	expect(toJs(fromYdb(decoded.encode(), id.type.encode()))).toBe(
 		'01234567-89ab-cdef-8123-456789abcdef'
 	)
+})
+
+test('preserves unknown protobuf fields when forwarding primitive values', () => {
+	for (let value of [new Int32(7), new Uuid('00112233-4455-6677-8899-aabbccddeeff')]) {
+		// Protobuf field 100 is unknown to this schema. Its varint payload is 123.
+		let bytes = Uint8Array.from([
+			...toBinary(Ydb.ValueSchema, value.encode()),
+			0xa0,
+			0x06,
+			0x7b,
+		])
+		let wire = fromBinary(Ydb.ValueSchema, bytes)
+		let decoded = fromYdb(wire, value.type.encode())
+		expect(toBinary(Ydb.ValueSchema, decoded.encode())).toEqual(bytes)
+	}
+})
+
+test('detaches an empty unknown-field array when decoding a UUID', () => {
+	let uuid = new Uuid('00112233-4455-6677-8899-aabbccddeeff')
+	let bytes = toBinary(Ydb.ValueSchema, uuid.encode())
+	let source = fromBinary(Ydb.ValueSchema, Uint8Array.from([...bytes, 0xa0, 0x06, 0x7b]))
+	let fields = source.$unknown!
+	let field = fields.pop()!
+	let decoded = fromYdb(source, uuid.type.encode())
+	fields.push(field)
+	expect(toBinary(Ydb.ValueSchema, decoded.encode())).toEqual(bytes)
+})
+
+test('retains unknown fields on Double cells in a typed list', () => {
+	let item = new Double(1.25)
+	let bytes = Uint8Array.from([...toBinary(Ydb.ValueSchema, item.encode()), 0xa0, 0x06, 0x7b])
+	let wire = create(Ydb.ValueSchema, { items: [fromBinary(Ydb.ValueSchema, bytes)] })
+	let list = fromYdb(wire, new ListType(item.type).encode()) as List
+	expect(list.items[0]).toBeInstanceOf(Double)
+	expect(toBinary(Ydb.ValueSchema, list.encode().items[0]!)).toEqual(bytes)
+})
+
+test('retains the original scalar and unknown bytes when its source message is reused', () => {
+	let value = new Int32(7)
+	let bytes = Uint8Array.from([
+		...toBinary(Ydb.ValueSchema, value.encode()),
+		0xa0,
+		0x06,
+		0x7b,
+		0xaa,
+		0x06,
+		0x02,
+		0x41,
+		0x42,
+	])
+	let source = fromBinary(Ydb.ValueSchema, bytes.slice())
+	let decoded = fromYdb(source, value.type.encode())
+	source.value = { case: 'int32Value', value: 9 }
+	for (let field of source.$unknown!) field.data.fill(0)
+	source.$unknown!.length = 0
+	expect(toJs(decoded)).toBe(7)
+	expect(toBinary(Ydb.ValueSchema, decoded.encode())).toEqual(bytes)
+})
+
+test('forwarding unknown fields preserves the existing byte view of a String value', () => {
+	let value = new Bytes(Uint8Array.of(1, 2, 3))
+	let wire = fromBinary(
+		Ydb.ValueSchema,
+		Uint8Array.from([...toBinary(Ydb.ValueSchema, value.encode()), 0xa0, 0x06, 0x7b])
+	)
+	let decoded = fromYdb(wire, value.type.encode())
+	expect(toJs(decoded)).toBe(wire.value.value)
+	expect(decoded.encode().value.value).toBe(wire.value.value)
 })
 
 test('distinguishes present null-like values across nested optional levels', () => {
