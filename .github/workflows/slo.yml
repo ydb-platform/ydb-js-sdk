@@ -3,8 +3,6 @@ name: SLO
 on:
   pull_request:
     types: [opened, reopened, synchronize, labeled]
-    branches:
-      - v6
 
 jobs:
   ydb-slo-action:
@@ -23,10 +21,14 @@ jobs:
         sdk:
           - name: node-kv
             image: node:26.14.0
-            command: --setup=kv.setup --teardown=kv.teardown --worker=kv.read --worker=kv.write
+            command: >-
+              --setup=kv.setup --teardown=kv.teardown --worker=kv.read --worker=kv.write
+              --kv.read.rps=1000 --kv.write.rps=100
           - name: bun-kv
             image: oven/bun
-            command: --setup=kv.setup --teardown=kv.teardown --worker=kv.read --worker=kv.write
+            command: >-
+              --setup=kv.setup --teardown=kv.teardown --worker=kv.read --worker=kv.write
+              --kv.read.rps=1000 --kv.write.rps=100
 
     concurrency:
       group: slo-${{ github.ref }}-${{ matrix.sdk.name }}
@@ -87,6 +89,15 @@ jobs:
         with:
           node-version: '26.14.0'
 
+      - name: Build both revisions with the same workload source
+        run: |
+          current="$GITHUB_WORKSPACE/current/tests/slo"
+          baseline="$GITHUB_WORKSPACE/baseline/tests/slo"
+          cp "$current/index.ts" "$current/instrument.ts" "$baseline/"
+          for dir in lib workloads scripts; do
+            rsync -a --delete "$current/$dir/" "$baseline/$dir/"
+          done
+
       - name: Build current workload image
         run: |
           npm --prefix "$GITHUB_WORKSPACE/current" ci
@@ -115,15 +126,10 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           workload_name: ${{ matrix.sdk.name }}
           workload_duration: '900'
+          fail_on_workload_error: true
           workload_current_ref: ${{ github.head_ref || github.ref_name }}
           workload_current_image: ydb-app-current
-          workload_current_command: >-
-            ${{ matrix.sdk.command }}
-            --kv.read.rps=1000
-            --kv.write.rps=100
+          workload_current_command: ${{ matrix.sdk.command }}
           workload_baseline_ref: ${{ github.base_ref }}
           workload_baseline_image: ydb-app-baseline
-          workload_baseline_command: >-
-            ${{ matrix.sdk.command }}
-            --kv.read.rps=1000
-            --kv.write.rps=100
+          workload_baseline_command: ${{ matrix.sdk.command }}
