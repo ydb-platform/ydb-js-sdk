@@ -1,5 +1,21 @@
 # @ydbjs/abortable
 
+## 6.2.0
+
+### Minor Changes
+
+- [#761](https://github.com/ydb-platform/ydb-js-sdk/pull/761) [`acfa4e2`](https://github.com/ydb-platform/ydb-js-sdk/commit/acfa4e273a24a72ddb65fe853cca59c911e8f95b) Thanks [@polRk](https://github.com/polRk)! - Add cancellable queue reads and terminal transitions to the FSM runtime while preserving the v6 effect handle. Provide promise capabilities through withResolvers on all supported runtimes.
+
+- [#821](https://github.com/ydb-platform/ydb-js-sdk/pull/821) [`a2fc8c7`](https://github.com/ydb-platform/ydb-js-sdk/commit/a2fc8c71468a1173f3ca7ef98114e3347cfb9cef) Thanks [@polRk](https://github.com/polRk)! - Allow an optional signal in `abortable(signal, promise)`. Passing `undefined` returns the supplied promise directly. Credentials providers and graceful shutdown use the same cancellation behavior.
+
+### Patch Changes
+
+- [#769](https://github.com/ydb-platform/ydb-js-sdk/pull/769) [`671b893`](https://github.com/ydb-platform/ydb-js-sdk/commit/671b893de9a4d40a41131cc7ddb7bd833c148869) Thanks [@polRk](https://github.com/polRk)! - Detach all source listeners as soon as a linked signal aborts. Leadership uses this cleanup when a lease ends or its session closes.
+
+- [#761](https://github.com/ydb-platform/ydb-js-sdk/pull/761) [`1d46127`](https://github.com/ydb-platform/ydb-js-sdk/commit/1d4612732bef9b689d38f98ee72edefa595b2566) Thanks [@polRk](https://github.com/polRk)! - Import QueryClient from `@ydbjs/query/client` to execute or stream queries within retry-scoped session and transaction callbacks on the v6 transport. The root entry point retains the tagged SQL API.
+
+  Observe an already-started promise when its caller cancels before the wait begins.
+
 ## 6.1.0
 
 ### Minor Changes

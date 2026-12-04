@@ -16,9 +16,9 @@
 		"@opentelemetry/exporter-trace-otlp-http": "^0.223.2",
 		"@opentelemetry/sdk-metrics": "^2.12.1",
 		"@opentelemetry/sdk-node": "^0.223.2",
-		"@ydbjs/core": "^6.3.1",
-		"@ydbjs/query": "^6.3.0",
-		"@ydbjs/telemetry": "^6.0.1"
+		"@ydbjs/core": "^6.3.2",
+		"@ydbjs/query": "^6.4.0",
+		"@ydbjs/telemetry": "^6.0.2"
 	},
 	"engines": {
 		"node": ">=20.19.0",

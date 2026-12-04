@@ -1,5 +1,28 @@
 # @ydbjs/core
 
+## 6.3.2
+
+### Patch Changes
+
+- [#765](https://github.com/ydb-platform/ydb-js-sdk/pull/765) [`06416c4`](https://github.com/ydb-platform/ydb-js-sdk/commit/06416c4d1f9d54fe4cf739199f1cf4e59dbccad4) Thanks [@polRk](https://github.com/polRk)! - Handle failed background discovery rounds after the driver is ready. The driver continues serving the last known endpoints and refreshes them on the next successful round.
+
+  Retry empty endpoint lists within the discovery deadline. Driver readiness requires a usable endpoint, and an empty refresh preserves the last known routes.
+
+- [#817](https://github.com/ydb-platform/ydb-js-sdk/pull/817) [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb) Thanks [@polRk](https://github.com/polRk)! - Refresh the v6 runtime dependencies. The SDK keeps its ES2022 compilation target for best-effort Node.js 20.19 compatibility. The affected SDK packages use Protobuf-ES 2.13, nice-grpc 2.2, and patched grpc-js 1.14.7. Telemetry uses the maintained OpenTelemetry SDK 2 line with API 1.9, and the LangChain adapter requires `@langchain/core >=1.1.29 <2` so consumers can install the patched UUID dependency. Value updates its date libraries and removes its unused decimal proposal package.
+
+- [#766](https://github.com/ydb-platform/ydb-js-sdk/pull/766) [`60ac6db`](https://github.com/ydb-platform/ydb-js-sdk/commit/60ac6db736183abae49e30500a6e9036505820b7) Thanks [@polRk](https://github.com/polRk)! - Require idempotency to retry gRPC INTERNAL errors. Preserve the caller’s cancellation reason during attempts and backoff, and invoke onRetry before immediate retries.
+
+  Keep discovery retryable by marking the read-only ListEndpoints RPC idempotent.
+
+- [#789](https://github.com/ydb-platform/ydb-js-sdk/pull/789) [`9aa00ff`](https://github.com/ydb-platform/ydb-js-sdk/commit/9aa00ff51e248428ce134d9184570fbae3f52565) Thanks [@polRk](https://github.com/polRk)! - Apply the configured token acquisition timeout to the credentials middleware before sending an RPC. Keep the original call cancellation budget after authorization and prevent a late token from dispatching an expired request.
+- Updated dependencies [[`8d41ffd`](https://github.com/ydb-platform/ydb-js-sdk/commit/8d41ffd59f33973ff0d45a2b6425a299da906b15), [`acfa4e2`](https://github.com/ydb-platform/ydb-js-sdk/commit/acfa4e273a24a72ddb65fe853cca59c911e8f95b), [`671b893`](https://github.com/ydb-platform/ydb-js-sdk/commit/671b893de9a4d40a41131cc7ddb7bd833c148869), [`f7deca6`](https://github.com/ydb-platform/ydb-js-sdk/commit/f7deca642c6ad1db813cdb19355455b12e9877b4), [`1d46127`](https://github.com/ydb-platform/ydb-js-sdk/commit/1d4612732bef9b689d38f98ee72edefa595b2566), [`ee24d08`](https://github.com/ydb-platform/ydb-js-sdk/commit/ee24d08c72e8ea928684644c1dbfeabc9f858cf2), [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb), [`a2fc8c7`](https://github.com/ydb-platform/ydb-js-sdk/commit/a2fc8c71468a1173f3ca7ef98114e3347cfb9cef), [`59b5488`](https://github.com/ydb-platform/ydb-js-sdk/commit/59b5488e8ef7735af45a61b3ceeec8ccf371d82e), [`60ac6db`](https://github.com/ydb-platform/ydb-js-sdk/commit/60ac6db736183abae49e30500a6e9036505820b7)]:
+  - @ydbjs/api@6.1.0
+  - @ydbjs/abortable@6.2.0
+  - @ydbjs/auth@6.3.2
+  - @ydbjs/debug@6.0.6
+  - @ydbjs/error@6.0.7
+  - @ydbjs/retry@6.3.1
+
 ## 6.3.1
 
 ### Patch Changes

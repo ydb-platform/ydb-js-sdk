@@ -1,5 +1,34 @@
 # @ydbjs/query
 
+## 6.4.0
+
+### Minor Changes
+
+- [#761](https://github.com/ydb-platform/ydb-js-sdk/pull/761) [`1d46127`](https://github.com/ydb-platform/ydb-js-sdk/commit/1d4612732bef9b689d38f98ee72edefa595b2566) Thanks [@polRk](https://github.com/polRk)! - Import QueryClient from `@ydbjs/query/client` to execute or stream queries within retry-scoped session and transaction callbacks on the v6 transport. The root entry point retains the tagged SQL API.
+
+  Observe an already-started promise when its caller cancels before the wait begins.
+
+- [#819](https://github.com/ydb-platform/ydb-js-sdk/pull/819) [`2dc3be6`](https://github.com/ydb-platform/ydb-js-sdk/commit/2dc3be68073d08cba5ca64daf46ac7db71bf6c80) Thanks [@polRk](https://github.com/polRk)! - Accept JavaScript values in the SQL tag’s `.parameter()` and `.param()` methods. Named bindings use the same YDB type inference as raw query parameters and keep support for explicit YDB Values.
+
+### Patch Changes
+
+- [#761](https://github.com/ydb-platform/ydb-js-sdk/pull/761) [`2d41acd`](https://github.com/ydb-platform/ydb-js-sdk/commit/2d41acda71c2c26c8c41c1d3be569df3953e4a03) Thanks [@polRk](https://github.com/polRk)! - Keep transaction IDs and lifecycle hooks local to each transaction. If a completion hook throws a retryable error after YDB confirms the commit, report the confirmed outcome and preserve the original error as its cause.
+
+- [#761](https://github.com/ydb-platform/ydb-js-sdk/pull/761) [`b05e20d`](https://github.com/ydb-platform/ydb-js-sdk/commit/b05e20deef60c126e76322bdc9067e345b300135) Thanks [@polRk](https://github.com/polRk)! - Run tagged SQL and explicit session and transaction callbacks through one QueryClient. Preserve server errors during invalidation and retain cancellation reasons with both gRPC transports.
+
+- [#817](https://github.com/ydb-platform/ydb-js-sdk/pull/817) [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb) Thanks [@polRk](https://github.com/polRk)! - Refresh the v6 runtime dependencies. The SDK keeps its ES2022 compilation target for best-effort Node.js 20.19 compatibility. The affected SDK packages use Protobuf-ES 2.13, nice-grpc 2.2, and patched grpc-js 1.14.7. Telemetry uses the maintained OpenTelemetry SDK 2 line with API 1.9, and the LangChain adapter requires `@langchain/core >=1.1.29 <2` so consumers can install the patched UUID dependency. Value updates its date libraries and removes its unused decimal proposal package.
+
+- [#776](https://github.com/ydb-platform/ydb-js-sdk/pull/776) [`795d98d`](https://github.com/ydb-platform/ydb-js-sdk/commit/795d98d305584857b263f359d0801cd29b5e56c7) Thanks [@polRk](https://github.com/polRk)! - Bind ordinary records with a `type` field as YDB structs in tagged queries. Preserve literal backslashes in names passed to `sql.identifier()`.
+- Updated dependencies [[`8d41ffd`](https://github.com/ydb-platform/ydb-js-sdk/commit/8d41ffd59f33973ff0d45a2b6425a299da906b15), [`acfa4e2`](https://github.com/ydb-platform/ydb-js-sdk/commit/acfa4e273a24a72ddb65fe853cca59c911e8f95b), [`671b893`](https://github.com/ydb-platform/ydb-js-sdk/commit/671b893de9a4d40a41131cc7ddb7bd833c148869), [`06416c4`](https://github.com/ydb-platform/ydb-js-sdk/commit/06416c4d1f9d54fe4cf739199f1cf4e59dbccad4), [`75566f4`](https://github.com/ydb-platform/ydb-js-sdk/commit/75566f47aeb24521575d86b20ea365c206db5c09), [`57edba4`](https://github.com/ydb-platform/ydb-js-sdk/commit/57edba47b20da505b4a8783593e9a20d9261150a), [`f7deca6`](https://github.com/ydb-platform/ydb-js-sdk/commit/f7deca642c6ad1db813cdb19355455b12e9877b4), [`1d46127`](https://github.com/ydb-platform/ydb-js-sdk/commit/1d4612732bef9b689d38f98ee72edefa595b2566), [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb), [`a2fc8c7`](https://github.com/ydb-platform/ydb-js-sdk/commit/a2fc8c71468a1173f3ca7ef98114e3347cfb9cef), [`e8f2a8f`](https://github.com/ydb-platform/ydb-js-sdk/commit/e8f2a8fd8b2e0e7bb8333050ff6a19feb6ddb5ea), [`60ac6db`](https://github.com/ydb-platform/ydb-js-sdk/commit/60ac6db736183abae49e30500a6e9036505820b7), [`9aa00ff`](https://github.com/ydb-platform/ydb-js-sdk/commit/9aa00ff51e248428ce134d9184570fbae3f52565), [`2fa93e1`](https://github.com/ydb-platform/ydb-js-sdk/commit/2fa93e1c744e1fb1073b592daed3efa8de5e3b74), [`9734afe`](https://github.com/ydb-platform/ydb-js-sdk/commit/9734afe5f3bf2bcd6f3d7cba13f6d2129fa12f32), [`62c26bf`](https://github.com/ydb-platform/ydb-js-sdk/commit/62c26bf4da206d33418df01b0f1ceab60abf5148), [`1635a0a`](https://github.com/ydb-platform/ydb-js-sdk/commit/1635a0a35be8f4a38ef79cc0f770351507c5ae2a)]:
+  - @ydbjs/api@6.1.0
+  - @ydbjs/abortable@6.2.0
+  - @ydbjs/fsm@6.2.0
+  - @ydbjs/core@6.3.2
+  - @ydbjs/value@6.0.9
+  - @ydbjs/debug@6.0.6
+  - @ydbjs/error@6.0.7
+  - @ydbjs/retry@6.3.1
+
 ## 6.3.0
 
 ### Minor Changes

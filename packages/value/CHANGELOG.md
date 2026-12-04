@@ -1,5 +1,25 @@
 # @ydbjs/value
 
+## 6.0.9
+
+### Patch Changes
+
+- [#772](https://github.com/ydb-platform/ydb-js-sdk/pull/772) [`75566f4`](https://github.com/ydb-platform/ydb-js-sdk/commit/75566f47aeb24521575d86b20ea365c206db5c09) Thanks [@polRk](https://github.com/polRk)! - Decode existing DyNumber columns to the exact decimal text returned by YDB. Preserve the text when remote Drizzle executors supply an SDK Primitive.
+
+- [#817](https://github.com/ydb-platform/ydb-js-sdk/pull/817) [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb) Thanks [@polRk](https://github.com/polRk)! - Refresh the v6 runtime dependencies. The SDK keeps its ES2022 compilation target for best-effort Node.js 20.19 compatibility. The affected SDK packages use Protobuf-ES 2.13, nice-grpc 2.2, and patched grpc-js 1.14.7. Telemetry uses the maintained OpenTelemetry SDK 2 line with API 1.9, and the LangChain adapter requires `@langchain/core >=1.1.29 <2` so consumers can install the patched UUID dependency. Value updates its date libraries and removes its unused decimal proposal package.
+
+- [#826](https://github.com/ydb-platform/ydb-js-sdk/pull/826) [`e8f2a8f`](https://github.com/ydb-platform/ydb-js-sdk/commit/e8f2a8fd8b2e0e7bb8333050ff6a19feb6ddb5ea) Thanks [@polRk](https://github.com/polRk)! - Preserve a decoded primitive's value when its source protobuf field is reused before re-encoding. Binary values continue to reference their original byte view.
+
+- [#788](https://github.com/ydb-platform/ydb-js-sdk/pull/788) [`2fa93e1`](https://github.com/ydb-platform/ydb-js-sdk/commit/2fa93e1c744e1fb1073b592daed3efa8de5e3b74) Thanks [@polRk](https://github.com/polRk)! - Preserve list order when binding plain records interleaved with explicit YDB structs.
+
+- [#797](https://github.com/ydb-platform/ydb-js-sdk/pull/797) [`9734afe`](https://github.com/ydb-platform/ydb-js-sdk/commit/9734afe5f3bf2bcd6f3d7cba13f6d2129fa12f32) Thanks [@polRk](https://github.com/polRk)! - Quote struct member names when rendering YQL types so tagged queries can bind records with spaces and punctuation in their field names. Preserve both UUID words if the application reuses the source protobuf message after decoding it.
+
+- [#778](https://github.com/ydb-platform/ydb-js-sdk/pull/778) [`62c26bf`](https://github.com/ydb-platform/ydb-js-sdk/commit/62c26bf4da206d33418df01b0f1ceab60abf5148) Thanks [@polRk](https://github.com/polRk)! - Preserve UUID words, nested optional presence and empty collection schemas when binding YDB values. Infer dates, binary data and explicit values inside lists as for standalone inputs. Decode TzDate, TzDatetime and TzTimestamp as TZDate in the timezone declared by YDB.
+
+- [#768](https://github.com/ydb-platform/ydb-js-sdk/pull/768) [`1635a0a`](https://github.com/ydb-platform/ydb-js-sdk/commit/1635a0a35be8f4a38ef79cc0f770351507c5ae2a) Thanks [@polRk](https://github.com/polRk)! - Encode and decode Interval as integer microseconds using the signed 64-bit field. Reject values outside the YDB Interval range. Preserve the millisecond fraction of TzTimestamp and the Double element type and precision of Float64Array parameters, including empty arrays.
+- Updated dependencies [[`8d41ffd`](https://github.com/ydb-platform/ydb-js-sdk/commit/8d41ffd59f33973ff0d45a2b6425a299da906b15), [`f7deca6`](https://github.com/ydb-platform/ydb-js-sdk/commit/f7deca642c6ad1db813cdb19355455b12e9877b4), [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb)]:
+  - @ydbjs/api@6.1.0
+
 ## 6.0.8
 
 ### Patch Changes

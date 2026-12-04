@@ -12,9 +12,9 @@
 		"test": "YDB_CONNECTION_STRING=\"$YDB_CONNECTION_STRING_SECURE\" YDB_CA=\"$YDB_SSL_ROOT_CERTIFICATES_FILE\" YDB_USER=root YDB_PASSWORD=1234 YDB_AUTH_ENDPOINT=\"$YDB_CONNECTION_STRING_SECURE\" node index.js"
 	},
 	"dependencies": {
-		"@ydbjs/api": "^6.0.7",
-		"@ydbjs/auth": "^6.3.1",
-		"@ydbjs/core": "^6.3.1"
+		"@ydbjs/api": "^6.1.0",
+		"@ydbjs/auth": "^6.3.2",
+		"@ydbjs/core": "^6.3.2"
 	},
 	"engines": {
 		"node": ">=20.19.0",

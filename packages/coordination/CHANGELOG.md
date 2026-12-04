@@ -1,5 +1,31 @@
 # @ydbjs/coordination
 
+## 6.3.0
+
+### Minor Changes
+
+- [#769](https://github.com/ydb-platform/ydb-js-sdk/pull/769) [`d7f5237`](https://github.com/ydb-platform/ydb-js-sdk/commit/d7f52376f3e1dc74eb78907c44eb55efb9ba5f7e) Thanks [@polRk](https://github.com/polRk)! - Emit the session termination reason on a leadership signal when its coordination session closes or expires. Expose that session lifetime as Semaphore.sessionSignal.
+
+- [#764](https://github.com/ydb-platform/ydb-js-sdk/pull/764) [`cea478d`](https://github.com/ydb-platform/ydb-js-sdk/commit/cea478d0e08bdb862794742bbcd449fa7a3bf640) Thanks [@polRk](https://github.com/polRk)! - Keep persistent session iterators responsive when a session expires or the caller cancels between iterations. Synchronous session disposal and destroy cancel pending work immediately and discard queued watch notifications. Asynchronous disposal waits for graceful shutdown.
+
+### Patch Changes
+
+- [#769](https://github.com/ydb-platform/ydb-js-sdk/pull/769) [`71462c2`](https://github.com/ydb-platform/ydb-js-sdk/commit/71462c2b85c224877607ab521900833f457a23c8) Thanks [@polRk](https://github.com/polRk)! - Wake an idle semaphore watch when its caller cancels, keep existing observation active when a replacement is already cancelled, and preserve ownership handles when release or resignation was cancelled before it started.
+
+- [#769](https://github.com/ydb-platform/ydb-js-sdk/pull/769) [`671b893`](https://github.com/ydb-platform/ydb-js-sdk/commit/671b893de9a4d40a41131cc7ddb7bd833c148869) Thanks [@polRk](https://github.com/polRk)! - Detach all source listeners as soon as a linked signal aborts. Leadership uses this cleanup when a lease ends or its session closes.
+
+- [#817](https://github.com/ydb-platform/ydb-js-sdk/pull/817) [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb) Thanks [@polRk](https://github.com/polRk)! - Refresh the v6 runtime dependencies. The SDK keeps its ES2022 compilation target for best-effort Node.js 20.19 compatibility. The affected SDK packages use Protobuf-ES 2.13, nice-grpc 2.2, and patched grpc-js 1.14.7. Telemetry uses the maintained OpenTelemetry SDK 2 line with API 1.9, and the LangChain adapter requires `@langchain/core >=1.1.29 <2` so consumers can install the patched UUID dependency. Value updates its date libraries and removes its unused decimal proposal package.
+
+- [#821](https://github.com/ydb-platform/ydb-js-sdk/pull/821) [`a2fc8c7`](https://github.com/ydb-platform/ydb-js-sdk/commit/a2fc8c71468a1173f3ca7ef98114e3347cfb9cef) Thanks [@polRk](https://github.com/polRk)! - Allow an optional signal in `abortable(signal, promise)`. Passing `undefined` returns the supplied promise directly. Credentials providers and graceful shutdown use the same cancellation behavior.
+- Updated dependencies [[`8d41ffd`](https://github.com/ydb-platform/ydb-js-sdk/commit/8d41ffd59f33973ff0d45a2b6425a299da906b15), [`acfa4e2`](https://github.com/ydb-platform/ydb-js-sdk/commit/acfa4e273a24a72ddb65fe853cca59c911e8f95b), [`671b893`](https://github.com/ydb-platform/ydb-js-sdk/commit/671b893de9a4d40a41131cc7ddb7bd833c148869), [`06416c4`](https://github.com/ydb-platform/ydb-js-sdk/commit/06416c4d1f9d54fe4cf739199f1cf4e59dbccad4), [`57edba4`](https://github.com/ydb-platform/ydb-js-sdk/commit/57edba47b20da505b4a8783593e9a20d9261150a), [`f7deca6`](https://github.com/ydb-platform/ydb-js-sdk/commit/f7deca642c6ad1db813cdb19355455b12e9877b4), [`1d46127`](https://github.com/ydb-platform/ydb-js-sdk/commit/1d4612732bef9b689d38f98ee72edefa595b2566), [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb), [`a2fc8c7`](https://github.com/ydb-platform/ydb-js-sdk/commit/a2fc8c71468a1173f3ca7ef98114e3347cfb9cef), [`60ac6db`](https://github.com/ydb-platform/ydb-js-sdk/commit/60ac6db736183abae49e30500a6e9036505820b7), [`9aa00ff`](https://github.com/ydb-platform/ydb-js-sdk/commit/9aa00ff51e248428ce134d9184570fbae3f52565)]:
+  - @ydbjs/api@6.1.0
+  - @ydbjs/abortable@6.2.0
+  - @ydbjs/fsm@6.2.0
+  - @ydbjs/core@6.3.2
+  - @ydbjs/debug@6.0.6
+  - @ydbjs/error@6.0.7
+  - @ydbjs/retry@6.3.1
+
 ## 6.2.1
 
 ### Patch Changes
