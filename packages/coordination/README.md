@@ -1,5 +1,7 @@
 # @ydbjs/coordination
 
+[![coordination coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=coordination)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/coordination)
+
 Distributed coordination client for [YDB](https://ydb.tech): semaphores, mutexes, and leader elections built on top of YDB coordination nodes.
 
 ## Features

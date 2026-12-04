@@ -1,5 +1,7 @@
 # @ydbjs/debug
 
+[![debug coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=debug)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/debug)
+
 Centralized debug logging for YDB JavaScript SDK, inspired by Playwright's debug architecture.
 
 ## Features

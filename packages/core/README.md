@@ -1,5 +1,7 @@
 # @ydbjs/core
 
+[![core coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=core)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/core)
+
 The `@ydbjs/core` package provides the core driver and connection management for YDB in JavaScript/TypeScript. It is the foundation for all YDB client operations, handling connection pooling, service client creation, authentication, and middleware.
 
 ## Features

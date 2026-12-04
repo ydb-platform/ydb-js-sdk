@@ -1,5 +1,7 @@
 # @ydbjs/value
 
+[![value coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=value)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/value)
+
 Create typed YDB parameters and read YDB results in JavaScript and TypeScript.
 `Type` describes the schema. `Value` holds data with that schema.
 Treat these objects and the protobuf returned by `encode()` as read-only. Reuse an existing Value when the schema and data stay the same.

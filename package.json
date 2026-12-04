@@ -19,6 +19,8 @@
 		"build": "turbo run build --output-logs=errors-only",
 		"attw": "turbo run attw",
 		"test": "vitest --run",
+		"bench": "vitest bench --run --maxWorkers=1",
+		"coverage": "vitest --run --coverage",
 		"lint": "oxlint --fix",
 		"format": "oxfmt --write",
 		"version": "npx --yes --package=@changesets/cli@3.1.0 --package=@changesets/changelog-github@2.0.1 changeset version && npm install",

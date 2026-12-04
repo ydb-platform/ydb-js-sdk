@@ -1,5 +1,7 @@
 # @ydbjs/langchain
 
+[![langchain coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=langchain)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/third-parties/langchain)
+
 [YDB](https://ydb.tech) integration for [LangChain.js](https://js.langchain.com) — a `VectorStore` backed by YDB with KNN search support.
 
 ## Installation
