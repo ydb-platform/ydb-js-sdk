@@ -99,6 +99,7 @@ It can:
 `effects` is a typed map keyed by `effect.type`.
 Each effect handler receives `(ctx, effect, runtime)`. Use `runtime.signal` to cancel work, `runtime.emit()` for output and `runtime.dispatch()` to report completion to the machine.
 For graceful shutdown, return `final` from the transition that handles completion. The runtime finishes its terminal effects before sealing the output. Throw from an effect on an unrecoverable error.
+A TypeScript effect handler shared with v7 can declare its runtime parameter as `TransitionRuntime<S, E, O>`. The compiler then limits the handler to `state`, `signal`, `emit()` and `dispatch()`.
 The owner starts ingestion and controls shutdown through the `MachineRuntime` returned by `createMachineRuntime()`. The `close()`, `destroy()` and `ingest()` methods on the v6 **effect handler's** runtime are deprecated. Awaiting `close()` inside an effect would wait for that same effect to finish.
 
 This map-based approach keeps handlers exhaustive and explicit.
