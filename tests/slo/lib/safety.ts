@@ -17,6 +17,7 @@ export function installSafetyHandlers(mode: 'log' | 'exit' = 'exit', onError?: O
 		}
 
 		if (mode === 'exit') {
+			process.exitCode = 1
 			setTimeout(() => process.exit(1), 50).unref()
 		}
 	}

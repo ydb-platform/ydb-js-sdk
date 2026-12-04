@@ -7,6 +7,8 @@ export type WorkerData = {
 
 export type ControlMessage = { type: 'stop' }
 export const CONTROL_CHANNEL = 'slo-workload-control'
+// A restart cannot undo an integrity violation already observed by a worker.
+export const INTEGRITY_FAILURE = 65
 
 // Aborts the given controller when a 'stop' message is received on the control channel.
 export function abortOnStop(ctrl: AbortController): Disposable {
