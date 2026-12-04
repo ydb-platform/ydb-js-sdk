@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - v6
     paths:
       - 'docs/**'
       - '.github/workflows/docs.yml'
@@ -49,7 +50,7 @@ jobs:
           path: docs/.vitepress/dist
 
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       pages: write
       id-token: write

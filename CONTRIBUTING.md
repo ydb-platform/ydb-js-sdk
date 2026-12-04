@@ -4,7 +4,7 @@ Thanks for your interest in contributing! This monorepo contains multiple `@ydbj
 
 ## Prerequisites
 
-- Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`, npm >= 10
+- Use a Node.js version from the [CI test matrix](./.github/workflows/ci.yml) (22.x, 24.x or 26.x) and npm 10 or later. Each published SDK package declares its supported application runtimes in `engines.node`.
 - Docker (for integration/e2e tests using local YDB)
 
 ## Setup
@@ -12,6 +12,11 @@ Thanks for your interest in contributing! This monorepo contains multiple `@ydbj
 ```bash
 git clone https://github.com/ydb-platform/ydb-js-sdk.git
 cd ydb-js-sdk
+```
+
+Run `git switch v6` for maintenance changes or `git switch main` for v7 development before installing the dependencies for that branch.
+
+```sh
 npm ci
 ```
 
@@ -54,7 +59,7 @@ Run the same Query transaction and Topic offset tests on both releases, includin
 
 ## Release Process
 
-We use Changesets to manage versions and changelogs.
+We use Changesets to manage versions and changelogs. The v6 release workflow runs Changesets on Node.js 24. Use Node.js 24 for local release rehearsals.
 
 - Add a changeset: `npx @changesets/cli`
 - See [Releasing](./RELEASING.md) for v6 releases, v7 previews and the stable v7 cutover.
