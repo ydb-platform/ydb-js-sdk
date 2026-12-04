@@ -1,5 +1,15 @@
 # @ydbjs/abortable
 
+## 7.0.0-alpha.0
+
+### Major Changes
+
+- [#636](https://github.com/ydb-platform/ydb-js-sdk/pull/636) [`b766b5c`](https://github.com/ydb-platform/ydb-js-sdk/commit/b766b5c25f4b21800b5ed26fa8282165388cec25) Thanks [@github-actions](https://github.com/apps/github-actions)! - Require patched Node.js releases: ^22.23.5 || ^24.22.3 || >=26.13.1. Node.js 20 and unsupported odd-numbered release lines are no longer supported.
+
+### Minor Changes
+
+- [#636](https://github.com/ydb-platform/ydb-js-sdk/pull/636) [`23ff0a7`](https://github.com/ydb-platform/ydb-js-sdk/commit/23ff0a74e65fa0b70f04ef0768299e285c989c0d) Thanks [@github-actions](https://github.com/apps/github-actions)! - Accept an optional abort signal and return the original Promise when it is absent. Observe late rejections after cancellation, including when the signal was already aborted, without cancelling the underlying operation.
+
 ## 6.2.0
 
 ### Minor Changes
