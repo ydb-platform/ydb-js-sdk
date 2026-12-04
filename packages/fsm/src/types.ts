@@ -29,25 +29,22 @@ export interface TransitionRuntime<S, E extends MachineEvent, O> {
 	dispatch(event: E): void
 }
 
-/**
- * Full runtime handle passed to {@link EffectHandler}.
- *
- * Extends {@link TransitionRuntime} with lifecycle operations that effects may need,
- * such as closing or destroying the machine in response to an unrecoverable error.
- */
+/** Runtime handle passed to an effect handler. */
 export interface EffectRuntime<S, E extends MachineEvent, O> extends TransitionRuntime<S, E, O> {
-	/** Gracefully drains pending events. An effect cannot await the drain that is waiting for it. */
+	/**
+	 * Gracefully drains pending events. Awaiting close here waits for the current effect.
+	 * @deprecated Dispatch an event and return `final` from its transition.
+	 */
 	close(reason?: unknown): Promise<void>
-	/** Immediately halts the machine, dropping any pending events. */
+	/**
+	 * Immediately halts the machine and drops pending events.
+	 * @deprecated Throw on an unrecoverable error or call destroy on the owning MachineRuntime.
+	 */
 	destroy(reason?: unknown): Promise<void>
 	/**
-	 * Ingests an async iterable source, mapping each item to an event (or `null` to skip).
-	 * Stops automatically when the machine closes, the source ends, or the returned handle is disposed.
-	 *
-	 * Available in effect handlers so that effects can start stream ingestion without
-	 * needing a direct reference to the full {@link MachineRuntime}.
-	 *
+	 * Ingestion stops when the machine closes or the returned handle is disposed.
 	 * @throws If the machine is already closed or destroyed.
+	 * @deprecated Start ingestion on the MachineRuntime returned by createMachineRuntime.
 	 */
 	ingest<T>(
 		source: AsyncIterable<T>,

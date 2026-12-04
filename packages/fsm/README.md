@@ -97,7 +97,9 @@ It can:
 ### Effects
 
 `effects` is a typed map keyed by `effect.type`.
-Each effect handler receives `(ctx, effect, runtime)`. An effect in v6 can start ingestion or request shutdown. Awaiting `runtime.close()` inside its own effect would wait for that same effect to finish. To drain terminal effects and seal the output, return `final` from the transition.
+Each effect handler receives `(ctx, effect, runtime)`. Use `runtime.signal` to cancel work, `runtime.emit()` for output and `runtime.dispatch()` to report completion to the machine.
+For graceful shutdown, return `final` from the transition that handles completion. The runtime finishes its terminal effects before sealing the output. Throw from an effect on an unrecoverable error.
+The owner starts ingestion and controls shutdown through the `MachineRuntime` returned by `createMachineRuntime()`. The `close()`, `destroy()` and `ingest()` methods on the v6 **effect handler's** runtime are deprecated. Awaiting `close()` inside an effect would wait for that same effect to finish.
 
 This map-based approach keeps handlers exhaustive and explicit.
 
@@ -191,6 +193,15 @@ For full design rationale, see [DESIGN.md](./DESIGN.md).
 npm run build
 npm run test
 ```
+
+From the repository root, run the isolated scaling benchmarks:
+
+```sh
+npm run bench -- packages/fsm/src
+```
+
+The benchmarks measure complete bursts, including creation and cleanup, at 128, 4000 and 64000 items.
+Vitest reports wall time for each complete burst.
 
 ## License
 
