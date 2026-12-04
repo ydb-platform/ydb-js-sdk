@@ -1,5 +1,11 @@
 # @ydbjs/retry
 
+## 6.3.2
+
+### Patch Changes
+
+- [#837](https://github.com/ydb-platform/ydb-js-sdk/pull/837) [`a520b4f`](https://github.com/ydb-platform/ydb-js-sdk/commit/a520b4f4d6966bea1b26f8f06d1d1e7fa1d015b9) Thanks [@polRk](https://github.com/polRk)! - Fail without retrying when grpc-js rejects an outgoing message over the client send limit. Other gRPC `RESOURCE_EXHAUSTED` responses remain retryable.
+
 ## 6.3.1
 
 ### Patch Changes
