@@ -120,6 +120,21 @@ Caller cancellation stops waiting for application hooks even when they ignore th
 
 The raw client makes callback replay explicit for both buffered and streaming queries. The tagged API supplies query handles over the same execution engine. Collect buffered results and consume each stream inside the callback that owns the session or transaction. If a callback is retried after delivering rows to application code, its next attempt starts a new query. Make external writes idempotent or keep them outside the retry boundary.
 
+### Examples
+
+After building the workspace, run the [raw-client and tagged-query example](../../examples/query-clients/src/demo.ts) against a local YDB instance:
+
+```sh
+export YDB_CONNECTION_STRING='grpc://localhost:2136/local'
+node examples/query-clients/dist/demo.js
+```
+
+The [streaming example](../../examples/query-clients/src/memory.ts) consumes response parts inside `retrySession()` and checks row count, payload length and an ID checksum. The first argument is the number of 64 KiB rows. The second is the pause in milliseconds after each part.
+
+```sh
+node --expose-gc --max-old-space-size=128 examples/query-clients/dist/memory.js 16 1
+```
+
 ### Quick Start
 
 ```ts

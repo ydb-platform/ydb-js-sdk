@@ -107,6 +107,21 @@ let result = await client.retryTransaction(
 
 Буферизованный результат и поток принадлежат конкретной попытке. Если после выдачи части строк ретраер повторяет callback, следующая попытка начинает запрос заново. Внешние записи должны допускать повтор или выполняться за пределами callback. Подробнее — [о границах повтора](README.md#ownership-and-retry-boundaries).
 
+### Запуск примеров
+
+После сборки workspace укажите строку подключения к локальной YDB. [Пример Query](../../examples/query-clients/src/demo.ts) выполняет запросы и транзакции через `QueryClient` и SQL-тег с общим пулом сессий.
+
+```sh
+export YDB_CONNECTION_STRING='grpc://localhost:2136/local'
+node examples/query-clients/dist/demo.js
+```
+
+[Пример потокового чтения](../../examples/query-clients/src/memory.ts) потребляет части результата внутри `retrySession()` и проверяет число строк, размер данных и контрольную сумму ID. Первый аргумент задаёт число строк размером 64 КиБ, второй — паузу в миллисекундах после каждой части ответа.
+
+```sh
+node --expose-gc --max-old-space-size=128 examples/query-clients/dist/memory.js 16 1
+```
+
 ### Быстрый старт
 
 ```ts
