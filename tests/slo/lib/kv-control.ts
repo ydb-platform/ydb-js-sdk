@@ -13,6 +13,12 @@ export function reportKvMismatch(error: KvDataMismatch): void {
 	process.exitCode = INTEGRITY_FAILURE
 }
 
+export function reportKvIncomplete(worker: string, reason: unknown): void {
+	if (process.exitCode) return
+	console.error('[%s] verification incomplete:', worker, reason)
+	process.exitCode = 1
+}
+
 // The maximum Uint64 key is outside the random load and belongs to a single writer.
 function controlRow(generation: bigint) {
 	return Object.freeze({
