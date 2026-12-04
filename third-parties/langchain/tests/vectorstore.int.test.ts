@@ -67,6 +67,26 @@ test('fromDocuments inserts and retrieves document content', async () => {
 	expect(contents).toContain('doc B')
 })
 
+test('addVectors captures the first batch before table setup', async (tc) => {
+	await using store = makeStore({ dropExistingTable: true })
+	let coordinates = Float32Array.of(1, 0)
+	let doc = new Document({ id: 'snapshot', pageContent: 'before', metadata: { revision: 1 } })
+	let saving = store.addVectors([coordinates], [doc])
+	coordinates.set([0, 1])
+	doc.pageContent = 'after'
+	doc.metadata.revision = 2
+	await saving
+
+	type Row = { document: string; metadata: { revision: number }; embedding: Uint8Array }
+	let { resultSets } = await queryClient.retrySession({ signal: tc.signal }, (session) =>
+		session.execute<[Row]>(`SELECT document, metadata, embedding FROM \`${TABLE}\``)
+	)
+	let rows = resultSets[0].rows
+	expect(rows).toHaveLength(1)
+	expect(rows[0]).toMatchObject({ document: 'before', metadata: { revision: 1 } })
+	expect(Array.from(rows[0]!.embedding)).toEqual([0, 0, 128, 63, 0, 0, 0, 0, 1])
+})
+
 test('addDocuments returns IDs and results carry score and metadata', async () => {
 	let store = makeStore({ dropExistingTable: true })
 
