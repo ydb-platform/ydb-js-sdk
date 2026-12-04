@@ -41,11 +41,34 @@ export function topicWorkload(cli: {
 				topic: topic.topic,
 				codec: topic.codec,
 				rps: topic.rps,
+				maxPendingMessages: topic.maxPendingMessages,
 				phase: failure === undefined ? 'complete' : 'failed',
 				startedAt: startedAt ? new Date(startedAt).toISOString() : undefined,
 				elapsedMs: startedAt ? Date.now() - startedAt : 0,
+				runtime: results?.read.runtime,
+				stability:
+					results?.read.stability && results.write.every((writer) => writer.stability)
+						? {
+								windows: Math.min(
+									results.read.stability.windows,
+									...results.write.map((writer) => writer.stability!.windows)
+								),
+								workers: {
+									read: results.read.stability,
+									write: results.write.map((writer) => writer.stability),
+								},
+							}
+						: undefined,
+				tokenRenewal: {
+					read: results?.read.tokenRenewal,
+					write: results?.write.map((writer) => writer.tokenRenewal),
+				},
+				drainedMemory: {
+					read: results?.read.drainedMemory,
+					write: results?.write.map((writer) => writer.drainedMemory),
+				},
 				reconnects: {
-					writer: results?.write.reconnects ?? 0,
+					writer: results?.write.reduce((sum, writer) => sum + writer.reconnects, 0) ?? 0,
 					reader: results?.read.reconnects ?? 0,
 				},
 			}
