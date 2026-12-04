@@ -96,7 +96,7 @@ await using writer = createTopicWriter(driver, {
 - `topic`: `string | TopicReaderSource | TopicReaderSource[]` — topic path or detailed sources
 - `consumer`: `string` — consumer name
 - `codecMap?`: `Map<Codec | number, CompressionCodec>` — custom codecs for decompression
-- `maxBufferBytes?`: `bigint` — internal buffer cap (default ~4 MiB)
+- `maxBufferBytes?`: `bigint` — read-credit budget shared with buffered responses across reconnects (default 4 MiB); an oversized message may exceed it
 - `updateTokenIntervalMs?`: `number` — auth token refresh interval (default 60000)
 - `gracefulShutdownTimeoutMs?`: `number` — force-close deadline for graceful `close()` before pending commits are dropped (default 30000)
 - `recoveryWindowMs?`: `number` — terminal reconnect window; unbounded by default (reconnect forever, waiting for the server/topic), pass a finite ms value to bound it
@@ -105,6 +105,10 @@ await using writer = createTopicWriter(driver, {
 - `onPartitionSessionStart?`: hook to adjust read/commit offsets per session
 - `onPartitionSessionStop?`: on a graceful stop runs while the session is still committable and is awaited before the stop response — the last chance to commit processed offsets; on a forced stop or end-of-partition it is informational
 - `onCommittedOffset?`: observe every server-confirmed commit advance (commit acks, stop watermarks, offset overrides)
+
+The `ydb:topic.reader.buffer.changed` diagnostic reports `bufferedBytes`, the server-accounted size of responses the reader has not fully delivered. Buffered messages remain encoded until `read()` selects them for delivery. A positive `read({ limit })` caps the number of messages delivered across the entire iterator. Decoded payloads can exceed the read-credit budget.
+
+A clean `close()` preserves the unread tail. `destroy()` synchronously stops the reader transport and timers, rejects pending operations, and discards unread data; the reader cannot be reused. Terminal errors also discard unread data. Decoding errors surface when the affected message is read.
 
 TopicReaderSource supports partition filters and time‑based selectors:
 
@@ -118,8 +122,6 @@ const source = {
   readFrom: new Date(Date.now() - 60_000),
 }
 ```
-
-Buffered messages remain encoded until `read()` selects them for delivery. `maxBufferBytes` limits server read credit, not decompressed memory or RSS; use `read({ limit })` to bound the number of messages decoded for one batch. A clean `close()` preserves the unread tail. `destroy()` synchronously stops the reader transport and timers, rejects pending operations, and discards unread data; the reader cannot be reused. Terminal errors also discard unread data. Decoding errors surface when the affected message is read.
 
 ### Reading and committing
 
@@ -175,13 +177,13 @@ await using writer = t.createWriter({
 })
 
 const payload = new TextEncoder().encode(JSON.stringify({ foo: 'bar', ts: Date.now() }))
-const seqNo = writer.write(payload)
-await writer.flush()
+writer.write(payload)
+const lastSeqNo = await writer.flush()
 ```
 
 `write()` accepts `Uint8Array` only. Encode your own objects/strings as needed. With RAW, the writer may retain your buffer without copying it. The same unchanged buffer may be passed to multiple `write()` calls, including while earlier writes are awaiting acknowledgment. Do not change its bytes or detach its backing buffer until all writes using it are acknowledged through `onAck` or a completed `flush()` called after those writes. Metadata and timestamps are copied when `write()` accepts the message.
 
-The factory writer returns an admission-time `seqNo` from `write()`. The server watermark can change the number after a producer reconnects; use `onAck` or a flush of pending messages to observe confirmation. A write during a pending factory flush throws. With `new TopicWriter(...)`, `write()` returns `void` and `flush()` captures the writes accepted before that call.
+The factory writer returns an admission-time `seqNo` from `write()`. The server watermark can change the number after a producer reconnects; use `onAck` or a flush of pending messages to observe confirmation. A write during a pending factory flush throws. With `new TopicWriter(driver, { topic, producer, maxBufferBytes })` from `@ydbjs/topic`, `write()` returns `void` and throws if the unacknowledged compressed payload and metadata would exceed the byte limit (default 256 MiB). Its `flush()` waits for the writes accepted before the call and returns the last confirmed `seqNo`.
 
 ## Transactions
 
