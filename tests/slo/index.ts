@@ -8,6 +8,7 @@ import { installSafetyHandlers } from './lib/safety.ts'
 import { meterProvider, registerMemoryUsage, shutdownTelemetry } from './lib/telemetry.ts'
 import { DURATION_ELAPSED, INTEGRITY_FAILURE } from './lib/worker-api.ts'
 import { WorkerGroup, runWorker } from './lib/worker-lifecycle.ts'
+import { topicWorkload } from './lib/topic-workload.ts'
 
 let meter = meterProvider.getMeter('slo-supervisor')
 
@@ -101,7 +102,7 @@ function parseArgv(argv: string[]): Parsed {
 }
 
 let cli = parseArgv(process.argv.slice(2))
-
+let topic = topicWorkload(cli)
 process.env['SLO_KV_NAMESPACE'] ??= randomUUID().replaceAll('-', '')
 let duration = parseInt(process.env['WORKLOAD_DURATION'] || '60', 10)
 let ctrl = new AbortController()
@@ -114,7 +115,7 @@ function fail(message: string) {
 for (let signal of ['SIGINT', 'SIGTERM'] as const) {
 	process.once(signal, () => {
 		console.error('[index] %s, stopping workers', signal)
-
+		if (topic) fail('Topic workload interrupted')
 		ctrl.abort()
 	})
 }
@@ -122,6 +123,7 @@ for (let signal of ['SIGINT', 'SIGTERM'] as const) {
 installSafetyHandlers('log', (kind, error) => {
 	sdk_process_errors_total.add(1, { worker: 'main', kind })
 	fail(String(error))
+	if (topic) ctrl.abort()
 })
 
 function workerData(name: string) {
@@ -130,6 +132,13 @@ function workerData(name: string) {
 
 async function runPhase(name: string): Promise<number> {
 	await using group = new WorkerGroup()
+	if (topic)
+		return await runWorker(
+			group,
+			name,
+			{ ...topic.options, name },
+			{ timeoutMs: topic.options.phaseTimeoutMs }
+		)
 	return await runWorker(group, name, workerData(name))
 }
 
@@ -182,7 +191,8 @@ if (failure === undefined && !ctrl.signal.aborted && cli.workers.length > 0) {
 	timer?.unref()
 	await using group = new WorkerGroup()
 	try {
-		await Promise.all(cli.workers.map((name) => runContinuous(group, name)))
+		if (topic) await topic.run((entry, data) => group.start(entry, data), ctrl.signal)
+		else await Promise.all(cli.workers.map((name) => runContinuous(group, name)))
 	} catch (error) {
 		ctrl.abort()
 		fail(String(error))
@@ -191,10 +201,18 @@ if (failure === undefined && !ctrl.signal.aborted && cli.workers.length > 0) {
 	}
 }
 
-if (cli.teardown) {
+if (cli.teardown && (!topic || failure === undefined)) {
 	console.log('[index] teardown: %s', cli.teardown)
 	let code = await runPhase(cli.teardown)
 	if (code !== 0) fail(`teardown failed with code ${code}`)
+}
+
+if (topic) {
+	try {
+		await topic.report(failure)
+	} catch (error) {
+		fail(String(error))
+	}
 }
 
 await shutdownTelemetry('index')

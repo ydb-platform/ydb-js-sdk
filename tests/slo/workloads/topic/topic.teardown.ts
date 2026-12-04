@@ -1,25 +1,43 @@
 import { workerData } from 'node:worker_threads'
 
+import { create } from '@bufbuild/protobuf'
+import { OperationParams_OperationMode, StatusIds_StatusCode } from '@ydbjs/api/operation'
+import { DropTopicRequestSchema, TopicServiceDefinition } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
+import { YDBError } from '@ydbjs/error'
 import { query } from '@ydbjs/query'
 
 import { installSafetyHandlers } from '../../lib/safety.ts'
+import type { TopicWorkerData } from '../../lib/topic-options.ts'
 import type { WorkerData } from '../../lib/worker-api.ts'
 
 installSafetyHandlers()
 
-let { params } = workerData as WorkerData
-let topic = params['topic'] ?? 'slo-topic'
-
+let data = workerData as TopicWorkerData | WorkerData
+let topic = 'topic' in data ? data.topic : (data.params['topic'] ?? 'slo-topic')
 {
-	let signal = AbortSignal.timeout(30_000)
 	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
+	let signal = AbortSignal.timeout('phaseTimeoutMs' in data ? data.phaseTimeoutMs : 30_000)
 	await driver.ready(signal)
-	await using sql = query(driver)
-
-	console.log('[topic.teardown] dropping topic %s', topic)
-	await sql`DROP TOPIC IF EXISTS ${sql.identifier(topic)}`.signal(signal)
-	console.log('[topic.teardown] done')
+	if (!('runId' in data)) {
+		await using sql = query(driver)
+		await sql`DROP TOPIC IF EXISTS ${sql.identifier(topic)}`.signal(signal)
+	} else {
+		let service = driver.createClient(TopicServiceDefinition)
+		let response = await service.dropTopic(
+			create(DropTopicRequestSchema, {
+				operationParams: { operationMode: OperationParams_OperationMode.SYNC },
+				path: topic,
+			}),
+			{
+				signal,
+			}
+		)
+		if (!response.operation?.ready)
+			throw new Error('DropTopic did not return a completed operation')
+		if (response.operation.status !== StatusIds_StatusCode.SUCCESS)
+			throw new YDBError(response.operation.status, response.operation.issues)
+	}
+	console.info('[topic.teardown] dropped %s', topic)
 }
-
 process.exit(0)
