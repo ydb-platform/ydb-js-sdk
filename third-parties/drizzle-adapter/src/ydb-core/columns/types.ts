@@ -26,6 +26,7 @@ import {
 	dateFromDriver,
 	datetimeFromDriver,
 	intervalFromDriver,
+	isDriverPrimitive,
 	timestampFromDriver,
 } from '../temporal.js'
 import { customType } from './custom.js'
@@ -164,7 +165,7 @@ let dyNumberBase = customType<{ data: string; driverData: Primitive }>({
 		)
 	},
 	fromDriver(value) {
-		return String(value instanceof Primitive ? value.value : value)
+		return String(isDriverPrimitive(value) ? value.value : value)
 	},
 })
 
