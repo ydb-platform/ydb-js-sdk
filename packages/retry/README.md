@@ -1,5 +1,7 @@
 # @ydbjs/retry
 
+[![retry coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=retry)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/retry)
+
 The `@ydbjs/retry` package provides utilities for implementing retry logic in your applications. It is designed to work seamlessly with YDB services, allowing you to handle transient errors and ensure reliable operations.
 
 ## Features

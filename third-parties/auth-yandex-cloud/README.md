@@ -1,5 +1,7 @@
 # @ydbjs/auth-yandex-cloud
 
+[![auth-yandex-cloud coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=auth-yandex-cloud)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/third-parties/auth-yandex-cloud)
+
 Yandex Cloud Service Account authentication provider for YDB. Supports authorized key JSON files and automatic IAM token management.
 
 ## Installation

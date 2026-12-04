@@ -1,6 +1,6 @@
 # YDB JavaScript SDK
 
-[![Docs](https://ydb.js.org/)](https://ydb.js.org/)
+[![Docs](https://ydb.js.org/)](https://ydb.js.org/) [![v6 coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6)
 
 Modern, modular SDK for YDB in TypeScript/JavaScript. The `main` branch contains v7 development. For the stable SDK and its examples, see the [v6 branch](https://github.com/ydb-platform/ydb-js-sdk/tree/v6).
 

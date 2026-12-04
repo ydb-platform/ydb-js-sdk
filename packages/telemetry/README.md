@@ -1,5 +1,7 @@
 # @ydbjs/telemetry
 
+[![telemetry coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=telemetry)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/telemetry)
+
 OpenTelemetry instrumentation for the YDB JavaScript SDK. Subscribes to
 `node:diagnostics_channel` events emitted by `@ydbjs/core`, `@ydbjs/query`,
 `@ydbjs/auth`, and `@ydbjs/retry`, and converts them into OTel **spans** and

@@ -1,5 +1,7 @@
 # @ydbjs/query
 
+[![query coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=query)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/query)
+
 Read this in Russian: [README.ru.md](README.ru.md)
 
 The `@ydbjs/query` package provides a tagged template API and a raw SQL client for executing YQL queries and managing transactions in YDB. Calling `query(client)` gives the raw client and SQL tag the same session pool and retry engine.

@@ -1,5 +1,7 @@
 # @ydbjs/drizzle-adapter
 
+[![drizzle-adapter coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=drizzle-adapter)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/third-parties/drizzle-adapter)
+
 The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.team/) to YDB. It ships typed schema declarations with YDB-native column types, query builders that emit valid YQL, a relational `db.query.*` API, a migration runner with history and optional distributed locking, and ergonomic wrappers around YDB built-in functions and UDFs (Digest hashes, `CurrentUtc*`, `Knn::*`, set operators, pragmas, scripts).
 
 ## Features
@@ -121,19 +123,8 @@ await db.insert(articles).values({
 ```ts
 await db.transaction(
   async (tx) => {
-    await tx
-      .insert(users)
-      .values({
-        /* ... */
-      })
-      .execute()
-    await tx
-      .update(users)
-      .set({
-        /* ... */
-      })
-      .where(/* ... */)
-      .execute()
+    await tx.insert(users).values({/* ... */}).execute()
+    await tx.update(users).set({/* ... */}).where(/* ... */).execute()
   },
   { isolationLevel: 'serializableReadWrite' }
 )
@@ -149,12 +140,7 @@ Transactions are not nestable through the adapter — open one boundary at the t
 // Safe — only YDB mutations inside the callback
 await db.transaction(
   async (tx) => {
-    await tx
-      .insert(events)
-      .values({
-        /* ... */
-      })
-      .execute()
+    await tx.insert(events).values({/* ... */}).execute()
   },
   { isolationLevel: 'serializableReadWrite', idempotent: true }
 )
@@ -164,15 +150,8 @@ await db.transaction(
 // UNSAFE — the Stripe charge will fire twice on retry
 await db.transaction(
   async (tx) => {
-    await stripe.charges.create({
-      /* ... */
-    }) // external side effect!
-    await tx
-      .insert(payments)
-      .values({
-        /* ... */
-      })
-      .execute()
+    await stripe.charges.create({/* ... */}) // external side effect!
+    await tx.insert(payments).values({/* ... */}).execute()
   },
   { idempotent: true } // ← don't do this
 )

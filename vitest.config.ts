@@ -1,6 +1,6 @@
-import { configDefaults, defineConfig } from 'vitest/config'
+import { type TestUserConfig, configDefaults, defineConfig } from 'vitest/config'
 
-let reporters = configDefaults.reporters
+let reporters: TestUserConfig['reporters'] = configDefaults.reporters
 if (process.env.CI === 'true') {
 	let junit = {
 		outputFile: '.vitest/junit/output.xml',
@@ -80,15 +80,22 @@ export default defineConfig({
 		],
 		passWithNoTests: true,
 		coverage: {
+			provider: 'v8',
+			reporter: ['text', 'lcovonly', 'html'],
+			reportsDirectory: './coverage',
+			// Public v6 imports execute dist. Include compiled JS so its source maps
+			// contribute to the same TS files as direct source imports in unit tests.
+			include: [
+				'packages/*/{src,dist}/**/*.{ts,js}',
+				'third-parties/*/{src,dist}/**/*.{ts,js}',
+			],
+			excludeAfterRemap: true,
 			exclude: [
-				'packages/api/**',
-				'examples/**',
-				'**/coverage/**',
-				'**/tests/**',
-				'**/dist/**',
-				'**/vitest.*',
-				'**/*.test.ts',
-				'**/*.bench.ts',
+				'packages/api/{src,dist}/gen/**',
+				'**/*.d.ts',
+				'**/*.test.{ts,js}',
+				'**/*.bench.{ts,js}',
+				'**/*.fixtures.{ts,js}',
 			],
 		},
 	},

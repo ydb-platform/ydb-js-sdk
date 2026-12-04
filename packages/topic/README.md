@@ -1,5 +1,7 @@
 # @ydbjs/topic
 
+[![topic coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=topic)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/topic)
+
 Read this in Russian: [README.ru.md](README.ru.md)
 
 High‑level, type‑safe clients for YDB Topics (publish–subscribe message streams) in JavaScript/TypeScript. Provides efficient streaming reads and writes, partition session management, offset commits, compression, and transaction‑aware readers/writers.

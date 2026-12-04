@@ -1,5 +1,7 @@
 # @ydbjs/auth
 
+[![auth coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=auth)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/auth)
+
 The `@ydbjs/auth` package provides authentication utilities for interacting with YDB services. It supports static credentials, token-based authentication, anonymous access, and VM metadata providers.
 
 ## Features

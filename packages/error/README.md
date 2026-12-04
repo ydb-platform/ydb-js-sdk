@@ -1,5 +1,7 @@
 # @ydbjs/error
 
+[![error coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/v6/graph/badge.svg?component=error)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/v6/packages/error)
+
 The `@ydbjs/error` package provides utilities for handling YDB-specific errors in JavaScript/TypeScript applications. It simplifies error classification and provides detailed error messages for better debugging and troubleshooting.
 
 ## Features
