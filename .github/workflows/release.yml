@@ -3,24 +3,34 @@ name: Release (Changesets)
 on:
   workflow_dispatch:
   push:
-    branches: [v6]
+    branches: [v6, main]
 
 permissions:
   contents: write
   pull-requests: write
   id-token: write
-  packages: write
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/v6'
+    if: github.ref == 'refs/heads/v6' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    concurrency: release-${{ github.ref }}
+    env:
+      RELEASE_CHANNEL: ${{ github.ref_name == 'main' && 'alpha' || 'latest' }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup
         with:
           node-version: 24
+
+      - name: Check release channel
+        run: |
+          if [[ "$RELEASE_CHANNEL" == alpha ]]; then
+            jq -e '.mode == "pre" and .tag == "alpha"' .changeset/pre.json
+          else
+            test ! -e .changeset/pre.json
+          fi
 
       - name: Build Packages
         run: npm run build
@@ -32,10 +42,7 @@ jobs:
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           version-script: npm run version
-          publish-script: npm run publish
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          publish-script: bash scripts/publish-release.sh
           push-with-git-cli: true
         env:
           SKIP_HOOKS: true
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ''
