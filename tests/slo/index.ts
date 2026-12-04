@@ -6,7 +6,12 @@ import { ValueType } from '@opentelemetry/api'
 
 import { installSafetyHandlers } from './lib/safety.ts'
 import { meterProvider } from './lib/telemetry.ts'
-import { CONTROL_CHANNEL, type ControlMessage, type WorkerData } from './lib/worker-api.ts'
+import {
+	CONTROL_CHANNEL,
+	type ControlMessage,
+	INTEGRITY_FAILURE,
+	type WorkerData,
+} from './lib/worker-api.ts'
 
 let meter = meterProvider.getMeter('slo-supervisor')
 
@@ -207,6 +212,13 @@ async function runForever(name: string): Promise<void> {
 			if (ctrl.signal.aborted) onAbort()
 			else ctrl.signal.addEventListener('abort', onAbort, { once: true })
 		})
+
+		if (exitCode === INTEGRITY_FAILURE) {
+			console.error(`[index] ${name} reported an integrity failure, aborting run`)
+			runFailed = true
+			ctrl.abort()
+			return
+		}
 
 		if (ctrl.signal.aborted) {
 			if (exitCode !== 0) runFailed = true
