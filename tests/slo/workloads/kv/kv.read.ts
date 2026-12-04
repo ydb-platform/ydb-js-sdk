@@ -1,21 +1,26 @@
 import { randomInt } from 'node:crypto'
-import { performance } from 'node:perf_hooks'
 import { workerData } from 'node:worker_threads'
 
-import { ValueType } from '@opentelemetry/api'
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 import { Uint64 } from '@ydbjs/value/primitive'
-import * as hdr from 'hdr-histogram-js'
 
+import { KvDataMismatch, kvTableName, reportKvMismatch } from '../../lib/kv-control.ts'
 import { installSafetyHandlers } from '../../lib/safety.ts'
 import {
-	type FinOpAttrs,
-	type OpAttrs,
+	type OperationOutcome,
 	meterProvider,
-	registerLatencyGauges,
+	registerMemoryUsage,
+	registerOperationMetrics,
+	shutdownTelemetry,
 } from '../../lib/telemetry.ts'
-import { type WorkerData, abortOnStop, runPaced } from '../../lib/worker-api.ts'
+import {
+	DURATION_ELAPSED,
+	type WorkerData,
+	abortOnStop,
+	isAbortedBySignal,
+	runPaced,
+} from '../../lib/worker-api.ts'
 
 installSafetyHandlers()
 
@@ -25,109 +30,76 @@ let timeout = parseInt(params['timeout'] ?? '100', 10)
 let keyspace = parseInt(params['keyspace'] ?? '1000', 10)
 
 let ctrl = new AbortController()
-let driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
-await driver.ready()
-
-// ---- Metrics ---------------------------------------------------------------
 let meter = meterProvider.getMeter('kv-read-meter')
+let metrics = registerOperationMetrics(meter, 'read')
+registerMemoryUsage(meter, name)
 
-let latency = hdr.build({ highestTrackableValue: 60_000_000, numberOfSignificantValueDigits: 3 })
-
-let sdk_operations = meter.createCounter<FinOpAttrs>('sdk_operations_total', {
-	valueType: ValueType.INT,
-	description: 'Total number of SDK operations',
-})
-
-let sdk_retry_attempts = meter.createCounter<OpAttrs>('sdk_retry_attempts_total', {
-	valueType: ValueType.INT,
-	description: 'Total number of SDK retry attempts',
-})
-
-let sdk_pending_operations = meter.createUpDownCounter<OpAttrs>('sdk_pending_operations', {
-	valueType: ValueType.INT,
-	description: 'Number of pending SDK operations',
-})
-
-meter
-	.createObservableGauge('sdk_memory_usage', {
-		unit: 'bytes',
-		valueType: ValueType.INT,
-		description: 'Memory usage by the SDK process',
-	})
-	.addCallback((r) => {
-		let usage = process.memoryUsage()
-		r.observe(usage.rss, { worker: name, type: 'rss' })
-		r.observe(usage.external, { worker: name, type: 'external' })
-		r.observe(usage.heapUsed, { worker: name, type: 'heapUsed' })
-		r.observe(usage.heapTotal, { worker: name, type: 'heapTotal' })
-		r.observe(usage.arrayBuffers, { worker: name, type: 'arrayBuffers' })
-	})
-
-registerLatencyGauges(meter, latency, { operation_type: 'read', operation_status: 'success' })
-
-// ---- Operation -------------------------------------------------------------
-let sql = query(driver)
-async function readOp(): Promise<void> {
-	let id = new Uint64(BigInt(randomInt(keyspace)))
-	let start = performance.now()
-	let retries = 0
-
-	let opType = 'read' as const
-	let opStatus: 'success' | 'error' = 'error'
-
-	sdk_pending_operations.add(1, { operation_type: opType })
-
-	using _ = {
-		[Symbol.dispose]() {
-			sdk_pending_operations.add(-1, { operation_type: opType })
-
-			if (ctrl.signal.aborted) return
-
-			sdk_operations.add(1, { operation_type: opType, operation_status: opStatus })
-			sdk_retry_attempts.add(1 + retries, { operation_type: opType })
-		},
-	}
-
-	try {
-		await sql`SELECT * FROM test WHERE id = ${id} AND hash = Digest::NumericHash(${id})`
-			.idempotent(true)
-			.isolation('onlineReadOnly')
-			.timeout(timeout)
-			.signal(ctrl.signal)
-			.on('retry', () => retries++)
-
-		opStatus = 'success'
-		latency.recordValue(Math.round((performance.now() - start) * 1000))
-	} catch (err) {
-		if (ctrl.signal.aborted) return
-		console.error(err)
-	}
-}
-
-console.info('running at %d RPS (keyspace=%d)', rps, keyspace)
-
-{
+try {
 	using _ = abortOnStop(ctrl)
+	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
+	await driver.ready(ctrl.signal)
+	await using sql = query(driver)
+	let table = sql.identifier(kvTableName(process.env['SLO_KV_NAMESPACE']))
+
+	let verified = false
+	let firstSdkError: unknown
+
+	async function readOp(): Promise<void> {
+		let key = BigInt(randomInt(keyspace))
+		let id = new Uint64(key)
+		let start = metrics.start()
+		let retries = 0
+
+		let outcome: OperationOutcome = 'error'
+
+		try {
+			let result = await sql<
+				[{ id: bigint }]
+			>`SELECT * FROM ${table} WHERE id = ${id} AND hash = Digest::NumericHash(${id})`
+				.idempotent(true)
+				.isolation('onlineReadOnly')
+				.timeout(timeout)
+				.signal(ctrl.signal)
+				.on('retry', () => retries++)
+
+			let rows = result[0]
+			if (result.length !== 1 || rows?.length !== 1 || rows[0]?.id !== key) {
+				throw new KvDataMismatch({
+					message: 'Expected one prefilled KV row for the requested key',
+					actual: { sets: result.length, rows: rows?.length, key: rows?.[0]?.id },
+					expected: { sets: 1, rows: 1, key },
+				})
+			}
+			verified = true
+			outcome = 'success'
+		} catch (err) {
+			if (isAbortedBySignal(err, ctrl.signal)) {
+				outcome = 'cancelled'
+				return
+			}
+			if (err instanceof KvDataMismatch) reportKvMismatch(err)
+			else firstSdkError ??= err
+		} finally {
+			metrics.finish(start, 1 + retries, outcome)
+		}
+	}
+
+	console.info('running at %d RPS (keyspace=%d)', rps, keyspace)
 	await runPaced(rps, readOp, ctrl.signal)
+	if (firstSdkError) console.warn('[%s] first SDK operation error:', name, firstSdkError)
+	if (!verified && !process.exitCode) {
+		console.error('[%s] verification incomplete: no prefilled row was verified', name)
+		process.exitCode = 1
+	}
+} catch (error) {
+	if (!isAbortedBySignal(error, ctrl.signal)) throw error
+	if (ctrl.signal.reason === DURATION_ELAPSED) {
+		console.error(
+			'[%s] verification incomplete: driver was not ready before the measurement window ended',
+			name
+		)
+		process.exitCode = 1
+	}
+} finally {
+	await shutdownTelemetry(name)
 }
-
-// ---- Shutdown --------------------------------------------------------------
-try {
-	await meterProvider.forceFlush()
-} catch (err) {
-	console.error('[kv.read] meter flush failed:', err)
-}
-
-try {
-	await meterProvider.shutdown()
-} catch (err) {
-	console.error('[kv.read] meter shutdown failed:', err)
-}
-
-try {
-	driver.close()
-} catch (err) {
-	console.error('[kv.read] driver close failed:', err)
-}
-
-process.exit(0)

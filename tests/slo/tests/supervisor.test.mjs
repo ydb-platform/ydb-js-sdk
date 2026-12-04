@@ -3,6 +3,7 @@ import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { createServer as createGate } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -31,29 +32,37 @@ for (let [name, seconds, workerCode, expected] of [
 	['keeps running at zero duration until interrupted', '0', 0, 0],
 	['stops cleanly at the configured deadline', '1', 0, 0],
 	['ends the run on a worker integrity failure without restarting', '5', 65, 1],
+	['retains a KV worker failure through a restart and the full window', '2', 'restart', 1],
 ]) {
 	test(name, { timeout: 15_000 }, async (t) => {
 		let dir = await mkdtemp(join(tmpdir(), 'slo-supervisor-'))
 		t.after(() => rm(dir, { recursive: true, force: true }))
 		await copyFile(new URL('../dist/index.js', import.meta.url), join(dir, 'index.js'))
 		await writeFile(join(dir, 'package.json'), '{"type":"module"}')
+		let worker = workerCode === 'restart' ? 'kv.probe' : 'probe'
 		await writeFile(
-			join(dir, 'probe.js'),
+			join(dir, `${worker}.js`),
 			`
-			if (Number(process.env.PROBE_EXIT) === 65) process.exit(65)
-			let channel = new BroadcastChannel('slo-workload-control')
-			channel.onmessage = ({ data }) => {
-				if (data.type === 'stop') {
-					channel.close()
-					process.exit(Number(process.env.PROBE_EXIT))
-				}
+			import { existsSync, writeFileSync } from 'node:fs'
+			if (process.env.PROBE_EXIT === 'restart' && !existsSync('restarted')) {
+				writeFileSync('restarted', '')
+				process.exit(7)
 			}
+			if (Number(process.env.PROBE_EXIT) === 65) process.exit(65)
+			let { parentPort } = await import('node:worker_threads')
+			parentPort.on('message', (data) => {
+				if (data.type === 'stop') {
+					if ((process.env.WORKLOAD_DURATION !== '0') !== (data.reason === 'duration elapsed')) process.exit(9)
+					parentPort.close()
+					process.exit(process.env.PROBE_EXIT === 'restart' ? 0 : Number(process.env.PROBE_EXIT))
+				}
+			})
 			console.log('WORKER_READY')
 		`
 		)
 
 		let endpoint = await metricsEndpoint(t)
-		let proc = spawn(process.execPath, ['index.js', '--worker=probe'], {
+		let proc = spawn(process.execPath, ['index.js', `--worker=${worker}`], {
 			cwd: dir,
 			env: {
 				...process.env,
@@ -81,6 +90,10 @@ for (let [name, seconds, workerCode, expected] of [
 		let [exitCode] = await once(proc, 'close')
 		assert.equal(exitCode, expected, stdout + stderr)
 		if (seconds === '0') assert.doesNotMatch(stdout, /duration elapsed/)
+		if (workerCode === 'restart') {
+			assert.match(stderr, /restart 1\/3/)
+			assert.match(stdout, /duration elapsed/)
+		}
 		if (workerCode === 65) {
 			assert.match(stderr, /reported an integrity failure/)
 			assert.doesNotMatch(stderr, /restart/)
@@ -110,3 +123,49 @@ test(
 		)
 	}
 )
+
+test('delivers stop to a worker that is still starting', { timeout: 15_000 }, async (t) => {
+	let dir = await mkdtemp(join(tmpdir(), 'slo-supervisor-'))
+	t.after(() => rm(dir, { recursive: true, force: true }))
+	await copyFile(new URL('../dist/index.js', import.meta.url), join(dir, 'index.js'))
+	await writeFile(join(dir, 'package.json'), '{"type":"module"}')
+	await writeFile(
+		join(dir, 'probe.js'),
+		`
+		import { createConnection } from 'node:net'
+		import { once } from 'node:events'
+		import { parentPort } from 'node:worker_threads'
+		let socket = createConnection(Number(process.env.STARTUP_PORT), '127.0.0.1')
+		await once(socket, 'connect')
+		await once(socket, 'data')
+		socket.destroy()
+		parentPort.once('message', (message) => process.exit(message.type === 'stop' ? 0 : 1))
+	`
+	)
+	let endpoint = await metricsEndpoint(t)
+	let gate = createGate()
+	gate.listen(0, '127.0.0.1')
+	await once(gate, 'listening')
+	t.after(() => gate.close())
+	let connecting = once(gate, 'connection')
+	let proc = spawn(process.execPath, ['index.js', '--worker=probe'], {
+		cwd: dir,
+		env: {
+			...process.env,
+			WORKLOAD_DURATION: '0',
+			STARTUP_PORT: String(gate.address().port),
+			OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: endpoint,
+		},
+		stdio: ['ignore', 'pipe', 'pipe'],
+		signal: t.signal,
+	})
+	let exit = once(proc, 'close')
+	let stopping = once(proc.stderr, 'data')
+	let [socket] = await connecting
+	proc.kill('SIGTERM')
+	let [message] = await stopping
+	assert.match(String(message), /SIGTERM/)
+	socket.end('continue')
+	let [code] = await exit
+	assert.equal(code, 0)
+})
