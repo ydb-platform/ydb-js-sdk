@@ -10,6 +10,7 @@ import {
 	controlSequence,
 	controlTable,
 	kvTableName,
+	reportKvIncomplete,
 	reportKvMismatch,
 } from '../../lib/kv-control.ts'
 import { installSafetyHandlers } from '../../lib/safety.ts'
@@ -35,15 +36,15 @@ let rps = parseInt(params['rps'] ?? '100', 10)
 let timeout = parseInt(params['timeout'] ?? '100', 10)
 let keyspace = parseInt(params['keyspace'] ?? '1000', 10)
 
-let ctrl = new AbortController()
+let admission = new AbortController()
 let meter = meterProvider.getMeter('kv-write-meter')
 let metrics = registerOperationMetrics(meter, 'write')
 registerMemoryUsage(meter, name)
 
 try {
-	using _ = abortOnStop(ctrl)
+	using _ = abortOnStop(admission)
 	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
-	await driver.ready(ctrl.signal)
+	await driver.ready(admission.signal)
 	await using sql = query(driver)
 	let table = sql.identifier(kvTableName(process.env['SLO_KV_NAMESPACE']))
 	let control = controlSequence()
@@ -56,6 +57,7 @@ try {
 		let start = metrics.start()
 		let retries = 0
 		let onRetry = () => retries++
+		let checkingAcknowledgedRow = false
 
 		let outcome: OperationOutcome = 'error'
 
@@ -70,36 +72,26 @@ try {
 				.idempotent(true)
 				.isolation('serializableReadWrite')
 				.timeout(timeout)
-				.signal(ctrl.signal)
 				.on('retry', onRetry)
 
 			await control.check(
 				async () => {
-					let [rows] = await controlSql
-						.generation()
-						.timeout(timeout)
-						.signal(ctrl.signal)
-						.on('retry', onRetry)
+					let [rows] = await controlSql.generation().timeout(timeout).on('retry', onRetry)
 					return rows[0]!.generation ?? 0n
 				},
-				(row) =>
-					controlSql.write(row).timeout(timeout).signal(ctrl.signal).on('retry', onRetry),
-				() =>
-					controlSql
-						.read()
-						.values()
-						.timeout(timeout)
-						.signal(ctrl.signal)
-						.on('retry', onRetry)
+				(row) => controlSql.write(row).timeout(timeout).on('retry', onRetry),
+				() => {
+					// finish() can retry this read without repeating the acknowledged write.
+					checkingAcknowledgedRow = true
+					return controlSql.read().values().timeout(timeout).on('retry', onRetry)
+				}
 			)
 
 			outcome = 'success'
 		} catch (err) {
-			if (isAbortedBySignal(err, ctrl.signal)) {
-				outcome = 'cancelled'
-				return
-			}
 			if (err instanceof KvDataMismatch) reportKvMismatch(err)
+			else if (admission.signal.aborted && !checkingAcknowledgedRow)
+				reportKvIncomplete(name, err)
 			else firstSdkError ??= err
 		} finally {
 			metrics.finish(start, 1 + retries, outcome)
@@ -107,7 +99,7 @@ try {
 	}
 
 	console.info('running at %d RPS (keyspace=%d)', rps, keyspace)
-	await runPaced(rps, writeOp, ctrl.signal)
+	await runPaced(rps, writeOp, admission.signal)
 	if (firstSdkError) console.warn('[%s] first SDK operation error:', name, firstSdkError)
 	try {
 		if (!(await control.finish(() => controlSql.read().values().timeout(timeout)))) {
@@ -115,19 +107,12 @@ try {
 		}
 	} catch (error) {
 		if (error instanceof KvDataMismatch) reportKvMismatch(error)
-		else if (!process.exitCode) {
-			console.error('[%s] verification incomplete:', name, error)
-			process.exitCode = 1
-		}
+		else reportKvIncomplete(name, error)
 	}
 } catch (error) {
-	if (!isAbortedBySignal(error, ctrl.signal)) throw error
-	if (ctrl.signal.reason === DURATION_ELAPSED) {
-		console.error(
-			'[%s] verification incomplete: driver was not ready before the measurement window ended',
-			name
-		)
-		process.exitCode = 1
+	if (!isAbortedBySignal(error, admission.signal)) throw error
+	if (admission.signal.reason === DURATION_ELAPSED) {
+		reportKvIncomplete(name, 'driver was not ready before the measurement window ended')
 	}
 } finally {
 	await shutdownTelemetry(name)

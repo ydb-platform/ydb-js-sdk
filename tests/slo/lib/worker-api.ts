@@ -31,13 +31,12 @@ export function abortOnStop(ctrl: AbortController): Disposable {
 	return { [Symbol.dispose]: () => port.off('message', onMessage) }
 }
 
-// Run `op` with rate limiting to `rps` per second, aborting on `signal`.
-// `maxConcurrency` caps in-flight ops so slow ops can't accumulate unboundedly.
+// The signal stops admission. Every operation already started must settle on its own budget.
 export async function runPaced(
 	rps: number,
 	op: () => Promise<void>,
 	signal: AbortSignal,
-	maxConcurrency = rps * 2
+	maxConcurrency = Math.max(1, rps * 2)
 ): Promise<void> {
 	let limiter = new RateLimiter(rps)
 	let inflight = new Set<Promise<void>>()
@@ -61,7 +60,7 @@ export async function runPaced(
 		if (signal.aborted || failed) break
 		let p = op()
 			.catch((error) => {
-				if (!isAbortedBySignal(error, signal) && !failed) {
+				if (!failed) {
 					failed = true
 					failure = error
 				}
