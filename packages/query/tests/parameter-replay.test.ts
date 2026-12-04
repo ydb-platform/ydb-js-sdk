@@ -37,25 +37,31 @@ function retryAfterFirstEcho(driver: Driver) {
 	return echoes
 }
 
-test('standalone tagged execution replays its original nested bytes', async ({ signal }) => {
-	using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
-	let echoes = retryAfterFirstEcho(driver)
-	await using sql = query(driver)
-	let buffer = Buffer.from([0, 1, 2, 0])
-	let view = buffer.subarray(1, 3)
-	let parameter = new Struct({ payload: new Bytes(view) })
-	let statement = sql`SELECT ${parameter}.payload AS payload`.signal(signal)
-	statement.on('retry', () => {
-		view.fill(8)
-		statement.parameter('p0', new Struct({ payload: new Bytes(Buffer.from([9])) }))
-	})
+test.for(['interpolated Value', 'named JavaScript record'])(
+	'standalone tagged execution replays the original nested bytes from a %s',
+	async (binding, { signal }) => {
+		using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
+		let echoes = retryAfterFirstEcho(driver)
+		await using sql = query(driver)
+		let buffer = Buffer.from([0, 1, 2, 0])
+		let view = buffer.subarray(1, 3)
+		let statement =
+			binding === 'interpolated Value'
+				? sql`SELECT ${new Struct({ payload: new Bytes(view) })}.payload AS payload`
+				: sql`SELECT $p0.payload AS payload`.parameter('p0', { payload: view })
+		statement.signal(signal)
+		statement.on('retry', () => {
+			view.fill(8)
+			statement.parameter('p0', new Struct({ payload: new Bytes(Buffer.from([9])) }))
+		})
 
-	view[0] = 3
-	statement.execute()
-	view.fill(7)
-	await statement
-	expect(echoes).toEqual([
-		[3, 2],
-		[3, 2],
-	])
-})
+		view[0] = 3
+		statement.execute()
+		view.fill(7)
+		await statement
+		expect(echoes).toEqual([
+			[3, 2],
+			[3, 2],
+		])
+	}
+)

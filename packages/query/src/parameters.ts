@@ -2,7 +2,21 @@ import { create } from '@bufbuild/protobuf'
 import { type TypedValue, TypedValueSchema, type Type as WireType } from '@ydbjs/api/value'
 import { type JSValue, type Value, fromJs } from '@ydbjs/value'
 
-export type QueryParameters = Readonly<Record<string, Value | JSValue>>
+export type Parameter = Value | JSValue
+export type QueryParameters = Readonly<Record<string, Parameter>>
+
+function isValue(input: Parameter): input is Value {
+	return (
+		input !== null &&
+		typeof input === 'object' &&
+		'encode' in input &&
+		typeof input.encode === 'function'
+	)
+}
+
+export function bindValue(input: Parameter): Value {
+	return isValue(input) ? input : fromJs(input)
+}
 
 export function encodeParameters(parameters: QueryParameters): Record<string, TypedValue> {
 	if (parameters === null || typeof parameters !== 'object' || Array.isArray(parameters)) {
@@ -26,13 +40,7 @@ export function encodeParameters(parameters: QueryParameters): Record<string, Ty
 			throw new TypeError(`Query parameter ${name} is undefined.`)
 		}
 
-		let value =
-			input !== null &&
-			typeof input === 'object' &&
-			'encode' in input &&
-			typeof input.encode === 'function'
-				? (input as Value)
-				: fromJs(input as JSValue)
+		let value = bindValue(input)
 		let wire = create(TypedValueSchema, { type: value.type.encode(), value: value.encode() })
 
 		assertParameterType(wire.type!)

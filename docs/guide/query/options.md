@@ -70,15 +70,15 @@ console.log(
   - mode: StatsMode.<...> from `@ydbjs/api/query` (e.g., StatsMode.FULL).
 
 - `values()` and `raw()` — result formats:
-  - Default: array of objects `{ columnName: value }`.
-  - `values()`: array of arrays in column order.
-  - `raw()`: return protobuf `Ydb.Value` cells. The column types are available through `session.execute()` in `result.resultSets[0].columns`.
+  - Default: each result set contains objects `{ columnName: value }`.
+  - `values()`: each result set contains row arrays in column order.
+  - `raw()`: return protobuf `Ydb.Value` cells from `@ydbjs/api/value` without converting to JS. These cells do not include their type; use `QueryClient` result-set `columns` when the schema is needed.
 
 - `syntax(mode)` — text syntax (default `YQL_V1`).
 
 - `pool(poolId)` — target pool (if configured server‑side by YDB Query services).
 
-- `parameter(name, value)` / `param(name, value)` — bind a typed YDB Value by name. Pass `undefined` to remove the binding.
+- `parameter(name, value)` / `param(name, value)` — bind a JavaScript value or an explicit YDB Value by name. Pass `undefined` to remove the binding.
 
 - `signal(abortSignal)` — merge an external AbortSignal.
 
@@ -111,9 +111,7 @@ Interpolations `${...}` are always parameterized and automatically converted thr
 - Named parameters:
 
 ```ts
-import { Int32 } from '@ydbjs/value/primitive'
-
-await sql`SELECT $id AS id`.parameter('id', new Int32(42))
+await sql`SELECT $id AS id`.parameter('id', 42)
 ```
 
 - Complex types (arrays, structs) and table parameters via `AS_TABLE(${arrayOfObjects})`.

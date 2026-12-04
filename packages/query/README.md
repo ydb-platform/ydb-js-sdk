@@ -26,7 +26,7 @@ npm install @ydbjs/core @ydbjs/query
 - **Raw SQL Client**: `new QueryClient(driver)` exposes `retrySession(options, callback)` and `retryTransaction(options, callback)`. Options may be omitted; the callback is always last. It receives a session or transaction executor and the current attempt's cancellation signal. `query(client)` adds the tagged interface to that client's pool and lifecycle.
 - **Session Pool**: Sessions are automatically pooled and reused between queries and transactions (default pool size: 50). Configure with `query(driver, { poolOptions: { maxSize: 100 } })`.
 - **Sessions & Transactions**: Sessions and transactions are managed automatically. You can run single queries or group multiple queries in a transaction with `begin`/`transaction`.
-- **Parameter binding.** Template interpolations and the parameter objects for `session.execute()` and `session.stream()` accept JavaScript values. For `.parameter()` and `.param()` in v6, supply a typed YDB Value such as `new Int32(42)`.
+- **Parameter binding.** Template interpolations, `.parameter()` (also `.param()`) and the parameter object for `execute()` or `stream()` all accept JavaScript values. The SDK infers their YDB types. Use an SDK Value when the query needs a specific YDB type.
 - **Type Safety**: All values are converted using `@ydbjs/value` (see its docs for details). Complex/nested types and arrays are handled automatically.
 - **Result Sets**: YDB supports multiple result sets per query. Tagged queries return row arrays; raw execution also provides the column schemas and execution summary in `QueryResult`.
 - **Query Statistics**: Use `.withStats()` or `.stats()` to access execution statistics.
@@ -136,6 +136,8 @@ console.log(resultSets) // [ [ { sum: 2 } ] ]
 
 ### Parameterized Queries
 
+The SQL tag replaces interpolated values with placeholders (`$p0`, `$p1`, …) and sends each value and its YDB type in the request's parameter map. In v6, the SQL tag generates a `DECLARE` statement for each bound parameter.
+
 ```ts
 const userId = 42n
 const userName = 'Alice'
@@ -145,12 +147,28 @@ await sql`
 `
 ```
 
-#### Named Parameters and Custom Types
+#### Named parameters
+
+For a placeholder already present in the SQL text, bind its value by name.
+
+```ts
+let id = 42n
+
+await sql`SELECT $id AS id`.parameter('id', id)
+```
+
+On YDB 25.3, bind an absent value as a typed Optional, for example `new Optional(null, new Int32Type())`. The server rejects the standalone `Null` type inferred from JavaScript `null`. Use a typed `List<T>` for an empty list with a known element type.
+
+#### Explicit parameter types
+
+The SDK infers `Int64` for a JavaScript `bigint`. To pass an unsigned integer above the `Int64` maximum, use `Uint64` explicitly.
 
 ```ts
 import { Uint64 } from '@ydbjs/value/primitive'
-const id = new Uint64(123n)
-await sql`SELECT * FROM users WHERE id = $id`.parameter('id', id)
+
+let id = new Uint64(2n ** 63n)
+
+await sql`SELECT ${id} AS id`
 ```
 
 #### Arrays, Structs, and Table Parameters
