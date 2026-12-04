@@ -5,7 +5,12 @@ import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 import { Uint64 } from '@ydbjs/value/primitive'
 
-import { KvDataMismatch, kvTableName, reportKvMismatch } from '../../lib/kv-control.ts'
+import {
+	KvDataMismatch,
+	kvTableName,
+	reportKvIncomplete,
+	reportKvMismatch,
+} from '../../lib/kv-control.ts'
 import { installSafetyHandlers } from '../../lib/safety.ts'
 import {
 	type OperationOutcome,
@@ -29,15 +34,15 @@ let rps = parseInt(params['rps'] ?? '1000', 10)
 let timeout = parseInt(params['timeout'] ?? '100', 10)
 let keyspace = parseInt(params['keyspace'] ?? '1000', 10)
 
-let ctrl = new AbortController()
+let admission = new AbortController()
 let meter = meterProvider.getMeter('kv-read-meter')
 let metrics = registerOperationMetrics(meter, 'read')
 registerMemoryUsage(meter, name)
 
 try {
-	using _ = abortOnStop(ctrl)
+	using _ = abortOnStop(admission)
 	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
-	await driver.ready(ctrl.signal)
+	await driver.ready(admission.signal)
 	await using sql = query(driver)
 	let table = sql.identifier(kvTableName(process.env['SLO_KV_NAMESPACE']))
 
@@ -59,7 +64,6 @@ try {
 				.idempotent(true)
 				.isolation('onlineReadOnly')
 				.timeout(timeout)
-				.signal(ctrl.signal)
 				.on('retry', () => retries++)
 
 			let rows = result[0]
@@ -73,11 +77,8 @@ try {
 			verified = true
 			outcome = 'success'
 		} catch (err) {
-			if (isAbortedBySignal(err, ctrl.signal)) {
-				outcome = 'cancelled'
-				return
-			}
 			if (err instanceof KvDataMismatch) reportKvMismatch(err)
+			else if (admission.signal.aborted) reportKvIncomplete(name, err)
 			else firstSdkError ??= err
 		} finally {
 			metrics.finish(start, 1 + retries, outcome)
@@ -85,20 +86,13 @@ try {
 	}
 
 	console.info('running at %d RPS (keyspace=%d)', rps, keyspace)
-	await runPaced(rps, readOp, ctrl.signal)
+	await runPaced(rps, readOp, admission.signal)
 	if (firstSdkError) console.warn('[%s] first SDK operation error:', name, firstSdkError)
-	if (!verified && !process.exitCode) {
-		console.error('[%s] verification incomplete: no prefilled row was verified', name)
-		process.exitCode = 1
-	}
+	if (!verified) reportKvIncomplete(name, 'no prefilled row was verified')
 } catch (error) {
-	if (!isAbortedBySignal(error, ctrl.signal)) throw error
-	if (ctrl.signal.reason === DURATION_ELAPSED) {
-		console.error(
-			'[%s] verification incomplete: driver was not ready before the measurement window ended',
-			name
-		)
-		process.exitCode = 1
+	if (!isAbortedBySignal(error, admission.signal)) throw error
+	if (admission.signal.reason === DURATION_ELAPSED) {
+		reportKvIncomplete(name, 'driver was not ready before the measurement window ended')
 	}
 } finally {
 	await shutdownTelemetry(name)
