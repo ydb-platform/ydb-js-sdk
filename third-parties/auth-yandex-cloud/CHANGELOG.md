@@ -1,5 +1,16 @@
 # @ydbjs/auth-yandex-cloud
 
+## 0.2.1
+
+### Patch Changes
+
+- [#769](https://github.com/ydb-platform/ydb-js-sdk/pull/769) [`c8c8df1`](https://github.com/ydb-platform/ydb-js-sdk/commit/c8c8df1c8b8f3b09f46340a06c6619568e8176d4) Thanks [@polRk](https://github.com/polRk)! - Give shared IAM token exchanges their own deadline so callers can cancel their waits independently.
+- Updated dependencies [[`acfa4e2`](https://github.com/ydb-platform/ydb-js-sdk/commit/acfa4e273a24a72ddb65fe853cca59c911e8f95b), [`671b893`](https://github.com/ydb-platform/ydb-js-sdk/commit/671b893de9a4d40a41131cc7ddb7bd833c148869), [`1d46127`](https://github.com/ydb-platform/ydb-js-sdk/commit/1d4612732bef9b689d38f98ee72edefa595b2566), [`ee24d08`](https://github.com/ydb-platform/ydb-js-sdk/commit/ee24d08c72e8ea928684644c1dbfeabc9f858cf2), [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb), [`a2fc8c7`](https://github.com/ydb-platform/ydb-js-sdk/commit/a2fc8c71468a1173f3ca7ef98114e3347cfb9cef), [`59b5488`](https://github.com/ydb-platform/ydb-js-sdk/commit/59b5488e8ef7735af45a61b3ceeec8ccf371d82e), [`60ac6db`](https://github.com/ydb-platform/ydb-js-sdk/commit/60ac6db736183abae49e30500a6e9036505820b7)]:
+  - @ydbjs/abortable@6.2.0
+  - @ydbjs/auth@6.3.2
+  - @ydbjs/debug@6.0.6
+  - @ydbjs/retry@6.3.1
+
 ## 0.2.0
 
 ### Minor Changes

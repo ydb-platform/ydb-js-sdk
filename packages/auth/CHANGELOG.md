@@ -1,5 +1,23 @@
 # @ydbjs/auth
 
+## 6.3.2
+
+### Patch Changes
+
+- [#833](https://github.com/ydb-platform/ydb-js-sdk/pull/833) [`ee24d08`](https://github.com/ydb-platform/ydb-js-sdk/commit/ee24d08c72e8ea928684644c1dbfeabc9f858cf2) Thanks [@polRk](https://github.com/polRk)! - Use TLS with the default trust roots for static credential login at `grpcs://` and `https://` endpoints when no TLS options are supplied.
+
+- [#817](https://github.com/ydb-platform/ydb-js-sdk/pull/817) [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb) Thanks [@polRk](https://github.com/polRk)! - Refresh the v6 runtime dependencies. The SDK keeps its ES2022 compilation target for best-effort Node.js 20.19 compatibility. The affected SDK packages use Protobuf-ES 2.13, nice-grpc 2.2, and patched grpc-js 1.14.7. Telemetry uses the maintained OpenTelemetry SDK 2 line with API 1.9, and the LangChain adapter requires `@langchain/core >=1.1.29 <2` so consumers can install the patched UUID dependency. Value updates its date libraries and removes its unused decimal proposal package.
+
+- [#821](https://github.com/ydb-platform/ydb-js-sdk/pull/821) [`a2fc8c7`](https://github.com/ydb-platform/ydb-js-sdk/commit/a2fc8c71468a1173f3ca7ef98114e3347cfb9cef) Thanks [@polRk](https://github.com/polRk)! - Allow an optional signal in `abortable(signal, promise)`. Passing `undefined` returns the supplied promise directly. Credentials providers and graceful shutdown use the same cancellation behavior.
+
+- [#767](https://github.com/ydb-platform/ydb-js-sdk/pull/767) [`59b5488`](https://github.com/ydb-platform/ydb-js-sdk/commit/59b5488e8ef7735af45a61b3ceeec8ccf371d82e) Thanks [@polRk](https://github.com/polRk)! - Isolate caller cancellation from shared static and metadata token refreshes. Bound acquisition to five seconds and static background renewal to 30 seconds.
+- Updated dependencies [[`8d41ffd`](https://github.com/ydb-platform/ydb-js-sdk/commit/8d41ffd59f33973ff0d45a2b6425a299da906b15), [`acfa4e2`](https://github.com/ydb-platform/ydb-js-sdk/commit/acfa4e273a24a72ddb65fe853cca59c911e8f95b), [`671b893`](https://github.com/ydb-platform/ydb-js-sdk/commit/671b893de9a4d40a41131cc7ddb7bd833c148869), [`f7deca6`](https://github.com/ydb-platform/ydb-js-sdk/commit/f7deca642c6ad1db813cdb19355455b12e9877b4), [`1d46127`](https://github.com/ydb-platform/ydb-js-sdk/commit/1d4612732bef9b689d38f98ee72edefa595b2566), [`3fbb4e7`](https://github.com/ydb-platform/ydb-js-sdk/commit/3fbb4e7143898d19f58a1b2df9aa6c3d685d70eb), [`a2fc8c7`](https://github.com/ydb-platform/ydb-js-sdk/commit/a2fc8c71468a1173f3ca7ef98114e3347cfb9cef), [`60ac6db`](https://github.com/ydb-platform/ydb-js-sdk/commit/60ac6db736183abae49e30500a6e9036505820b7)]:
+  - @ydbjs/api@6.1.0
+  - @ydbjs/abortable@6.2.0
+  - @ydbjs/debug@6.0.6
+  - @ydbjs/error@6.0.7
+  - @ydbjs/retry@6.3.1
+
 ## 6.3.1
 
 ### Patch Changes
