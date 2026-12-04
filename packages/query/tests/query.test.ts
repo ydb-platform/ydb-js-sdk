@@ -1,6 +1,7 @@
-import { expect, inject, test } from 'vitest'
+import { afterAll, expect, inject, test } from 'vitest'
 import { tracingChannel } from 'node:diagnostics_channel'
 
+import type { Metadata } from 'nice-grpc'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
@@ -42,6 +43,7 @@ function collectTrace(name: string): {
 let driver = new Driver(inject('connectionString'), {
 	'ydb.sdk.enable_discovery': false,
 })
+afterAll(() => driver.close())
 await driver.ready()
 
 test('executes simple query', async () => {
@@ -56,6 +58,18 @@ test('executes simple query', async () => {
 		  ],
 		]
 	`)
+})
+
+test('emits trailing metadata after a query completes', async (tc) => {
+	await using sql = query(driver)
+	let trailers: Metadata[] = []
+	let statement = sql`SELECT 1 AS id`.signal(tc.signal)
+	statement.on('metadata', (metadata) => trailers.push(metadata))
+
+	await statement
+
+	expect(trailers).toHaveLength(1)
+	expect(trailers[0]!.get('x-ydb-consumed-units')).toEqual(expect.any(String))
 })
 
 test('executes query with parameters', async () => {
