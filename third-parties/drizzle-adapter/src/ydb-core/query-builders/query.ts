@@ -24,7 +24,7 @@ import { and, eq, inArray, or } from 'drizzle-orm/sql/expressions'
 import { type SQL, type SQLWrapper, sql as yql } from 'drizzle-orm/sql/sql'
 import { getTableUniqueName } from 'drizzle-orm/table'
 import type { KnownKeysOnly, ValueOrArray } from 'drizzle-orm/utils'
-import { assignRowField } from '../result-mapping.js'
+import { assignRowField, getFieldDecoder } from '../result-mapping.js'
 import type { YdbDialect } from '../../ydb/dialect.js'
 import type { YdbPreparedQueryConfig, YdbSession } from '../session.js'
 import type { YdbColumn } from '../columns/common.js'
@@ -117,7 +117,7 @@ type YdbFlatQueryPlan = {
 	sql: SQL
 	tableAlias: string
 	columnEntries: YdbVisibleSelectionEntry[]
-	extraEntries: YdbVisibleSelectionEntry[]
+	extraEntries: ReturnType<typeof getExtrasSelection>
 	hiddenColumnAliases: Map<YdbColumn, string>
 	selectedRelations: YdbSelectedRelation[]
 }
@@ -262,7 +262,7 @@ function getExtrasSelection(
 	tableConfig: TableRelationalConfig,
 	config: YdbRelationalAnyConfig,
 	tableAlias: string
-): Array<{ tsKey: string; field: SQL.Aliased }> {
+) {
 	if (!config.extras) {
 		return []
 	}
@@ -273,9 +273,11 @@ function getExtrasSelection(
 			? config.extras(aliasedColumns as Record<string, YdbColumn>, { sql: yql })
 			: config.extras
 
-	return Object.entries(extras).map(([tsKey, value]) => ({
+	return Object.entries(extras).map(([tsKey, value], index) => ({
 		tsKey,
-		field: mapColumnsInAliasedSQLToAlias(value, tableAlias) as SQL.Aliased,
+		alias: `__ydb_e${index}`,
+		field: mapColumnsInAliasedSQLToAlias(value, tableAlias),
+		decoder: getFieldDecoder(value),
 	}))
 }
 
@@ -461,17 +463,12 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 	}: YdbExecuteLevelOptions): YdbFlatQueryPlan {
 		let selectedRelations = this.#getSelectedRelations(tableConfig, config)
 		let selectedColumnKeys = getSelectedColumnKeys(tableConfig, config)
-		let selectedExtras = getExtrasSelection(tableConfig, config, tableAlias)
+		let extraEntries = getExtrasSelection(tableConfig, config, tableAlias)
 
 		let columnEntries = selectedColumnKeys.map((tsKey, index) => ({
 			tsKey,
 			alias: `__ydb_c${index}`,
 			field: aliasedTableColumn(tableConfig.columns[tsKey]!, tableAlias),
-		}))
-		let extraEntries = selectedExtras.map(({ tsKey, field }, index) => ({
-			tsKey,
-			alias: `__ydb_e${index}`,
-			field,
 		}))
 
 		let hiddenColumnAliases = new Map<YdbColumn, string>()
@@ -574,7 +571,12 @@ export class YdbRelationalQuery<TResult> extends QueryPromise<TResult> {
 			}
 
 			for (let entry of plan.extraEntries) {
-				assignRowField(result, entry.tsKey, row[entry.alias])
+				let value = row[entry.alias]
+				assignRowField(
+					result,
+					entry.tsKey,
+					value == null ? value : entry.decoder.mapFromDriverValue(value)
+				)
 			}
 
 			return result

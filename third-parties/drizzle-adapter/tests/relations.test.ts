@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Driver } from '@ydbjs/core'
-import { relations } from 'drizzle-orm'
+import { eq, relations } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 
 import { YdbDriver, drizzle } from '../src/index.ts'
@@ -45,6 +45,42 @@ test('runs schema queries against live YDB', async (t) => {
 		).toBe(true)
 	} finally {
 		await live.deleteUserRows([id])
+	}
+})
+
+test('decodes relational SQL extras once and preserves SQL NULL', async (tc) => {
+	if (!live.requireLiveYdb(tc)) return
+	using driver = new Driver(inject('connectionString'))
+	let adapter = new YdbDriver(driver)
+	await using sql = adapter.client
+	let db = drizzle(adapter, { schema: { users } })
+	let id = live.baseIntId + 223
+	let seen: unknown[] = []
+	let decode = (value: unknown) => {
+		seen.push(value)
+		return Number(value)
+	}
+
+	try {
+		await sql.do({ signal: tc.signal }, () => db.insert(users).values({ id, name: '07' }))
+		let rows = await sql.do({ signal: tc.signal }, () =>
+			db.query.users.findMany({
+				columns: { id: true },
+				where: (fields, { eq }) => eq(fields.id, id),
+				extras: (fields, { sql }) => ({
+					code: sql`${fields.name}`.mapWith(decode).as('normalized'),
+					empty: sql`CAST(NULL AS Utf8)`.mapWith(decode).as('missing'),
+					label: sql`${fields.name}`.as('label'),
+				}),
+			})
+		)
+		expect(rows).toEqual([{ id, code: 7, empty: null, label: '07' }])
+		expect(seen).toEqual(['07'])
+		expect(Object.getPrototypeOf(rows[0])).toBe(Object.prototype)
+	} finally {
+		await sql.do({ signal: AbortSignal.timeout(5000) }, () =>
+			db.delete(users).where(eq(users.id, id))
+		)
 	}
 })
 
