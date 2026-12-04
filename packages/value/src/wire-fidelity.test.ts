@@ -7,7 +7,16 @@ import { type JSValue, fromJs, fromYdb, toJs } from './index.js'
 import { List, ListType } from './list.js'
 import { Null, NullType } from './null.js'
 import { Optional, OptionalType } from './optional.js'
-import { FloatType, Int32, Int32Type, Int64Type, TextType, Uint64Type, Uuid } from './primitive.js'
+import {
+	Bytes,
+	FloatType,
+	Int32,
+	Int32Type,
+	Int64Type,
+	TextType,
+	Uint64Type,
+	Uuid,
+} from './primitive.js'
 import { StructType } from './struct.js'
 import { TupleType } from './tuple.js'
 import type { Type } from './type.js'
@@ -30,6 +39,29 @@ test('retains both UUID words after decoding and sending the value again', () =>
 		expect(decoded.encode()).toEqual(original.encode())
 		expect(toJs(roundTrip(decoded))).toBe(text)
 	}
+})
+
+test('re-encodes the Int32 captured before its source oneof was reused', () => {
+	let original = new Int32(7)
+	let binary = toBinary(Ydb.ValueSchema, original.encode())
+	let raw = fromBinary(Ydb.ValueSchema, binary)
+	let decoded = fromYdb(raw, original.type.encode())
+	if (raw.value.case !== 'int32Value') throw new Error('Expected Int32')
+	raw.value.value = 9
+	raw.value = { case: 'textValue', value: 'next row' }
+	expect(toJs(decoded)).toBe(7)
+	expect(toBinary(Ydb.ValueSchema, decoded.encode())).toEqual(binary)
+})
+
+test('keeps the original byte view when its source oneof receives another view', () => {
+	let view = Uint8Array.of(0, 7, 0).subarray(1, 2)
+	let original = new Bytes(view)
+	let raw = original.encode()
+	let decoded = fromYdb(raw, original.type.encode())
+	if (raw.value.case !== 'bytesValue') throw new Error('Expected Bytes')
+	raw.value.value = Uint8Array.of(9)
+	expect(toJs(decoded)).toBe(view)
+	expect(decoded.encode().value.value).toBe(view)
 })
 
 test('decoding snapshots the UUID words when a caller reuses the protobuf message', () => {
