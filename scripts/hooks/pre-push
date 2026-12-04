@@ -5,7 +5,7 @@ if [[ "${SKIP_HOOKS:-}" == "true" ]]; then
 	exit 0
 fi
 
-npm run build -- --filter=...[origin/v6]
+npm run build
 
 npx vitest --run --project uni
 
