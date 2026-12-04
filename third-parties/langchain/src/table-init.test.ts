@@ -3,7 +3,7 @@ import { FakeEmbeddings } from '@langchain/core/utils/testing'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
 import type { QueryClient } from '@ydbjs/query/client'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { YDBVectorStore } from './index.ts'
 
@@ -32,6 +32,24 @@ function fixture(execute: (statement: Statement) => void | Promise<void>) {
 	let add = (id: string) => store.addVectors([[1, 0]], [{ id, pageContent: id, metadata: {} }])
 	return { calls, store, add }
 }
+
+test('a closing store stops new embedding requests before table initialization', async () => {
+	let { store, calls } = fixture(() => {})
+	using documents = vi.spyOn(store.embeddings, 'embedDocuments')
+	using query = vi.spyOn(store.embeddings, 'embedQuery')
+	let closing = store.close()
+
+	await expect(store.addDocuments([{ pageContent: 'text', metadata: {} }])).rejects.toThrow(
+		'Store is closed.'
+	)
+	await expect(store.similaritySearch('text')).rejects.toThrow('Store is closed.')
+	await expect(store.similaritySearchWithScore('text')).rejects.toThrow('Store is closed.')
+	await closing
+	await expect(store.addDocuments([])).resolves.toEqual([])
+	expect(documents).not.toHaveBeenCalled()
+	expect(query).not.toHaveBeenCalled()
+	expect(calls).toEqual([])
+})
 
 test('retries CREATE without repeating a confirmed initialization DROP', async () => {
 	let failure = new Error('schema creation failed')

@@ -5,7 +5,8 @@ import { QueryClient } from '@ydbjs/query/client'
 import { Uint64 } from '@ydbjs/value/primitive'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 import { VectorStore } from '@langchain/core/vectorstores'
-import { Document } from '@langchain/core/documents'
+import type { Callbacks } from '@langchain/core/callbacks/manager'
+import { Document, type DocumentInterface } from '@langchain/core/documents'
 
 import pkg from '../package.json' with { type: 'json' }
 
@@ -468,7 +469,7 @@ export class YDBVectorStore extends VectorStore {
 
 		if (vectors.length === 0) return []
 
-		await this.#ensureTable()
+		this.#assertOpen()
 
 		let { id, document, embedding, metadata } = this.#columnMap
 		let text = `UPSERT INTO ${this.#table} (${id}, ${document}, ${embedding}, ${metadata})
@@ -484,6 +485,8 @@ export class YDBVectorStore extends VectorStore {
 				}
 			})
 
+			// oxlint-disable-next-line no-await-in-loop -- The first batch is captured before table setup.
+			if (i === 0) await this.#ensureTable()
 			// Batches are sent sequentially to avoid overwhelming the server.
 			// oxlint-disable-next-line no-await-in-loop
 			await this.#client.retrySession((session) => session.execute(text, { batch }))
@@ -508,11 +511,34 @@ export class YDBVectorStore extends VectorStore {
 		options?: YDBVectorStoreAddOptions
 	): Promise<string[]> {
 		let ids = explicitIds(options?.ids, documents.length)
+		if (this.#closing && documents.length === 0) return []
+		this.#assertOpen()
+
 		let texts = documents.map((d) => d.pageContent)
 		let vectors = await this.embeddings.embedDocuments(texts)
 		return ids === undefined
 			? this.addVectors(vectors, documents)
 			: this.addVectors(vectors, documents, { ids })
+	}
+
+	override async similaritySearch(
+		query: string,
+		k?: number,
+		filter?: this['FilterType'],
+		callbacks?: Callbacks
+	): Promise<DocumentInterface[]> {
+		this.#assertOpen()
+		return super.similaritySearch(query, k, filter, callbacks)
+	}
+
+	override async similaritySearchWithScore(
+		query: string,
+		k?: number,
+		filter?: this['FilterType'],
+		callbacks?: Callbacks
+	): Promise<[DocumentInterface, number][]> {
+		this.#assertOpen()
+		return super.similaritySearchWithScore(query, k, filter, callbacks)
 	}
 
 	/**

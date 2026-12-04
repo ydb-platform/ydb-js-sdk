@@ -128,6 +128,8 @@ await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
 Inserting the same ID replaces the document (`UPSERT`). This also applies to IDs supplied by LangChain `index()` with a `RecordManager`.
 
 `addDocuments` calls the embedding model once with all input texts. `batchSize` limits the number of documents in each YDB write and defaults to 32.
+Once `close()` starts, new text searches and non-empty document writes reject before contacting the embedding model.
+`addVectors` captures the first write batch before table setup. Keep inputs for later batches intact until the returned promise settles.
 Batches run sequentially and commit separately.
 If a later batch fails, earlier writes remain.
 Generated UUIDs stay fixed across internal write retries. Supply stable IDs when retrying a failed call, since a new call generates new UUIDs.
