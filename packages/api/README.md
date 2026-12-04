@@ -65,6 +65,8 @@ try {
 
 ### Generating gRPC and Protocol Buffer Files
 
+From `packages/api` in a repository checkout, run the command below. It installs the tools locked in `plugins/package-lock.json` before generation. The root SDK installation and build do not install or run the generators.
+
 ```sh
 npm run generate
 ```
