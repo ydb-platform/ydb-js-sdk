@@ -136,8 +136,10 @@ export class Primitive implements Value<PrimitiveType> {
 	value: unknown
 	declare high128?: bigint
 
-	// oxlint-disable no-unused-private-class-members
-	#value: MessageInitShape<GenMessage<Ydb.Value>>
+	#wireCase: NonNullable<Ydb.Value['value']['case']>
+	// Interval exposes a number but encodes its original int64 scalar.
+	#wireScalar: unknown
+	#wireHigh128?: bigint
 	#valueInstance?: Ydb.Value
 
 	constructor(value: MessageInitShape<GenMessage<Ydb.Value>>, type: PrimitiveType) {
@@ -179,18 +181,21 @@ export class Primitive implements Value<PrimitiveType> {
 			if (high128 < range![0] || high128 > range![1])
 				throw new RangeError('UUID high128 is outside the uint64 range')
 			this.high128 = high128
-			// Keep both UUID words if the caller reuses the wire message.
-			value = { ...value, value: { ...value.value } }
+			this.#wireHigh128 = high128
 		}
 
 		this.type = type
 		this.value = scalar
-		this.#value = value
+		this.#wireCase = field
+		this.#wireScalar = scalar
 	}
 
 	encode(): Ydb.Value {
 		if (!this.#valueInstance) {
-			this.#valueInstance = create(Ydb.ValueSchema, this.#value)
+			let wire = create(Ydb.ValueSchema)
+			wire.value = { case: this.#wireCase, value: this.#wireScalar } as Ydb.Value['value']
+			if (this.#wireHigh128 !== undefined) wire.high128 = this.#wireHigh128
+			this.#valueInstance = wire
 		}
 
 		return this.#valueInstance

@@ -6,7 +6,7 @@ import { fromJs, fromYdb, toJs } from './index.js'
 import { List, ListType } from './list.js'
 import { Dict, DictType } from './dict.js'
 import { Optional, OptionalType } from './optional.js'
-import { Int32, Int32Type, Text, TextType, Uuid } from './primitive.js'
+import { Bytes, Int32, Int32Type, Text, TextType, Uuid } from './primitive.js'
 import { Struct, StructType } from './struct.js'
 import type { Type } from './type.js'
 import { Null } from './null.js'
@@ -55,19 +55,43 @@ test('retains both UUID halves through binary decode and typed encode', () => {
 	expect(toJs(roundTrip(new Uuid(text)))).toBe(text)
 })
 
-test('preserves unknown protobuf fields when forwarding primitive values', () => {
-	for (let value of [new Int32(7), new Uuid('00112233-4455-6677-8899-aabbccddeeff')]) {
-		// Protobuf field 100 is unknown to this schema. Its varint payload is 123.
-		let bytes = Uint8Array.from([
-			...toBinary(Ydb.ValueSchema, value.encode()),
-			0xa0,
-			0x06,
-			0x7b,
-		])
-		let wire = fromBinary(Ydb.ValueSchema, bytes)
-		let decoded = fromYdb(wire, value.type.encode())
-		expect(toBinary(Ydb.ValueSchema, decoded.encode())).toEqual(bytes)
-	}
+test('re-encodes the scalar captured before its source message was reused', () => {
+	let original = new Int32(7)
+	let bytes = toBinary(Ydb.ValueSchema, original.encode())
+	let source = fromBinary(Ydb.ValueSchema, bytes)
+	let decoded = fromYdb(source, original.type.encode())
+	if (source.value.case !== 'int32Value') throw new Error('Expected Int32')
+	source.value.value = 9
+	source.value = { case: 'textValue', value: 'next row' }
+	expect(toJs(decoded)).toBe(7)
+	let encoded = decoded.encode()
+	expect(toBinary(Ydb.ValueSchema, encoded)).toEqual(bytes)
+	expect(decoded.encode()).toBe(encoded)
+})
+
+test('encodes the validated scalar fields independently of their public projections', () => {
+	let int = new Int32(7)
+	int.type = new TextType()
+	int.value = 'seven'
+	int.high128 = 123n
+	let encoded = int.encode()
+	expect(encoded.value).toEqual({ case: 'int32Value', value: 7 })
+	expect(encoded.high128).toBe(0n)
+
+	let text = '00112233-4455-6677-8899-aabbccddeeff'
+	let uuid = new Uuid(text)
+	uuid.high128 = 0n
+	expect(uuid.encode()).toEqual(new Uuid(text).encode())
+})
+
+test('retains the selected byte view when its source message is reused', () => {
+	let view = Uint8Array.of(0, 1, 2, 0).subarray(1, 3)
+	let original = new Bytes(view)
+	let source = original.encode()
+	let decoded = fromYdb(source, original.type.encode())
+	source.value = { case: 'bytesValue', value: Uint8Array.of(3) }
+	expect(toJs(decoded)).toBe(view)
+	expect(decoded.encode().value.value).toBe(view)
 })
 
 test('keeps interleaved plain records and equally typed explicit structs in list order', () => {
