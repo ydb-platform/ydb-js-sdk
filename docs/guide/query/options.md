@@ -74,6 +74,8 @@ console.log(
   - `values()`: each result set contains row arrays in column order.
   - `raw()`: return protobuf `Ydb.Value` cells from `@ydbjs/api/value` without converting to JS. These cells do not include their type; use `QueryClient` result-set `columns` when the schema is needed.
 
+See [Types and values](./value) for the JavaScript types returned by a query.
+
 - `syntax(mode)` — text syntax (default `YQL_V1`).
 
 - `pool(poolId)` — target pool (if configured server‑side by YDB Query services).
