@@ -131,7 +131,7 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 
 		if (this.#promise) {
 			debug.log('token refresh already in progress, waiting for result')
-			return signal ? abortable(signal, this.#promise) : this.#promise
+			return abortable(signal, this.#promise)
 		}
 
 		// Fire `token.expired` at most once per incident: only the first caller
@@ -159,7 +159,7 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 			this.#token ? 'true' : 'false'
 		)
 		let refresh = this.#refreshToken(AbortSignal.timeout(ACQUIRE_TOKEN_TIMEOUT_MS))
-		return signal ? abortable(signal, refresh) : refresh
+		return abortable(signal, refresh)
 	}
 
 	/**
