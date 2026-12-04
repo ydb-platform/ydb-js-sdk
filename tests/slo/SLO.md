@@ -51,7 +51,11 @@ WORKLOAD_DURATION=600 docker compose \
 ```
 
 `WORKLOAD_CURRENT_COMMAND` is empty by default, so the image runs its baked KV command.
-Pass/fail comes from the metrics report; the run stays attached until you `Ctrl-C`.
+The workload reports integrity through its exit code. The SLO report shows operation errors, successful throughput and latency against the configured thresholds.
+
+KV setup, workers and teardown use one table per supervisor. If you run the phases as separate processes, set the same `SLO_KV_NAMESPACE` for those processes and a different value for each concurrent run. Setup recreates `test_<namespace>`; teardown drops it.
+
+Set the read keyspace within the prefilled range. A successful read must return the requested row. The writer also reads back acknowledged data at a reserved key and verifies its fields. A mismatch fails the integrity check. SDK errors and timeouts contribute to availability and successful throughput in the SLO report while the workload continues. If the run cannot verify an acknowledged row or finishes without any verified work, it reports incomplete verification.
 
 ## Run the topic workload under chaos
 
