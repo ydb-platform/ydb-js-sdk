@@ -11,7 +11,7 @@
 	},
 	"dependencies": {
 		"@ydbjs/query": "^6.4.0",
-		"@ydbjs/core": "^6.3.2",
+		"@ydbjs/core": "~6.3.2",
 		"@ydbjs/value": "^6.0.9"
 	},
 	"engines": {

@@ -14,7 +14,7 @@
 		"@opentelemetry/exporter-metrics-otlp-http": "^0.302.0",
 		"@opentelemetry/sdk-metrics": "^3.1.2",
 		"@ydbjs/api": "*",
-		"@ydbjs/core": "*",
+		"@ydbjs/core": "~6.3.2",
 		"@ydbjs/query": "*",
 		"@ydbjs/topic": "*",
 		"@ydbjs/value": "*",

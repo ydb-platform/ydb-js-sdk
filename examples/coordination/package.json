@@ -15,7 +15,7 @@
 	},
 	"dependencies": {
 		"@ydbjs/coordination": "^6.3.0",
-		"@ydbjs/core": "^6.3.2"
+		"@ydbjs/core": "~6.3.2"
 	},
 	"devDependencies": {
 		"typescript": "^7.0.2"

@@ -56,7 +56,7 @@
 		"@opentelemetry/instrumentation": "^0.302.0",
 		"@opentelemetry/semantic-conventions": "^1.45.0",
 		"@ydbjs/api": "^6.1.0",
-		"@ydbjs/core": "^6.3.2",
+		"@ydbjs/core": "~6.3.2",
 		"@ydbjs/error": "^6.0.7"
 	},
 	"devDependencies": {
