@@ -86,9 +86,12 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 			address = `${cs.protocol}//${cs.host}${cs.pathname}`
 		}
 
+		let secure = cs.protocol === 'grpcs:' || cs.protocol === 'https:'
 		let channelCredentials = secureOptions
 			? credentials.createFromSecureContext(tls.createSecureContext(secureOptions))
-			: credentials.createInsecure()
+			: secure
+				? credentials.createSsl()
+				: credentials.createInsecure()
 
 		this.#client = createClient(
 			AuthServiceDefinition,

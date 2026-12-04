@@ -50,10 +50,10 @@ import { query } from '@ydbjs/query'
 import { StaticCredentialsProvider } from '@ydbjs/auth/static'
 
 const driver = new Driver('grpc://localhost:2136/local', {
-  credentialsProvider: new StaticCredentialsProvider({
-    username: 'username',
-    password: 'password',
-  }),
+  credentialsProvider: new StaticCredentialsProvider(
+    { username: 'username', password: 'password' },
+    'grpc://localhost:2136'
+  ),
 })
 await driver.ready()
 
@@ -62,6 +62,8 @@ const result = await sql`SELECT 1`
 ```
 
 ### Static Credentials (Manual Usage)
+
+A `grpcs://` or `https://` login endpoint uses TLS with the default trust roots. To supply a private CA or a client certificate and key, pass `secureOptions` as the third constructor argument.
 
 ```ts
 import { StaticCredentialsProvider } from '@ydbjs/auth/static'
