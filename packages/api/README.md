@@ -65,7 +65,7 @@ try {
 
 ### Generating gRPC and Protocol Buffer Files
 
-From `packages/api` in a repository checkout, run the command below. It installs the tools locked in `plugins/package-lock.json` before generation. The root SDK installation and build do not install or run the generators.
+Use Node.js 22.6 or later to regenerate the bindings from `packages/api`. Both Buf templates pin the same YDB protocol revision. The command installs the tools from `plugins/package-lock.json` before generation.
 
 ```sh
 npm run generate
