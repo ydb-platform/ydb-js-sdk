@@ -1,0 +1,190 @@
+name: Nightly topic stability
+
+on:
+  schedule:
+    - cron: '17 22 * * *'
+  workflow_dispatch:
+    inputs:
+      line:
+        description: SDK line (current uses the selected workflow ref)
+        type: choice
+        options: [current, both, v6, main]
+        default: current
+      duration:
+        description: 'Duration in seconds (1200–14400, including warmup)'
+        type: number
+        default: 14400
+      runtime:
+        description: Runtime
+        type: choice
+        options: [all, node22, node24, node26, bun]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: topic-nightly
+  cancel-in-progress: false
+
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    outputs:
+      duration: ${{ steps.profile.outputs.duration }}
+      matrix: ${{ steps.profile.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: profile
+        env:
+          DURATION: ${{ github.event_name == 'schedule' && '14400' || format('{0}', inputs.duration) }}
+          RUNTIME: ${{ inputs.runtime || 'all' }}
+          LINE: ${{ github.event_name == 'schedule' && 'both' || inputs.line }}
+        run: python3 tests/slo/scripts/nightly-topic-profile.py
+
+  stability:
+    needs: profile
+    name: Topic stability (${{ matrix.line }}, ${{ matrix.name }})
+    runs-on: large-runner-js-sdk
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.profile.outputs.matrix) }}
+    steps:
+      - name: Prepare runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libatomic1
+          sudo curl -fsSL https://github.com/mikefarah/yq/releases/download/v4.48.2/yq_linux_amd64 -o /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+          sudo mkdir -p /usr/local/lib/docker/cli-plugins
+          sudo curl -fsSL https://github.com/docker/buildx/releases/download/v0.30.1/buildx-v0.30.1.linux-amd64 -o /usr/local/lib/docker/cli-plugins/docker-buildx
+          sudo curl -fsSL https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+          sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-buildx /usr/local/lib/docker/cli-plugins/docker-compose
+          yq --version
+          docker compose version
+          docker buildx version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the scheduled commit from its release line
+        env:
+          SDK_LINE: ${{ matrix.line }}
+          SDK_SHA: ${{ matrix.sha }}
+        run: |
+          case "$SDK_LINE" in
+            main) ref=refs/remotes/origin/main ;;
+            v6) ref=refs/remotes/origin/v6 ;;
+            current) ref="$GITHUB_SHA" ;;
+            *) exit 1 ;;
+          esac
+          [[ "$SDK_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$SDK_SHA" "$ref"
+          git switch --detach "$SDK_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26.14.0'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.3'
+          no-cache: true
+      - name: Build workload
+        env:
+          IMAGE: ${{ matrix.image }}
+          TARGET: ${{ matrix.name == 'bun' && 'bun-workload' || 'workload' }}
+        run: |
+          npm ci
+          npm run build
+          docker build --pull --target "$TARGET" --build-arg "image=$IMAGE" \
+            -t ydb-topic-nightly tests/slo
+      - name: Run sustained topic workload
+        id: slo
+        uses: ydb-platform/ydb-slo-action/init@54c3c03de1ce8c6a2d8b0828b328bd5db82ef2bb
+        env:
+          WORKLOAD_CPU_LIMIT: 6
+          WORKLOAD_MEMORY_LIMIT: 12G
+        timeout-minutes: 275
+        with:
+          workload_name: nightly-topic-${{ matrix.line }}-${{ matrix.name }}
+          workload_duration: ${{ needs.profile.outputs.duration }}
+          workload_current_ref: ${{ matrix.sha }}
+          workload_current_image: ydb-topic-nightly
+          workload_current_command: >-
+            --setup=topic.setup --worker=topic.write --worker=topic.read --teardown=topic.teardown
+            --topic.setup.partitions=24
+            --topic.write.rps=0
+            --topic.write.writers=4
+            --topic.write.inFlight=8192
+            --topic.write.size=32768
+            --topic.write.codec=mixed
+            --topic.setup.writeSpeedBytesPerSecond=52428800
+            --topic.setup.retentionStorageMb=512
+            --topic.write.auth=login
+            --topic.setup.phaseTimeoutMs=12000
+            --topic.write.drainTimeoutMs=25000
+            --topic.write.stability=true
+          tls: true
+          disable_compose_profiles: chaos,extra-nodes
+          fail_on_workload_error: true
+      - name: Collect evidence and verify nightly coverage
+        if: always()
+        env:
+          PROMETHEUS_URL: ${{ steps.slo.outputs.ydb-prometheus-url }}
+          SDK_REF: ${{ matrix.sha }}
+          TARGET_RUNTIME: ${{ matrix.name }}
+          DURATION: ${{ needs.profile.outputs.duration }}
+        run: |
+          mkdir -p .slo/extra
+          git rev-parse HEAD > .slo/extra/sdk-commit.txt
+          docker inspect ydb-workload-current \
+            --format '{"image":{{json .Image}},"state":{{json .State}}}' > .slo/extra/container.json
+          docker logs --tail 2000 ydb-workload-current > .slo/extra/workload.log 2>&1
+          docker cp ydb-workload-current:/tmp/topic-result.json .slo/extra/topic-result.json || echo 'Missing final result; verification will fail.'
+          python3 - <<'PY'
+          import json, os, time, urllib.parse, urllib.request
+          from datetime import datetime
+          from pathlib import Path
+          root = Path('.slo/extra')
+          container = json.loads((root / 'container.json').read_text())
+          query = 'sdk_topic_messages{state="committed",ref="' + os.environ['SDK_REF'] + '"}'
+          finished = datetime.fromisoformat(container['state']['FinishedAt'].replace('Z', '+00:00')).timestamp() if container['state']['Status'] == 'exited' else time.time()
+          url = os.environ['PROMETHEUS_URL'] + '/api/v1/query?' + urllib.parse.urlencode({'query': query, 'time': finished})
+          with urllib.request.urlopen(url, timeout=30) as response:
+              metrics = json.load(response)
+          (root / 'committed-metric.json').write_text(json.dumps(metrics))
+          assert metrics['status'] == 'success' and metrics['data']['result']
+          query = '{__name__=~"sdk_memory_usage.*|sdk_topic_messages|sdk_topic_pending|sdk_process_cpu_time.*|sdk_topic_verifier_entries|sdk_operation_latency_p99_seconds",ref="' + os.environ['SDK_REF'] + '"}'
+          params = {'query': query, 'start': datetime.fromisoformat(container['state']['StartedAt'].replace('Z', '+00:00')).timestamp(), 'end': finished, 'step': 30}
+          url = os.environ['PROMETHEUS_URL'] + '/api/v1/query_range?' + urllib.parse.urlencode(params)
+          with urllib.request.urlopen(url, timeout=30) as response:
+              history = json.load(response)
+          (root / 'metrics-history.json').write_text(json.dumps(history))
+          assert history['status'] == 'success' and history['data']['result']
+          result = json.loads((root / 'topic-result.json').read_text())
+          expected = os.environ['TARGET_RUNTIME']
+          runtime = result['runtime']
+          assert runtime['name'] == ('bun' if expected == 'bun' else 'node'), runtime
+          if expected != 'bun':
+              assert runtime['version'].lstrip('v').split('.')[0] == expected.removeprefix('node'), runtime
+          assert result['elapsedMs'] >= (int(os.environ['DURATION']) - 1) * 1000
+          workers = result['stability']['workers']
+          renewal = result['tokenRenewal']
+          assert workers['read'] and len(workers['write']) == 4 and all(workers['write'])
+          assert renewal['read'] and len(renewal['write']) == 4 and all(renewal['write'])
+          exported = sum(float(series['value'][1]) for series in metrics['data']['result'])
+          assert exported == result['totals']['committed'], f'Incomplete committed metric: {exported}'
+          PY
+      - name: Preserve nightly evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-topic-${{ matrix.line }}-${{ matrix.name }}-evidence
+          path: .slo/extra/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
