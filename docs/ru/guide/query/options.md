@@ -70,15 +70,15 @@ console.log(
   - mode: StatsMode.<...> из `@ydbjs/api/query` (например, StatsMode.FULL).
 
 - `values()` и `raw()` — форматы результата:
-  - По умолчанию: массив объектов `{ columnName: value }`.
-  - `values()`: массив массивов значений в порядке колонок.
-  - `raw()`: получить protobuf-значения `Ydb.Value`. Типы колонок доступны через `session.execute()` в `result.resultSets[0].columns`.
+  - По умолчанию: каждый набор содержит объекты `{ columnName: value }`.
+  - `values()`: каждый набор содержит строки в виде массивов значений в порядке колонок.
+  - `raw()`: вернуть protobuf-значения `Ydb.Value` без конвертации в JS. Их типы доступны в результате `QueryClient` через `result.resultSets[0].columns`.
 
 - `syntax(mode)` — синтаксис текста (по умолчанию `YQL_V1`).
 
 - `pool(poolId)` — назначение пула (если сконфигурирован на стороне YDB Query сервисов).
 
-- `parameter(name, value)` / `param(name, value)` — привязать типизированное значение YDB по имени. Передайте `undefined`, чтобы снять привязку.
+- `parameter(name, value)` / `param(name, value)` — привязать JS-значение или явный YDB Value по имени. Передайте `undefined`, чтобы удалить привязку.
 
 - `signal(abortSignal)` — подмешать внешний AbortSignal.
 
@@ -111,9 +111,7 @@ await q
 - Именованные параметры:
 
 ```ts
-import { Int32 } from '@ydbjs/value/primitive'
-
-await sql`SELECT $id AS id`.parameter('id', new Int32(42))
+await sql`SELECT $id AS id`.parameter('id', 42)
 ```
 
 - Комплексные типы (массивы, структуры) и табличные параметры через `AS_TABLE(${arrayOfObjects})`.

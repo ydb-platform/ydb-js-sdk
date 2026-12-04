@@ -40,12 +40,12 @@ await sql`INSERT INTO users SELECT * FROM AS_TABLE(${users})`
 
 ### Named parameters {#examples-named-parameters}
 
-In v6, the SQL tag takes a typed YDB Value for a named parameter and adds its `DECLARE` statement. `session.execute()` also accepts plain JavaScript values in its parameter object.
+Pass a JavaScript value by name; the SDK infers its YDB type. In v6, the SQL tag generates a `DECLARE` statement for each bound parameter.
 
 ```ts
-import { Int32 } from '@ydbjs/value/primitive'
+let id = 42
 
-await sql`SELECT $id AS id`.parameter('id', new Int32(42))
+await sql`SELECT $id AS id`.parameter('id', id)
 ```
 
 ### Collecting stats {#examples-stats}

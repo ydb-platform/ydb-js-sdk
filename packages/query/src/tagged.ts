@@ -6,11 +6,7 @@ import { taggedRows } from './wire.js'
 export type TaggedResultTypes = any[]
 export type DefaultResultTypes = unknown[]
 export type ValueRows<_T extends TaggedResultTypes> = [unknown][]
-export type Parameter = Value
-
-export function bindValue(value: Parameter): Value {
-	return value
-}
+export { bindValue, type Parameter } from './parameters.js'
 
 export function taggedOptions(options: StatementOptions): StatementOptions {
 	return Object.assign(options, { [taggedRows]: true })

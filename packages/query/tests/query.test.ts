@@ -88,6 +88,30 @@ test('executes query with named parameters', async () => {
 	`)
 })
 
+test('binds JavaScript scalars, records and lists alongside explicit YDB types', async ({
+	signal,
+}) => {
+	await using sql = query(driver)
+	let statement =
+		sql`SELECT $id AS id, $book.title AS title, $labels AS labels, $unsigned AS u, ($empty IS NULL) AS missing`
+			.param('id', -1)
+			.parameter('$id', 42)
+			.parameter('book', { type: 'paper', title: 'sample' })
+			.param('labels', ['reader', 'writer'])
+			.parameter('unsigned', new Uint64(2n ** 63n))
+			.param('empty', new Optional(null, new Uint64Type()))
+			.parameter('unused', null)
+
+	expect(statement.text).toContain('DECLARE $unused AS Null;')
+	statement.param('$unused', undefined)
+
+	expect(statement.text).toContain('DECLARE $id AS Int32;')
+	expect(statement.text).not.toContain('$unused')
+	expect(await statement.values().signal(signal)).toEqual([
+		[[42, 'sample', ['reader', 'writer'], 2n ** 63n, true]],
+	])
+})
+
 test('executes query with named parameters and types', async () => {
 	await using sql = query(driver)
 
