@@ -333,9 +333,7 @@ export class WriterEngine implements AsyncDisposable, Disposable {
 		this.#closing = true
 		this.#runtime.machine.dispatch({ type: 'writer.close' })
 
-		let closed = this.#closedDeferred.promise
-		if (signal) await abortable(signal, closed)
-		else await closed
+		await abortable(signal, this.#closedDeferred.promise)
 
 		// The graceful drain failed (errored / timed out with undelivered messages).
 		if (this.#lastError !== undefined) {

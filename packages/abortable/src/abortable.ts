@@ -1,8 +1,10 @@
-export async function abortable<T>(signal: AbortSignal, promise: Promise<T>): Promise<T> {
+export function abortable<T>(signal: AbortSignal | undefined, promise: Promise<T>): Promise<T> {
+	if (!signal) {
+		return promise
+	}
 	if (signal.aborted) {
-		// The operation may have started before its caller cancelled the wait.
 		void promise.catch(() => {})
-		throw signal.reason
+		return Promise.reject(signal.reason)
 	}
 
 	let abortHandler: () => void
@@ -11,9 +13,7 @@ export async function abortable<T>(signal: AbortSignal, promise: Promise<T>): Pr
 		signal.addEventListener('abort', abortHandler, { once: true })
 	})
 
-	try {
-		return await Promise.race<T>([promise, abortPromise])
-	} finally {
-		if (abortHandler!) signal.removeEventListener('abort', abortHandler)
-	}
+	return Promise.race([promise, abortPromise]).finally(() => {
+		signal.removeEventListener('abort', abortHandler)
+	})
 }

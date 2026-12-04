@@ -284,9 +284,7 @@ export function createRuntime(
 			dbg.log('closing session %s on %s', machineRuntime.ctx.sessionId, path)
 			machineRuntime.dispatch({ type: 'session.close' })
 			let ctx = machineRuntime.ctx as FullCtx
-			await (signal
-				? abortable(signal, ctx.closedDeferred.promise)
-				: ctx.closedDeferred.promise)
+			await abortable(signal, ctx.closedDeferred.promise)
 		},
 
 		destroy(reason?: unknown): void {
