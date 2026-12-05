@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { randomInt } from 'node:crypto'
 import { workerData } from 'node:worker_threads'
 
@@ -5,12 +6,9 @@ import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 import { Uint64 } from '@ydbjs/value/primitive'
 
-import { kvTableName, reportKvIncomplete, waitForKvDriver } from '../../lib/kv.ts'
-import { installSafetyHandlers } from '../../lib/safety.ts'
+import { kvTableName } from '../../lib/kv.ts'
 import { openKvMetrics } from '../../lib/telemetry.ts'
-import { INTEGRITY_FAILURE, type WorkerData, abortOnStop, runPaced } from '../../lib/worker-api.ts'
-
-installSafetyHandlers()
+import { type WorkerData, abortOnStop, runPaced } from '../../lib/worker-api.ts'
 
 let { name, params } = workerData as WorkerData
 let rps = parseInt(params['rps'] ?? '1000', 10)
@@ -22,7 +20,7 @@ async function run(): Promise<void> {
 	await using metrics = openKvMetrics(name, 'read')
 	using _ = abortOnStop(admission)
 	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
-	if (!(await waitForKvDriver(driver, admission.signal, name))) return
+	await driver.ready(admission.signal)
 
 	await using sql = query(driver)
 	let table = sql.identifier(kvTableName(process.env['SLO_KV_NAMESPACE']))
@@ -45,24 +43,15 @@ async function run(): Promise<void> {
 				.timeout(timeout)
 				.on('retry', () => operation.attempts++)
 		} catch (err) {
-			if (admission.signal.aborted) reportKvIncomplete(name, err)
-			else firstSdkError ??= err
+			if (admission.signal.aborted)
+				throw new Error(`verification incomplete: ${err}`, { cause: err })
+			firstSdkError ??= err
 			return
 		}
 
-		let rows = result[0]
-		let matches = result.length === 1 && rows?.length === 1 && rows[0]?.id === key
-		if (!matches) {
-			if (process.exitCode !== INTEGRITY_FAILURE) {
-				console.error('[%s] Expected one prefilled KV row for key %s', name, key, {
-					sets: result.length,
-					rows: rows?.length,
-					returnedKey: rows?.[0]?.id,
-				})
-			}
-			process.exitCode = INTEGRITY_FAILURE
-			return
-		}
+		let [rows] = result
+		assert.equal(rows.length, 1, 'Expected one prefilled KV row')
+		assert.equal(rows[0]!.id, key)
 		verified = true
 		operation.outcome = 'success'
 	}
@@ -70,7 +59,7 @@ async function run(): Promise<void> {
 	console.info('running at %d RPS (keyspace=%d)', rps, keyspace)
 	await runPaced(rps, readOp, admission.signal)
 	if (firstSdkError) console.warn('[%s] first SDK operation error:', name, firstSdkError)
-	if (!verified) reportKvIncomplete(name, 'no prefilled row was verified')
+	assert(verified, 'KV reader finished without a verified row')
 }
 
 await run()
