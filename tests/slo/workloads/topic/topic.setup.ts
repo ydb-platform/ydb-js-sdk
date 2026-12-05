@@ -3,9 +3,9 @@ import { workerData } from 'node:worker_threads'
 import { create } from '@bufbuild/protobuf'
 import { OperationParams_OperationMode, StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { Codec, CreateTopicRequestSchema, TopicServiceDefinition } from '@ydbjs/api/topic'
-import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
 import { query } from '@ydbjs/query'
+import { createTopicAuth } from '../../lib/topic-auth.ts'
 
 import { installSafetyHandlers } from '../../lib/safety.ts'
 import type { TopicWorkerData } from '../../lib/topic-options.ts'
@@ -20,7 +20,11 @@ let partitions = 'partitions' in data ? data.partitions : Number(data.params['pa
 if (!Number.isSafeInteger(partitions) || partitions <= 0)
 	throw new RangeError('partitions must be a positive integer')
 {
-	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
+	let auth = createTopicAuth(
+		process.env['YDB_CONNECTION_STRING']!,
+		data.params['auth'] === 'login'
+	)
+	using driver = auth.createDriver()
 	let signal = AbortSignal.timeout('phaseTimeoutMs' in data ? data.phaseTimeoutMs : 30_000)
 	await driver.ready(signal)
 	if (!('runId' in data)) {
@@ -32,6 +36,12 @@ if (!Number.isSafeInteger(partitions) || partitions <= 0)
 		create(CreateTopicRequestSchema, {
 			operationParams: { operationMode: OperationParams_OperationMode.SYNC },
 			path: topic,
+			...('runId' in data && {
+				partitionWriteSpeedBytesPerSecond: BigInt(data.writeSpeedBytesPerSecond),
+				...(data.retentionStorageMb > 0
+					? { retentionStorageMb: BigInt(data.retentionStorageMb) }
+					: { retentionPeriod: { seconds: BigInt(data.retentionSeconds), nanos: 0 } }),
+			}),
 			partitioningSettings: {
 				minActivePartitions: BigInt(partitions),
 				maxActivePartitions: BigInt(partitions),
