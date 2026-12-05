@@ -1,0 +1,51 @@
+name: Published package examples
+
+on:
+  workflow_call:
+    inputs:
+      source:
+        required: true
+        type: string
+      ref:
+        type: string
+      preview-packages:
+        type: string
+      preview-version:
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  examples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      ydb:
+        image: ydbplatform/local-ydb:26.3.1.20@sha256:c8fd4cdd30c8d48cf8e6c5b70a5e683a332862b033970c5e319d75dcfa006a5c
+        ports:
+          - 2135:2135
+          - 2136:2136
+        volumes:
+          - /tmp/ydb_certs:/ydb_certs
+        env:
+          YDB_USE_IN_MEMORY_PDISKS: true
+        options: --hostname localhost
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.14.0'
+      - run: npm ci --workspaces=false --ignore-scripts --no-audit --no-fund
+      - name: Test examples with published packages
+        env:
+          PACKAGE_SOURCE: ${{ inputs.source }}
+          PREVIEW_PACKAGES: ${{ inputs.preview-packages }}
+          PREVIEW_VERSION: ${{ inputs.preview-version }}
+          YDB_CONNECTION_STRING: grpc://localhost:2136/local
+          YDB_CONNECTION_STRING_SECURE: grpcs://localhost:2135/local
+          YDB_SSL_ROOT_CERTIFICATES_FILE: /tmp/ydb_certs/ca.pem
+        run: node examples/test-published-packages.mjs
