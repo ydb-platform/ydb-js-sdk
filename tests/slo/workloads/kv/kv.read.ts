@@ -5,12 +5,7 @@ import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 import { Uint64 } from '@ydbjs/value/primitive'
 
-import {
-	KvDataMismatch,
-	kvTableName,
-	reportKvIncomplete,
-	reportKvMismatch,
-} from '../../lib/kv-control.ts'
+import { kvTableName, reportKvIncomplete } from '../../lib/kv.ts'
 import { installSafetyHandlers } from '../../lib/safety.ts'
 import {
 	type OperationOutcome,
@@ -21,6 +16,7 @@ import {
 } from '../../lib/telemetry.ts'
 import {
 	DURATION_ELAPSED,
+	INTEGRITY_FAILURE,
 	type WorkerData,
 	abortOnStop,
 	isAbortedBySignal,
@@ -68,17 +64,20 @@ try {
 
 			let rows = result[0]
 			if (result.length !== 1 || rows?.length !== 1 || rows[0]?.id !== key) {
-				throw new KvDataMismatch({
-					message: 'Expected one prefilled KV row for the requested key',
-					actual: { sets: result.length, rows: rows?.length, key: rows?.[0]?.id },
-					expected: { sets: 1, rows: 1, key },
-				})
+				if (process.exitCode !== INTEGRITY_FAILURE) {
+					console.error('[%s] Expected one prefilled KV row for key %s', name, key, {
+						sets: result.length,
+						rows: rows?.length,
+						returnedKey: rows?.[0]?.id,
+					})
+				}
+				process.exitCode = INTEGRITY_FAILURE
+				return
 			}
 			verified = true
 			outcome = 'success'
 		} catch (err) {
-			if (err instanceof KvDataMismatch) reportKvMismatch(err)
-			else if (admission.signal.aborted) reportKvIncomplete(name, err)
+			if (admission.signal.aborted) reportKvIncomplete(name, err)
 			else firstSdkError ??= err
 		} finally {
 			metrics.finish(start, 1 + retries, outcome)

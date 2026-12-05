@@ -1,7 +1,7 @@
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 
-import { kvTableName } from '../../lib/kv-control.ts'
+import { kvTableName } from '../../lib/kv.ts'
 import { installSafetyHandlers } from '../../lib/safety.ts'
 
 installSafetyHandlers()
