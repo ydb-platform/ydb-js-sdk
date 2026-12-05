@@ -19,6 +19,12 @@ jobs:
       fail-fast: false
       matrix:
         sdk:
+          - name: node-kv-rmw
+            image: node:26.14.0
+            command: --setup=kv-rmw.setup --worker=kv-rmw.write --teardown=kv-rmw.teardown
+          - name: bun-kv-rmw
+            image: oven/bun
+            command: --setup=kv-rmw.setup --worker=kv-rmw.write --teardown=kv-rmw.teardown
           - name: node-kv
             image: node:26.14.0
             command: >-

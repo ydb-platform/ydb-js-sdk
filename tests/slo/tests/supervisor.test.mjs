@@ -31,6 +31,7 @@ for (let [name, seconds, workerCode, expected] of [
 	['propagates a worker failure while stopping', '1', 7, 1],
 	['keeps running at zero duration until interrupted', '0', 0, 0],
 	['stops cleanly at the configured deadline', '1', 0, 0],
+	['fails when an RMW worker exits early with code zero', '5', 'rmw', 1],
 	['ends the run on a worker integrity failure without restarting', '5', 65, 1],
 	['retains a KV worker failure through a restart and the full window', '2', 'restart', 1],
 ]) {
@@ -40,6 +41,7 @@ for (let [name, seconds, workerCode, expected] of [
 		await copyFile(new URL('../dist/index.js', import.meta.url), join(dir, 'index.js'))
 		await writeFile(join(dir, 'package.json'), '{"type":"module"}')
 		let worker = workerCode === 'restart' ? 'kv.probe' : 'probe'
+		if (workerCode === 'rmw') worker = 'kv-rmw.write'
 		await writeFile(
 			join(dir, `${worker}.js`),
 			`
@@ -48,6 +50,7 @@ for (let [name, seconds, workerCode, expected] of [
 				writeFileSync('restarted', '')
 				process.exit(7)
 			}
+			if (process.env.PROBE_EXIT === 'rmw') process.exit(0)
 			if (Number(process.env.PROBE_EXIT) === 65) process.exit(65)
 			let { parentPort } = await import('node:worker_threads')
 			parentPort.on('message', (data) => {
@@ -93,6 +96,10 @@ for (let [name, seconds, workerCode, expected] of [
 		if (workerCode === 'restart') {
 			assert.match(stderr, /restart 1\/3/)
 			assert.match(stdout, /duration elapsed/)
+		}
+		if (workerCode === 'rmw') {
+			assert.match(stderr, /before verification completed/)
+			assert.doesNotMatch(stderr, /restart/)
 		}
 		if (workerCode === 65) {
 			assert.match(stderr, /reported an integrity failure/)
