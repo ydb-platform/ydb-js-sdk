@@ -20,7 +20,9 @@
 		"@ydbjs/value": "7.0.0-alpha.0",
 		"@opentelemetry/api": "^1.10.0",
 		"@ydbjs/error": "7.0.0-alpha.0",
-		"@ydbjs/grpc": "7.0.0-alpha.0"
+		"@ydbjs/grpc": "7.0.0-alpha.0",
+		"@ydbjs/auth": "7.0.0-alpha.0",
+		"@ydbjs/abortable": "7.0.0-alpha.0"
 	},
 	"publishConfig": {
 		"access": "restricted"

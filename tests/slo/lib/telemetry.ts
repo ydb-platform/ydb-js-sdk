@@ -28,6 +28,7 @@ export const meterProvider = new MeterProvider({
 })
 
 export type OpAttrs = {
+	worker?: string
 	operation_type: 'read' | 'write'
 }
 
