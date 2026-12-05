@@ -7,8 +7,7 @@ export type WorkerData = {
 	params: Record<string, string>
 }
 
-export const DURATION_ELAPSED = 'duration elapsed'
-export type ControlMessage = { type: 'stop'; reason?: typeof DURATION_ELAPSED | undefined }
+export type ControlMessage = { type: 'stop' }
 // A restart cannot undo an integrity violation already observed by a worker.
 export const INTEGRITY_FAILURE = 65
 
@@ -25,7 +24,7 @@ export function isAbortedBySignal(error: unknown, signal: AbortSignal): boolean 
 export function abortOnStop(ctrl: AbortController): Disposable {
 	let port = parentPort!
 	let onMessage = (message: ControlMessage) => {
-		if (message.type === 'stop') ctrl.abort(message.reason)
+		if (message.type === 'stop') ctrl.abort()
 	}
 	port.on('message', onMessage)
 	return { [Symbol.dispose]: () => port.off('message', onMessage) }

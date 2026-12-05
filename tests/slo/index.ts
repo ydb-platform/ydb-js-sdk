@@ -1,12 +1,12 @@
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
 import { ValueType } from '@opentelemetry/api'
 
 import { installSafetyHandlers } from './lib/safety.ts'
 import { meterProvider, registerMemoryUsage, shutdownTelemetry } from './lib/telemetry.ts'
-import { DURATION_ELAPSED, INTEGRITY_FAILURE } from './lib/worker-api.ts'
+import { INTEGRITY_FAILURE } from './lib/worker-api.ts'
 import { WorkerGroup, runWorker } from './lib/worker-lifecycle.ts'
 
 let meter = meterProvider.getMeter('slo-supervisor')
@@ -23,80 +23,36 @@ let sdk_process_errors_total = meter.createCounter<{ worker: string; kind: strin
 
 registerMemoryUsage(meter, 'main')
 
-// ---- CLI parsing ----------------------------------------------------------
-type Parsed = {
-	setup: string | undefined
-	workers: string[]
-	teardown: string | undefined
-	params: Map<string, Record<string, string>>
-}
-
-function parseArgv(argv: string[]): Parsed {
+function parseArgv(args: string[]) {
+	let { tokens } = parseArgs({ args, tokens: true, strict: false })
 	let setup: string | undefined
 	let teardown: string | undefined
 	let workers: string[] = []
-	let flatArgs: string[] = []
-
-	for (let arg of argv) {
-		if (!arg.startsWith('--')) continue
-		let eq = arg.indexOf('=')
-		if (eq === -1) {
-			console.error('[index] expected --key=value, got:', arg)
-			process.exit(2)
-		}
-		let key = arg.slice(2, eq)
-		let value = arg.slice(eq + 1)
-		if (key === 'setup') {
-			if (setup) {
-				console.error('[index] --setup can be specified only once')
-				process.exit(2)
-			}
-			setup = value
-		} else if (key === 'teardown') {
-			if (teardown) {
-				console.error('[index] --teardown can be specified only once')
-				process.exit(2)
-			}
-			teardown = value
-		} else if (key === 'worker') {
-			workers.push(value)
-		} else {
-			flatArgs.push(`${key}=${value}`)
-		}
-	}
-
-	let names = new Set<string>()
-	for (let n of [setup, teardown, ...workers]) {
-		if (!n) continue
-		if (names.has(n)) {
-			console.error('[index] duplicate worker name:', n)
-			process.exit(2)
-		}
-		let url = new URL(`./${n}.js`, import.meta.url)
-		if (!existsSync(url)) {
-			console.error(`[index] worker not found: ${n} (expected ${fileURLToPath(url)})`)
-			process.exit(2)
-		}
-		names.add(n)
-	}
-
 	let params = new Map<string, Record<string, string>>()
-	for (let n of names) params.set(n, {})
 
-	let sortedNames = [...names].sort((a, b) => b.length - a.length)
-	outer: for (let kv of flatArgs) {
-		let eq = kv.indexOf('=')
-		let k = kv.slice(0, eq)
-		let v = kv.slice(eq + 1)
-		for (let n of sortedNames) {
-			if (k.startsWith(n + '.')) {
-				params.get(n)![k.slice(n.length + 1)] = v
-				continue outer
+	for (let token of tokens) {
+		assert(token.kind === 'option' && token.value !== undefined, 'Expected --key=value')
+		let { name, value } = token
+		switch (name) {
+			case 'setup':
+				setup = value
+				break
+			case 'teardown':
+				teardown = value
+				break
+			case 'worker':
+				workers.push(value)
+				break
+			default: {
+				let dot = name.lastIndexOf('.')
+				assert(dot > 0, `Expected a worker option, got --${name}`)
+				let worker = name.slice(0, dot)
+				let options = params.get(worker) ?? {}
+				options[name.slice(dot + 1)] = value
+				params.set(worker, options)
 			}
 		}
-		console.warn('[index] unrecognized flag ignored: --' + kv)
 	}
-
 	return { setup, teardown, workers, params }
 }
 
@@ -130,7 +86,12 @@ function workerData(name: string) {
 
 async function runPhase(name: string): Promise<number> {
 	await using group = new WorkerGroup()
-	return await runWorker(group, name, workerData(name))
+	try {
+		return await runWorker(group, name, workerData(name))
+	} catch (error) {
+		console.error('[index] %s failed:', name, error)
+		return 1
+	}
 }
 
 async function runContinuous(group: WorkerGroup, name: string) {
@@ -176,16 +137,18 @@ if (failure === undefined && !ctrl.signal.aborted && cli.workers.length > 0) {
 	let timer = duration
 		? setTimeout(() => {
 				console.log('[index] duration elapsed, stopping workers')
-				ctrl.abort(DURATION_ELAPSED)
+				ctrl.abort()
 			}, duration * 1000)
 		: undefined
 	timer?.unref()
 	await using group = new WorkerGroup()
+	let running = cli.workers.map((name) => runContinuous(group, name))
 	try {
-		await Promise.all(cli.workers.map((name) => runContinuous(group, name)))
+		await Promise.all(running)
 	} catch (error) {
-		ctrl.abort()
 		fail(String(error))
+		ctrl.abort()
+		await Promise.allSettled(running)
 	} finally {
 		clearTimeout(timer)
 	}

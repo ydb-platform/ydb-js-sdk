@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads'
 
-import { type ControlMessage, DURATION_ELAPSED, type WorkerData } from './worker-api.ts'
+import type { ControlMessage, WorkerData } from './worker-api.ts'
 
 export class WorkerGroup implements AsyncDisposable {
 	#running = new Set<Worker>()
@@ -58,10 +58,7 @@ export async function runWorker(
 	}
 	let stop = () => {
 		let grace = options.stopGraceMs ?? 5000
-		worker.postMessage({
-			type: 'stop',
-			reason: options.signal?.reason === DURATION_ELAPSED ? DURATION_ELAPSED : undefined,
-		} satisfies ControlMessage)
+		worker.postMessage({ type: 'stop' } satisfies ControlMessage)
 		clearTimeout(timer)
 		timer = setTimeout(terminate, grace, grace)
 		timer.unref()
@@ -73,9 +70,6 @@ export async function runWorker(
 		else options.signal?.addEventListener('abort', stop, { once: true })
 		let code = await waitForWorkerExit(worker)
 		return timedOut ? 1 : code
-	} catch (error) {
-		console.error('[index] worker %s failed:', name, error)
-		return 1
 	} finally {
 		clearTimeout(timer)
 		options.signal?.removeEventListener('abort', stop)
