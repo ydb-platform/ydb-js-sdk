@@ -5,12 +5,9 @@ import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 import { Timestamp, Uint64 } from '@ydbjs/value/primitive'
 
-import { kvTableName, reportKvIncomplete, waitForKvDriver } from '../../lib/kv.ts'
-import { installSafetyHandlers } from '../../lib/safety.ts'
+import { kvTableName } from '../../lib/kv.ts'
 import { openKvMetrics } from '../../lib/telemetry.ts'
 import { type WorkerData, abortOnStop, runPaced } from '../../lib/worker-api.ts'
-
-installSafetyHandlers()
 
 let { name, params } = workerData as WorkerData
 let rps = parseInt(params['rps'] ?? '100', 10)
@@ -22,7 +19,7 @@ async function run(): Promise<void> {
 	await using metrics = openKvMetrics(name, 'write')
 	using _ = abortOnStop(admission)
 	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
-	if (!(await waitForKvDriver(driver, admission.signal, name))) return
+	await driver.ready(admission.signal)
 
 	await using sql = query(driver)
 	let table = sql.identifier(kvTableName(process.env['SLO_KV_NAMESPACE']))
@@ -45,8 +42,9 @@ async function run(): Promise<void> {
 				.timeout(timeout)
 				.on('retry', () => operation.attempts++)
 		} catch (err) {
-			if (admission.signal.aborted) reportKvIncomplete(name, err)
-			else firstSdkError ??= err
+			if (admission.signal.aborted)
+				throw new Error(`verification incomplete: ${err}`, { cause: err })
+			firstSdkError ??= err
 			return
 		}
 
