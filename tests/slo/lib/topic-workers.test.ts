@@ -17,12 +17,18 @@ class TestWorker extends EventEmitter {
 
 let options = topicOptions({ partitions: '1', drainTimeoutMs: '2000' })
 function scenario(
-	threads: { read: TestWorker; write: TestWorker },
+	threads: { read: TestWorker; write: TestWorker[] },
 	settings: typeof options,
 	signal: AbortSignal
 ) {
+	let writers = threads.write.values()
 	return runTopicWorkers(
-		(entry) => (entry === 'topic.read' ? threads.read : threads.write),
+		(entry) => {
+			if (entry === 'topic.read') return threads.read
+			let writer = writers.next().value
+			if (!writer) throw new Error('Unexpected topic writer')
+			return writer
+		},
 		settings,
 		signal
 	)
@@ -37,7 +43,7 @@ let summary = {
 let writerResult = { type: 'result', success: true, checkpoint, reconnects: 0 }
 let readerResult = { type: 'result', success: true, summary, reconnects: 0 }
 
-test('stops the writer before forwarding its final checkpoint to the reader', async () => {
+test('forwards only the final writer checkpoint in a paced run', async () => {
 	let read = new TestWorker()
 	let write = new TestWorker()
 	let stop = new AbortController()
@@ -45,7 +51,7 @@ test('stops the writer before forwarding its final checkpoint to the reader', as
 	let completion = runTopicWorkers(start, options, stop.signal)
 	expect(start.mock.calls).toEqual([
 		['topic.read', { ...options, name: 'topic.read' }],
-		['topic.write', { ...options, name: 'topic.write' }],
+		['topic.write', { ...options, name: 'topic.write', writerIndex: 0 }],
 	])
 
 	write.emit('message', { type: 'checkpoint', checkpoint })
@@ -64,16 +70,16 @@ test('stops the writer before forwarding its final checkpoint to the reader', as
 	read.emit('exit', 0)
 
 	let result = await completion
-	expect(result).toEqual({ read: readerResult, write: writerResult })
+	expect(result).toEqual({ read: readerResult, write: [writerResult] })
 })
 
 test('starts the writer drain when stop was requested before supervision', async () => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, AbortSignal.abort())
+	let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 
 	expect(write.messages).toEqual([{ type: 'stop' }])
-	expect(read.messages).toEqual([])
+	let readerStop = read.messages.at(-1)
 
 	write.emit('message', writerResult)
 	write.emit('exit', 0)
@@ -81,14 +87,15 @@ test('starts the writer drain when stop was requested before supervision', async
 	read.emit('exit', 0)
 
 	let result = await completion
+	expect(readerStop).toBeUndefined()
 	expect(result.read.summary).toEqual(summary)
-	expect(result.write.checkpoint).toEqual(checkpoint)
+	expect(result.write[0]!.checkpoint).toEqual(checkpoint)
 })
 
 test('fails a clean worker exit without a result', async (tc) => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, tc.signal)
+	let completion = scenario({ read, write: [write] }, options, tc.signal)
 
 	read.emit('exit', 0)
 
@@ -100,7 +107,7 @@ test('fails a clean worker exit without a result', async (tc) => {
 test('rejects a writer result before producer stop', async (tc) => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, tc.signal)
+	let completion = scenario({ read, write: [write] }, options, tc.signal)
 
 	write.emit('message', writerResult)
 
@@ -110,7 +117,7 @@ test('rejects a writer result before producer stop', async (tc) => {
 test('rejects a reader result before the final writer checkpoint', async () => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, AbortSignal.abort())
+	let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 
 	read.emit('message', readerResult)
 
@@ -120,7 +127,7 @@ test('rejects a reader result before the final writer checkpoint', async () => {
 test('rejects a second result from the same worker', async () => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, AbortSignal.abort())
+	let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 
 	write.emit('message', writerResult)
 	write.emit('message', writerResult)
@@ -131,7 +138,7 @@ test('rejects a second result from the same worker', async () => {
 test('keeps failure after a later successful result and clean exit', async () => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, AbortSignal.abort())
+	let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 
 	write.emit('message', { type: 'result', success: false, error: 'integrity failure' })
 	write.emit('message', writerResult)
@@ -146,7 +153,7 @@ test('preserves an uncaught worker error', async (tc) => {
 	let read = new TestWorker()
 	let write = new TestWorker()
 	let failure = new Error('worker crashed')
-	let completion = scenario({ read, write }, options, tc.signal)
+	let completion = scenario({ read, write: [write] }, options, tc.signal)
 
 	write.emit('error', failure)
 	write.emit('exit', 1)
@@ -157,7 +164,7 @@ test('preserves an uncaught worker error', async (tc) => {
 test('rejects a nonzero writer exit after its successful checkpoint', async () => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, AbortSignal.abort())
+	let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 
 	write.emit('message', writerResult)
 	write.emit('exit', 7)
@@ -168,7 +175,7 @@ test('rejects a nonzero writer exit after its successful checkpoint', async () =
 test('rejects a nonzero reader exit after its successful result', async () => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, AbortSignal.abort())
+	let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 
 	write.emit('message', writerResult)
 	write.emit('exit', 0)
@@ -181,7 +188,7 @@ test('rejects a nonzero reader exit after its successful result', async () => {
 test('waits for clean exits after both workers report success', async (tc) => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, AbortSignal.abort())
+	let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 	let completed = false
 	let result = completion.then((value) => {
 		completed = true
@@ -203,17 +210,17 @@ test('waits for clean exits after both workers report success', async (tc) => {
 test('rejects a result without its final checkpoint', async () => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, AbortSignal.abort())
+	let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 
 	write.emit('message', { type: 'result', success: true, reconnects: 0 })
 
-	await expect(completion).rejects.toThrow('Writer finished without a final checkpoint')
+	await expect(completion).rejects.toThrow('Invalid final checkpoint for writer partitions')
 })
 
 test('rejects a successful reader result without its summary', async () => {
 	let read = new TestWorker()
 	let write = new TestWorker()
-	let completion = scenario({ read, write }, options, AbortSignal.abort())
+	let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 
 	write.emit('message', writerResult)
 	write.emit('exit', 0)
@@ -228,7 +235,7 @@ test('fails when the reader never finishes its drain', async () => {
 	try {
 		let read = new TestWorker()
 		let write = new TestWorker()
-		let completion = scenario({ read, write }, options, AbortSignal.abort())
+		let completion = scenario({ read, write: [write] }, options, AbortSignal.abort())
 		let outcome = completion.catch((error: unknown) => error)
 
 		write.emit('message', writerResult)
@@ -240,4 +247,114 @@ test('fails when the reader never finishes its drain', async () => {
 	} finally {
 		vi.useRealTimers()
 	}
+})
+
+test('a paced stability run observes writer progress without pacing writes on reader commits', async (tc) => {
+	let read = new TestWorker()
+	let write = new TestWorker()
+	let completion = scenario(
+		{ read, write: [write] },
+		{ ...options, params: { stability: 'true' } },
+		tc.signal
+	)
+
+	write.emit('message', { type: 'checkpoint', checkpoint })
+	read.emit('message', { type: 'committed', counts: [1] })
+	expect(read.messages).toEqual([{ type: 'checkpoint', checkpoint, final: false }])
+	expect(write.messages).toEqual([])
+
+	read.emit('exit', 1)
+	await expect(completion).rejects.toThrow('read exited with code 1')
+})
+
+test('combines disjoint checkpoints and relays commits to every writer', async () => {
+	let read = new TestWorker()
+	let first = new TestWorker()
+	let second = new TestWorker()
+	let stop = new AbortController()
+	let settings = { ...options, partitions: 3, writerCount: 2, rps: 0 }
+	let completion = scenario({ read, write: [first, second] }, settings, stop.signal)
+	let firstCheckpoint = { accepted: [10, 0, 30], acknowledged: [10, 0, 30] }
+	let secondCheckpoint = { accepted: [0, 20, 0], acknowledged: [0, 20, 0] }
+	let committed = { type: 'committed', counts: [1, 2, 3] }
+
+	read.emit('message', committed)
+	expect(first.messages).toEqual([committed])
+	expect(second.messages).toEqual([committed])
+
+	first.emit('message', { type: 'checkpoint', checkpoint: firstCheckpoint })
+	second.emit('message', { type: 'checkpoint', checkpoint: secondCheckpoint })
+	expect(read.messages).toEqual([
+		{ type: 'checkpoint', checkpoint: firstCheckpoint, final: false },
+		{
+			type: 'checkpoint',
+			checkpoint: { accepted: [10, 20, 30], acknowledged: [10, 20, 30] },
+			final: false,
+		},
+	])
+
+	stop.abort()
+	expect(first.messages).toEqual([committed, { type: 'stop' }])
+	expect(second.messages).toEqual([committed, { type: 'stop' }])
+
+	let firstResult = { ...writerResult, checkpoint: firstCheckpoint, reconnects: 2 }
+	let secondResult = { ...writerResult, checkpoint: secondCheckpoint, reconnects: 3 }
+	second.emit('message', secondResult)
+	second.emit('exit', 0)
+	first.emit('message', firstResult)
+	first.emit('exit', 0)
+
+	expect(read.messages.at(-2)).toEqual({
+		type: 'checkpoint',
+		checkpoint: { accepted: [10, 20, 30], acknowledged: [10, 20, 30] },
+		final: false,
+	})
+	expect(read.messages.at(-1)).toEqual({
+		type: 'checkpoint',
+		checkpoint: { accepted: [10, 20, 30], acknowledged: [10, 20, 30] },
+		final: true,
+	})
+
+	let producers = [10, 20, 30].map((count) => ({
+		accepted: count,
+		acknowledged: count,
+		delivered: count,
+		committed: count,
+	}))
+	read.emit('message', { ...readerResult, summary: { ...summary, producers } })
+	read.emit('exit', 0)
+
+	let result = await completion
+	expect(result.write).toEqual([firstResult, secondResult])
+	expect(result.read.summary?.producers).toEqual(producers)
+})
+
+test('rejects writers claiming the same partitions', async () => {
+	let read = new TestWorker()
+	let first = new TestWorker()
+	let second = new TestWorker()
+	let settings = { ...options, partitions: 2, writerCount: 2 }
+	let completion = scenario({ read, write: [first, second] }, settings, AbortSignal.abort())
+	let overlapping = { accepted: [10, 10], acknowledged: [10, 10] }
+
+	first.emit('message', { ...writerResult, checkpoint: overlapping })
+
+	await expect(completion).rejects.toThrow('Invalid final checkpoint for writer partitions')
+})
+
+test('rejects a reader result while another writer has not finished', async () => {
+	let read = new TestWorker()
+	let first = new TestWorker()
+	let second = new TestWorker()
+	let settings = { ...options, partitions: 2, writerCount: 2 }
+	let completion = scenario({ read, write: [first, second] }, settings, AbortSignal.abort())
+	let firstCheckpoint = { accepted: [10, 0], acknowledged: [10, 0] }
+
+	first.emit('message', { ...writerResult, checkpoint: firstCheckpoint })
+	first.emit('exit', 0)
+	expect(read.messages).toEqual([])
+
+	read.emit('message', readerResult)
+
+	await expect(completion).rejects.toThrow('Reader finished before final writer checkpoint')
 })
