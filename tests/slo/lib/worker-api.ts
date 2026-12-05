@@ -1,3 +1,5 @@
+import { parentPort } from 'node:worker_threads'
+
 import { RateLimiter } from './rate-limiter.ts'
 
 export type WorkerData = {
@@ -6,37 +8,40 @@ export type WorkerData = {
 }
 
 export type ControlMessage = { type: 'stop' }
-export const CONTROL_CHANNEL = 'slo-workload-control'
 // A restart cannot undo an integrity violation already observed by a worker.
 export const INTEGRITY_FAILURE = 65
 
-// Aborts the given controller when a 'stop' message is received on the control channel.
-export function abortOnStop(ctrl: AbortController): Disposable {
-	let ch = new BroadcastChannel(CONTROL_CHANNEL)
-	ch.addEventListener('message', (ev) => {
-		if (ev.data?.type === 'stop') {
-			ctrl.abort()
-		}
-	})
-
-	return {
-		[Symbol.dispose]() {
-			ch.close()
-		},
-	}
+export function isAbortedBySignal(error: unknown, signal: AbortSignal): boolean {
+	return (
+		signal.aborted &&
+		(error === signal.reason ||
+			(error instanceof Error &&
+				error.name === 'AbortError' &&
+				error.cause === signal.reason))
+	)
 }
 
-// Run `op` with rate limiting to `rps` per second, aborting on `signal`.
-// `maxConcurrency` caps in-flight ops so slow ops can't accumulate unboundedly.
+export function abortOnStop(ctrl: AbortController): Disposable {
+	let port = parentPort!
+	let onMessage = (message: ControlMessage) => {
+		if (message.type === 'stop') ctrl.abort()
+	}
+	port.on('message', onMessage)
+	return { [Symbol.dispose]: () => port.off('message', onMessage) }
+}
+
+// The signal stops admission. Every operation already started must settle on its own budget.
 export async function runPaced(
 	rps: number,
 	op: () => Promise<void>,
 	signal: AbortSignal,
-	maxConcurrency = rps * 2
+	maxConcurrency = Math.max(1, rps * 2)
 ): Promise<void> {
 	let limiter = new RateLimiter(rps)
 	let inflight = new Set<Promise<void>>()
-	while (!signal.aborted) {
+	let failed = false
+	let failure: unknown
+	while (!signal.aborted && !failed) {
 		if (inflight.size >= maxConcurrency) {
 			// oxlint-disable-next-line no-await-in-loop
 			await Promise.race(inflight)
@@ -44,11 +49,24 @@ export async function runPaced(
 		try {
 			// oxlint-disable-next-line no-await-in-loop
 			await limiter.wait(signal)
-		} catch {
+		} catch (error) {
+			if (!isAbortedBySignal(error, signal) && !failed) {
+				failed = true
+				failure = error
+			}
 			break
 		}
-		let p = op().finally(() => inflight.delete(p))
+		if (signal.aborted || failed) break
+		let p = op()
+			.catch((error) => {
+				if (!failed) {
+					failed = true
+					failure = error
+				}
+			})
+			.finally(() => inflight.delete(p))
 		inflight.add(p)
 	}
 	await Promise.allSettled(inflight)
+	if (failed) throw failure
 }
