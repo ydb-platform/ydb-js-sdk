@@ -14,7 +14,7 @@ let rps = parseInt(params['rps'] ?? '100', 10)
 let timeout = parseInt(params['timeout'] ?? '100', 10)
 let keyspace = parseInt(params['keyspace'] ?? '1000', 10)
 
-async function run(): Promise<void> {
+{
 	let admission = new AbortController()
 	await using metrics = openKvMetrics(name, 'write')
 	using _ = abortOnStop(admission)
@@ -56,5 +56,4 @@ async function run(): Promise<void> {
 	if (firstSdkError) console.warn('[%s] first SDK operation error:', name, firstSdkError)
 }
 
-await run()
 process.exit(process.exitCode ?? 0)
