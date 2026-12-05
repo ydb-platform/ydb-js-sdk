@@ -7,7 +7,7 @@ import { YDBError } from '@ydbjs/error'
 import { query } from '@ydbjs/query'
 import { Timestamp, Uint64 } from '@ydbjs/value/primitive'
 
-import { kvTableName } from '../../lib/kv-control.ts'
+import { kvTableName } from '../../lib/kv.ts'
 import { installSafetyHandlers } from '../../lib/safety.ts'
 import type { WorkerData } from '../../lib/worker-api.ts'
 
