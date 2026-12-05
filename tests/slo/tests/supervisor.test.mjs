@@ -169,3 +169,36 @@ test('delivers stop to a worker that is still starting', { timeout: 15_000 }, as
 	let [code] = await exit
 	assert.equal(code, 0)
 })
+
+test(
+	'Bun KV worker releases its resources before exiting after a startup deadline',
+	{ timeout: 15_000 },
+	async (t) => {
+		// Accept the connection without completing the HTTP/2 handshake.
+		let peer = createGate((socket) => t.after(() => socket.destroy()))
+		peer.listen(0, '127.0.0.1')
+		await once(peer, 'listening', { signal: t.signal })
+		t.after(() => peer.close())
+
+		let endpoint = await metricsEndpoint(t)
+		let index = fileURLToPath(new URL('../dist/index.js', import.meta.url))
+		let proc = spawn('bun', [index, '--worker=kv.read'], {
+			env: {
+				...process.env,
+				WORKLOAD_DURATION: '1',
+				YDB_CONNECTION_STRING: `grpc://localhost:${peer.address().port}/local`,
+				OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: endpoint,
+			},
+			stdio: ['ignore', 'ignore', 'pipe'],
+			signal: t.signal,
+		})
+		let stderr = ''
+		proc.stderr.on('data', (data) => {
+			stderr += data
+		})
+		let [code] = await once(proc, 'close')
+		assert.equal(code, 1, stderr)
+		assert.match(stderr, /driver was not ready before the measurement window ended/)
+		assert.doesNotMatch(stderr, /terminating/)
+	}
+)

@@ -83,7 +83,7 @@ export function registerLatencyGauges(
 	return { p50, p95, p99 }
 }
 
-export type OperationOutcome = FinOpAttrs['operation_status'] | 'cancelled'
+type OperationOutcome = FinOpAttrs['operation_status'] | 'cancelled'
 
 export function registerOperationCounter(meter: Meter, attributes: OpAttrs) {
 	let operations = meter.createCounter<FinOpAttrs>('sdk_operations_total', {
@@ -94,7 +94,13 @@ export function registerOperationCounter(meter: Meter, attributes: OpAttrs) {
 	return operations
 }
 
-export function registerOperationMetrics(meter: Meter, operationType: OpAttrs['operation_type']) {
+export function openKvMetrics(
+	worker: string,
+	operationType: OpAttrs['operation_type'],
+	provider = meterProvider
+) {
+	let meter = provider.getMeter(worker.replace('.', '-') + '-meter')
+	registerMemoryUsage(meter, worker)
 	let attributes = { operation_type: operationType }
 	let success: FinOpAttrs = { ...attributes, operation_status: 'success' }
 	let failure: FinOpAttrs = { ...attributes, operation_status: 'error' }
@@ -111,20 +117,30 @@ export function registerOperationMetrics(meter: Meter, operationType: OpAttrs['o
 		description: 'Number of pending SDK operations',
 	})
 
-	return {
-		start(): number {
-			let started = performance.now()
+	class Measurement implements Disposable {
+		#started = performance.now()
+		attempts: number
+		outcome: OperationOutcome = 'error'
+
+		constructor(attempts: number) {
+			this.attempts = attempts
 			pending.add(1, attributes)
-			return started
-		},
-		finish(started: number, attempts: number, outcome: OperationOutcome): void {
-			if (outcome === 'success')
-				latency.recordValue(Math.round((performance.now() - started) * 1000))
+		}
+
+		[Symbol.dispose](): void {
 			pending.add(-1, attributes)
-			if (outcome === 'cancelled') return
-			operations.add(1, outcome === 'success' ? success : failure)
-			retryAttempts.add(attempts, attributes)
-		},
+			if (this.outcome === 'cancelled') return
+			if (this.outcome === 'success')
+				latency.recordValue(Math.round((performance.now() - this.#started) * 1000))
+			operations.add(1, this.outcome === 'success' ? success : failure)
+			retryAttempts.add(this.attempts, attributes)
+		}
+	}
+
+	return {
+		start: (attempts = 1): Disposable & { attempts: number; outcome: OperationOutcome } =>
+			new Measurement(attempts),
+		[Symbol.asyncDispose]: () => shutdownTelemetry(worker, provider),
 	}
 }
 
@@ -146,10 +162,10 @@ export function registerMemoryUsage(
 		})
 }
 
-export async function shutdownTelemetry(worker: string): Promise<void> {
+export async function shutdownTelemetry(worker: string, provider = meterProvider): Promise<void> {
 	try {
 		// The periodic reader flushes its last collection before closing its exporter.
-		await meterProvider.shutdown()
+		await provider.shutdown()
 	} catch (error) {
 		console.error('[%s] meter shutdown failed:', worker, error)
 	}
