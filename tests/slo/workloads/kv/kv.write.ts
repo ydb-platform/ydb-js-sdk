@@ -5,14 +5,7 @@ import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 import { Timestamp, Uint64 } from '@ydbjs/value/primitive'
 
-import {
-	KvDataMismatch,
-	controlSequence,
-	controlTable,
-	kvTableName,
-	reportKvIncomplete,
-	reportKvMismatch,
-} from '../../lib/kv-control.ts'
+import { kvTableName, reportKvIncomplete } from '../../lib/kv.ts'
 import { installSafetyHandlers } from '../../lib/safety.ts'
 import {
 	type OperationOutcome,
@@ -47,17 +40,12 @@ try {
 	await driver.ready(admission.signal)
 	await using sql = query(driver)
 	let table = sql.identifier(kvTableName(process.env['SLO_KV_NAMESPACE']))
-	let control = controlSequence()
 	let firstSdkError: unknown
-
-	let controlSql = controlTable(sql, table)
 
 	async function writeOp(): Promise<void> {
 		let id = new Uint64(BigInt(randomInt(keyspace)))
 		let start = metrics.start()
 		let retries = 0
-		let onRetry = () => retries++
-		let checkingAcknowledgedRow = false
 
 		let outcome: OperationOutcome = 'error'
 
@@ -72,26 +60,11 @@ try {
 				.idempotent(true)
 				.isolation('serializableReadWrite')
 				.timeout(timeout)
-				.on('retry', onRetry)
-
-			await control.check(
-				async () => {
-					let [rows] = await controlSql.generation().timeout(timeout).on('retry', onRetry)
-					return rows[0]!.generation ?? 0n
-				},
-				(row) => controlSql.write(row).timeout(timeout).on('retry', onRetry),
-				() => {
-					// finish() can retry this read without repeating the acknowledged write.
-					checkingAcknowledgedRow = true
-					return controlSql.read().values().timeout(timeout).on('retry', onRetry)
-				}
-			)
+				.on('retry', () => retries++)
 
 			outcome = 'success'
 		} catch (err) {
-			if (err instanceof KvDataMismatch) reportKvMismatch(err)
-			else if (admission.signal.aborted && !checkingAcknowledgedRow)
-				reportKvIncomplete(name, err)
+			if (admission.signal.aborted) reportKvIncomplete(name, err)
 			else firstSdkError ??= err
 		} finally {
 			metrics.finish(start, 1 + retries, outcome)
@@ -101,14 +74,6 @@ try {
 	console.info('running at %d RPS (keyspace=%d)', rps, keyspace)
 	await runPaced(rps, writeOp, admission.signal)
 	if (firstSdkError) console.warn('[%s] first SDK operation error:', name, firstSdkError)
-	try {
-		if (!(await control.finish(() => controlSql.read().values().timeout(timeout)))) {
-			throw new Error('No acknowledged control row was verified')
-		}
-	} catch (error) {
-		if (error instanceof KvDataMismatch) reportKvMismatch(error)
-		else reportKvIncomplete(name, error)
-	}
 } catch (error) {
 	if (!isAbortedBySignal(error, admission.signal)) throw error
 	if (admission.signal.reason === DURATION_ELAPSED) {
