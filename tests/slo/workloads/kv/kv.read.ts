@@ -15,7 +15,7 @@ let rps = parseInt(params['rps'] ?? '1000', 10)
 let timeout = parseInt(params['timeout'] ?? '100', 10)
 let keyspace = parseInt(params['keyspace'] ?? '1000', 10)
 
-async function run(): Promise<void> {
+{
 	let admission = new AbortController()
 	await using metrics = openKvMetrics(name, 'read')
 	using _ = abortOnStop(admission)
@@ -62,5 +62,4 @@ async function run(): Promise<void> {
 	assert(verified, 'KV reader finished without a verified row')
 }
 
-await run()
 process.exit(process.exitCode ?? 0)
