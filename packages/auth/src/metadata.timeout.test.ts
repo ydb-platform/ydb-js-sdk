@@ -40,12 +40,12 @@ test('cancels initiating and joining waits without cancelling the shared metadat
 	initiating.abort(firstReason)
 	joining.abort(secondReason)
 	await expect(first).rejects.toBe(firstReason)
+	await expect(second).rejects.toBe(secondReason)
 	expect(response.destroyed).toBe(false)
 	expect(requests).toBe(1)
 
 	response.setHeader('Content-Type', 'application/json')
 	response.end(JSON.stringify({ access_token: 'shared-token', expires_in: 600 }))
-	await expect(second).rejects.toBe(secondReason)
 	expect(await surviving).toBe('shared-token')
 	expect(await provider.getToken()).toBe('shared-token')
 	expect(await provider.getToken(false, tc.signal)).toBe('shared-token')
