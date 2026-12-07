@@ -10,7 +10,7 @@
 		"memory": "node --expose-gc --max-old-space-size=128 dist/memory.js"
 	},
 	"dependencies": {
-		"@ydbjs/query": "^6.4.0",
+		"@ydbjs/query": "^6.4.1",
 		"@ydbjs/core": "^6.3.2",
 		"@ydbjs/value": "^6.0.9"
 	},
