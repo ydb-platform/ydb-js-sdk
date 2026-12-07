@@ -10,20 +10,12 @@ import {
 import { runPaced } from './worker-api.ts'
 
 export function rmwParameters(params: Record<string, string>) {
-	let rps = Number(params['rps'] ?? '100')
-	let concurrency = Number(params['concurrency'] ?? '4')
-	let counters = Number(params['counters'] ?? '2')
-	let timeout = Number(params['timeout'] ?? '5000')
-	if (
-		!Number.isFinite(rps) ||
-		rps < 0 ||
-		![concurrency, counters, timeout].every((n) => Number.isSafeInteger(n) && n > 0)
-	) {
-		throw new Error(
-			'KV RMW requires nonnegative rps and positive integer concurrency, counters and timeout'
-		)
+	return {
+		rps: Number(params['rps'] ?? 100),
+		concurrency: Number(params['concurrency'] ?? 4),
+		counters: Number(params['counters'] ?? 2),
+		timeout: Number(params['timeout'] ?? 5000),
 	}
-	return { rps, concurrency, counters, timeout }
 }
 
 export async function runRmw(options: {

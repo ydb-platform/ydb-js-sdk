@@ -2,7 +2,7 @@ import { withResolvers } from '@ydbjs/abortable'
 import { expect, test } from 'vitest'
 
 import { RmwIntegrityError, type RmwOperation } from './kv-rmw.ts'
-import { rmwParameters, runRmw } from './kv-rmw-run.ts'
+import { runRmw } from './kv-rmw-run.ts'
 
 let generation = 'test_generation'
 
@@ -242,17 +242,6 @@ test('an unavailable final snapshot cannot verify unconfirmed operations', async
 			},
 		})
 	).rejects.toBe(deadline)
-})
-
-test('rejects invalid RMW admission parameters', () => {
-	for (let params of [
-		{ counters: '0' },
-		{ concurrency: '-1' },
-		{ timeout: 'NaN' },
-		{ rps: '-1' },
-	]) {
-		expect(() => rmwParameters(params)).toThrow('KV RMW')
-	}
 })
 
 test('rejects a run that ended before exercising a transaction', async () => {
