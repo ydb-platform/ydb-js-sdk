@@ -16,9 +16,11 @@
 	},
 	"engineStrict": true,
 	"scripts": {
+		"engineer": "node scripts/engineering/run.mjs",
 		"build": "turbo run build --output-logs=errors-only",
 		"attw": "turbo run attw",
 		"test": "vitest --run",
+		"test:engineer": "node --test scripts/engineering/*.test.mjs scripts/engineering/acceptance/grading.test.mjs",
 		"bench": "vitest bench --run --maxWorkers=1",
 		"coverage": "vitest --run --coverage",
 		"lint": "oxlint --fix",
