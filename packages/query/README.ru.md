@@ -19,6 +19,10 @@
 npm install @ydbjs/core @ydbjs/query
 ```
 
+## Инструкции для агентов
+
+Для работы с запросами через `@ydbjs/query` установите навык `ydb-table` для своего агента. [Установка YDB AI Skills](https://github.com/ydb-platform/ydb-ai-skills#installation)
+
 ## Как это работает
 
 - **Query‑клиент**: создайте клиент `query(driver)`. Он возвращает теговую функцию для YQL и хелперы транзакций.
@@ -336,27 +340,6 @@ npm run build
 ```sh
 npm test
 ```
-
-## Настройки для AI ассистентов
-
-Этот пакет содержит примеры конфигураций для AI‑ассистентов в каталоге `ai-instructions/`, чтобы генерировать безопасный YQL‑код.
-
-Быстрый старт:
-
-```bash
-# Для Cursor AI
-cp node_modules/@ydbjs/query/ai-instructions/.cursorrules.example .cursorrules
-
-# Для GitHub Copilot
-cp node_modules/@ydbjs/query/ai-instructions/.copilot-instructions.example.md .copilot-instructions.md
-
-# Для прочих ассистентов
-cp node_modules/@ydbjs/query/ai-instructions/.instructions.example.md .instructions.md
-# ИЛИ
-cp node_modules/@ydbjs/query/ai-instructions/.ai-instructions.example.md .ai-instructions.md
-```
-
-См. `SECURITY.md` для полного руководства по безопасности.
 
 ## Лицензия
 

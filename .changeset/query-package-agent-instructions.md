@@ -2,4 +2,4 @@
 '@ydbjs/query': patch
 ---
 
-Include the AI assistant templates and security guide in the npm package so the README setup commands work offline after installation.
+Point application developers to the ydb-table skill for agent guidance on Query.

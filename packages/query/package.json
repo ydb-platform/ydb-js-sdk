@@ -27,9 +27,7 @@
 	"files": [
 		"dist",
 		"README.md",
-		"CHANGELOG.md",
-		"ai-instructions",
-		"SECURITY.md"
+		"CHANGELOG.md"
 	],
 	"type": "module",
 	"sideEffects": false,

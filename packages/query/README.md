@@ -22,6 +22,10 @@ The `@ydbjs/query` package provides a tagged template API and a raw SQL client f
 npm install @ydbjs/core @ydbjs/query
 ```
 
+## Coding agents
+
+For help writing queries with `@ydbjs/query`, install the `ydb-table` skill for your coding agent. [YDB AI Skills installation](https://github.com/ydb-platform/ydb-ai-skills#installation)
+
 ## How It Works
 
 - **Tagged Queries**: `query(driver)` returns a tagged template function with automatic parameter binding and transaction helpers.
@@ -463,29 +467,6 @@ npm run build
 ```sh
 npm test
 ```
-
-## AI Assistant Configuration
-
-This package includes example configuration files for AI assistants to generate secure YQL code in the `ai-instructions/` directory:
-
-### Available Examples:
-
-- `ai-instructions/.cursorrules.example` - Cursor AI (legacy format)
-- `ai-instructions/.instructions.example.md` - General AI assistants
-- `ai-instructions/.ai-instructions.example.md` - Alternative general format
-- `ai-instructions/.copilot-instructions.example.md` - GitHub Copilot specific
-
-Copy the appropriate file to your project root (remove `.example` suffix) to ensure AI-generated code follows YDB security best practices.
-
-**Quick setup:**
-
-```bash
-# Choose the appropriate file for your AI assistant
-cp node_modules/@ydbjs/query/ai-instructions/.cursorrules.example .cursorrules
-cp node_modules/@ydbjs/query/ai-instructions/.instructions.example.md .instructions.md
-```
-
-See `SECURITY.md` for complete security guidelines.
 
 ## License
 
