@@ -214,6 +214,16 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 })
 ```
 
+A tagged transaction invokes its pre-commit hooks after the transaction callback returns. Use the captured `tx` tag for SQL that must roll back with the transaction, including queries issued by helpers. The outer `sql` tag in that hook can commit a separate statement.
+
+```ts
+await sql.transaction(async (tx) => {
+  tx.onCommit(async () => {
+    await tx`UPSERT INTO audit (id) VALUES (${id})`
+  })
+})
+```
+
 ### Advanced: Multiple Result Sets, Streaming, and Events
 
 ```ts
