@@ -212,8 +212,7 @@ for await (const session of client.openSession(
 
     console.log('избран — начинаем работу лидера')
 
-    // Обновить данные лидера без повторных выборов; все наблюдатели видят изменение немедленно.
-    await leadership.proclaim(utf8.encode('worker-a:9090'))
+    await leadership.proclaim(utf8.encode('ready'))
 
     // leadership.signal прерывается при потере лидерства (истечение сессии, отставка).
     await doLeaderWork(leadership.signal)
@@ -230,9 +229,9 @@ for await (const session of client.openSession(
 
 ### Наблюдение за сменой лидера
 
-`observe()` отдаёт значение при каждой смене лидера: избрание нового, обновление данных через
-`proclaim()` или отставка. `state.signal` прерывается при смене лидера, что удобно для
-ограничения работы рамками одного срока лидерства.
+`leader()` и `observe()` возвращают данные, которые избранный участник передал в `campaign()`.
+`proclaim()` обновляет данные самого семафора. Прочитать их можно через `semaphore.describe()`, а подписаться на изменения — через `semaphore.watch({ data: true })`.
+При смене лидера прерывается `state.signal`.
 
 ```ts
 for await (const session of client.openSession(

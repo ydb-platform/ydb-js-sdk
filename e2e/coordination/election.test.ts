@@ -90,19 +90,19 @@ test('async dispose resigns', async (tc) => {
 	expect(leadership2.signal.aborted).toBe(false)
 })
 
-test('proclaim updates semaphore data', async (tc) => {
-	// proclaim calls updateSemaphore which writes the semaphore-level data field.
-	// That is separate from the owner-level acquire data stored at campaign time.
+test('proclaim updates semaphore data and preserves the elected owner data', async (tc) => {
 	let election = sessionA.election(electionName)
 
 	await using _leadership = await election.campaign(Buffer.from('initial'), tc.signal)
 
 	await _leadership.proclaim(Buffer.from('updated'), tc.signal)
 
-	// Read the semaphore's top-level data field — that is what proclaim writes to.
-	let description = await sessionA.semaphore(electionName).describe({}, tc.signal)
+	await using observer = await client.createSession(testNodePath, {}, tc.signal)
+	let description = await observer.semaphore(electionName).describe({}, tc.signal)
+	let current = await observer.election(electionName).leader(tc.signal)
 
 	expect(Buffer.from(description.data)).toEqual(Buffer.from('updated'))
+	expect(Buffer.from(current!.data)).toEqual(Buffer.from('initial'))
 })
 
 test('second campaign waits until first leader resigns', async (tc) => {
