@@ -31,7 +31,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - run: npm run build
-      - run: npm run test:engineer
       - name: Test SLO worker shutdown and failure propagation
         run: node --test tests/slo/tests/supervisor.test.mjs
       - run: npm run attw

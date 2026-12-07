@@ -2,8 +2,6 @@
 
 Thanks for your interest in contributing! This monorepo contains multiple `@ydbjs/*` packages.
 
-For isolated investigations, competing implementation proposals or independent PR reviews, use the [engineering runner](scripts/engineering/README.md).
-
 ## Prerequisites
 
 - Use a Node.js version from the [CI test matrix](./.github/workflows/ci.yml) (22.x, 24.x or 26.x) and npm 10 or later. Each published SDK package declares its supported application runtimes in `engines.node`.
