@@ -85,6 +85,8 @@ The four progress counters are distinct:
 - **Delivered:** the reader returned the message and its payload passed validation.
 - **Committed:** commit completed, or a later server-confirmed watermark covers an already observed message.
 
+After the reader closes, the workload calls `DescribeConsumer` to verify that each partition’s committed offset equals the last delivered offset plus one. It polls incomplete statistics within the existing drain deadline. A mismatch fails the run and retains the topic.
+
 Expected partition-revocation errors are handled through redelivery and server-confirmed offsets. An aggregate is considered a revocation only when every nested error is a known revocation error. Other reader errors terminate the run.
 
 In the ordinary paced workload, writers send one final boundary through the supervisor after flushing. Readers and writers exchange payloads through YDB. Writers publish the accepted and acknowledged `sdk_topic_messages` gauges; the reader publishes delivered, committed and duplicate counts.

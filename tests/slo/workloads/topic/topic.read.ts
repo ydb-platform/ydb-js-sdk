@@ -1,6 +1,16 @@
 import { channel } from 'node:diagnostics_channel'
+import { setTimeout as delay } from 'node:timers/promises'
 import { parentPort, workerData } from 'node:worker_threads'
 
+import { create } from '@bufbuild/protobuf'
+import { anyUnpack } from '@bufbuild/protobuf/wkt'
+import { OperationParams_OperationMode, StatusIds_StatusCode } from '@ydbjs/api/operation'
+import {
+	DescribeConsumerRequestSchema,
+	DescribeConsumerResultSchema,
+	TopicServiceDefinition,
+} from '@ydbjs/api/topic'
+import { YDBError } from '@ydbjs/error'
 import { ValueType } from '@opentelemetry/api'
 import { Driver } from '@ydbjs/core'
 import { type TopicPartitionSession, createTopicReader } from '@ydbjs/topic/reader'
@@ -16,7 +26,11 @@ import {
 	registerOperationCounter,
 	shutdownTelemetry,
 } from '../../lib/telemetry.ts'
-import { type TopicObservation, TopicOracle } from '../../lib/topic-oracle.ts'
+import {
+	type TopicObservation,
+	TopicOracle,
+	type TopicOracleSnapshot,
+} from '../../lib/topic-oracle.ts'
 import type { TopicWorkerData } from '../../lib/topic-options.ts'
 import type { TopicWorkerControl } from '../../lib/topic-workers.ts'
 import { isAbortedBySignal } from '../../lib/worker-api.ts'
@@ -27,7 +41,7 @@ let oracle = new TopicOracle(options)
 let reading = new AbortController()
 let io = new AbortController()
 let failure: Error | undefined
-let summary: ReturnType<TopicOracle['finish']> | undefined
+let summary: TopicOracleSnapshot | undefined
 let activeRead = false
 let reconnects = 0
 let abortReader: (error: unknown) => void = () => {}
@@ -178,8 +192,40 @@ try {
 		await iterator.return?.()
 	}
 	io.signal.throwIfAborted()
-	summary = oracle.finish()
 	await reader.close()
+	let service = driver.createClient(TopicServiceDefinition)
+	let request = create(DescribeConsumerRequestSchema, {
+		operationParams: { operationMode: OperationParams_OperationMode.SYNC },
+		path: topic,
+		consumer,
+		includeStats: true,
+	})
+	let previousMismatch: string | undefined
+	for (;;) {
+		// oxlint-disable-next-line no-await-in-loop
+		let { operation } = await service.describeConsumer(request, { signal: io.signal })
+		if (!operation?.ready)
+			throw new Error('DescribeConsumer did not return a completed operation')
+		if (operation.status !== StatusIds_StatusCode.SUCCESS)
+			throw new YDBError(operation.status, operation.issues)
+		let stats = operation.result && anyUnpack(operation.result, DescribeConsumerResultSchema)
+		if (!stats) throw new Error('DescribeConsumer returned an invalid result')
+		let committed: (bigint | undefined)[] = []
+		for (let partition of stats.partitions) {
+			committed[Number(partition.partitionId)] =
+				partition.partitionConsumerStats?.committedOffset
+		}
+		let result = oracle.finish(committed)
+		if (!('pendingServerCommit' in result)) {
+			summary = result
+			break
+		}
+		if (result.pendingServerCommit !== previousMismatch)
+			console.warn('[topic.read] %s', result.pendingServerCommit)
+		previousMismatch = result.pendingServerCommit
+		// oxlint-disable-next-line no-await-in-loop
+		await delay(200, undefined, { signal: io.signal })
+	}
 } catch (error) {
 	fail(error)
 } finally {

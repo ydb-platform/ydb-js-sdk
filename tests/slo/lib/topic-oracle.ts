@@ -317,12 +317,21 @@ export class TopicOracle {
 		)
 	}
 
-	finish(): TopicOracleSnapshot {
+	finish(
+		committed: readonly (bigint | undefined)[]
+	): TopicOracleSnapshot | { pendingServerCommit: string } {
 		if (!this.#final) throw new Error('Reader stopped before the final writer checkpoint')
-		let result = this.snapshot()
-		if (!result.complete)
-			throw new Error('Reader did not reconcile the final writer checkpoint')
-		return result
+		if (!this.complete) throw new Error('Reader did not reconcile the final writer checkpoint')
+		for (let [partition, producer] of this.#producers.entries()) {
+			let expected = producer.lastOffset! + 1n
+			let actual = committed[partition]
+			if (actual !== expected) {
+				return {
+					pendingServerCommit: `Partition ${partition}: server committed ${actual}, expected ${expected}`,
+				}
+			}
+		}
+		return this.snapshot()
 	}
 
 	snapshot(): TopicOracleSnapshot {
