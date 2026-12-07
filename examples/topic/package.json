@@ -14,7 +14,7 @@
 	},
 	"dependencies": {
 		"@ydbjs/core": "~7.0.0-alpha.0",
-		"@ydbjs/query": "^7.0.0-alpha.0",
+		"@ydbjs/query": "^7.0.0-alpha.1",
 		"@ydbjs/topic": "^7.0.0-alpha.0"
 	},
 	"devDependencies": {
