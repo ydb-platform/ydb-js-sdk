@@ -121,3 +121,21 @@ test(
 		)
 	}
 )
+
+for (let [args, message] of [
+	[['--setup=first', '--setup=second'], /--setup can be specified only once/],
+	[['--setup=first', '--teardown=a', '--teardown=b'], /--teardown can be specified only once/],
+	[['--setup=first', '--worker=probe', '--worker=probe'], /duplicate worker name/],
+	[['--setup=probe', '--worker=probe'], /duplicate worker name/],
+]) {
+	test(`rejects ${args.join(' ')} before starting setup`, async (t) => {
+		let index = fileURLToPath(new URL('../dist/index.js', import.meta.url))
+		await assert.rejects(
+			promisify(execFile)(process.execPath, [index, ...args], { signal: t.signal }),
+			{
+				code: 2,
+				stderr: message,
+			}
+		)
+	})
+}

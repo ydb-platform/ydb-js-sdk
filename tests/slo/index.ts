@@ -35,9 +35,11 @@ function parseArgv(args: string[]) {
 		let { name, value } = token
 		switch (name) {
 			case 'setup':
+				assert(setup === undefined, '--setup can be specified only once')
 				setup = value
 				break
 			case 'teardown':
+				assert(teardown === undefined, '--teardown can be specified only once')
 				teardown = value
 				break
 			case 'worker':
@@ -53,10 +55,18 @@ function parseArgv(args: string[]) {
 			}
 		}
 	}
+	let names = [setup, ...workers, teardown].filter((name) => name !== undefined)
+	assert(new Set(names).size === names.length, 'duplicate worker name')
 	return { setup, teardown, workers, params }
 }
 
-let cli = parseArgv(process.argv.slice(2))
+let cli: ReturnType<typeof parseArgv>
+try {
+	cli = parseArgv(process.argv.slice(2))
+} catch (error) {
+	console.error('[index]', error instanceof Error ? error.message : error)
+	process.exit(2)
+}
 
 process.env['SLO_KV_NAMESPACE'] ??= randomUUID().replaceAll('-', '')
 let duration = parseInt(process.env['WORKLOAD_DURATION'] || '60', 10)
