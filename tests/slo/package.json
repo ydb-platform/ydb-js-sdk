@@ -4,9 +4,9 @@
 	"private": true,
 	"scripts": {
 		"test:supervisor": "npm run build && node --test tests/supervisor.test.mjs",
-		"build": "bun run ./scripts/build.ts",
+		"build": "tsc --noEmit && bun run ./scripts/build.ts",
 		"start:kv": "node --env-file=.env ./dist/index.js --setup=kv.setup --kv.setup.prefill=1000 --teardown=kv.teardown --worker=kv.read --kv.read.rps=1000 --kv.read.keyspace=1000 --worker=kv.write --kv.write.rps=100 --kv.write.keyspace=1000",
-		"start:topic": "node --env-file-if-exists=.env ./dist/index.js --setup=topic.setup --topic.setup.partitions=10 --worker=topic.write --topic.write.rps=100 --topic.write.partitions=10 --worker=topic.read --teardown=topic.teardown"
+		"start:topic": "node --env-file-if-exists=.env ./dist/index.js --setup=topic.setup --worker=topic.write --worker=topic.read --teardown=topic.teardown --topic.setup.partitions=10 --topic.write.rps=100 --topic.write.size=1024 --topic.write.codec=mixed"
 	},
 	"dependencies": {
 		"@bufbuild/protobuf": "2.17.0",
@@ -20,7 +20,8 @@
 		"@ydbjs/topic": "7.0.0-alpha.0",
 		"@ydbjs/value": "7.0.0-alpha.0",
 		"@opentelemetry/api": "^1.10.0",
-		"@ydbjs/error": "7.0.0-alpha.0"
+		"@ydbjs/error": "7.0.0-alpha.0",
+		"@ydbjs/grpc": "7.0.0-alpha.0"
 	},
 	"publishConfig": {
 		"access": "restricted"

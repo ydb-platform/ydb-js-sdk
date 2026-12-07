@@ -29,6 +29,18 @@ jobs:
             command: >-
               --setup=kv.setup --teardown=kv.teardown --worker=kv.read --worker=kv.write
               --kv.read.rps=1000 --kv.write.rps=100
+          - name: node-topic
+            image: node:26.14.0
+            command: >-
+              --setup=topic.setup --worker=topic.write --worker=topic.read --teardown=topic.teardown
+              --topic.setup.partitions=10 --topic.write.rps=100 --topic.write.codec=mixed
+              --topic.setup.phaseTimeoutMs=12000 --topic.write.drainTimeoutMs=25000
+          - name: bun-topic
+            image: oven/bun
+            command: >-
+              --setup=topic.setup --worker=topic.write --worker=topic.read --teardown=topic.teardown
+              --topic.setup.partitions=10 --topic.write.rps=100 --topic.write.codec=mixed
+              --topic.setup.phaseTimeoutMs=12000 --topic.write.drainTimeoutMs=25000
         topology:
           - name: regular
             workload_suffix: ''
