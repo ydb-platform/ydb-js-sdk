@@ -1,5 +1,13 @@
 # @ydbjs/query
 
+## 7.0.0-alpha.1
+
+### Patch Changes
+
+- [#850](https://github.com/ydb-platform/ydb-js-sdk/pull/850) [`6d1d16a`](https://github.com/ydb-platform/ydb-js-sdk/commit/6d1d16a5fd44b4460b3545768def039799157534) Thanks [@polRk](https://github.com/polRk)! - Carry the final query statistics and metadata through generator completion. Streams continue to expose their summary after successful EOF.
+- Updated dependencies [[`c9e91de`](https://github.com/ydb-platform/ydb-js-sdk/commit/c9e91de4b2c9164b06ad2fdedf33c8061d251186)]:
+  - @ydbjs/abortable@7.0.0-alpha.1
+
 ## 7.0.0-alpha.0
 
 ### Major Changes

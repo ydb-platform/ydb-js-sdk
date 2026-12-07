@@ -12,7 +12,7 @@
 	},
 	"dependencies": {
 		"@ydbjs/core": "~7.0.0-alpha.0",
-		"@ydbjs/query": "^7.0.0-alpha.0",
+		"@ydbjs/query": "^7.0.0-alpha.1",
 		"@ydbjs/value": "^7.0.0-alpha.0"
 	},
 	"engines": {
