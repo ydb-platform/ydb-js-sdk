@@ -31,29 +31,36 @@ for (let [name, seconds, workerCode, expected] of [
 	['keeps running at zero duration until interrupted', '0', 0, 0],
 	['stops cleanly at the configured deadline', '1', 0, 0],
 	['ends the run on a worker integrity failure without restarting', '5', 65, 1],
+	['retains a KV worker failure through a restart and the full window', '2', 'restart', 1],
 ]) {
 	test(name, { timeout: 15_000 }, async (t) => {
 		let dir = await mkdtemp(join(tmpdir(), 'slo-supervisor-'))
 		t.after(() => rm(dir, { recursive: true, force: true }))
 		await copyFile(new URL('../dist/index.js', import.meta.url), join(dir, 'index.js'))
 		await writeFile(join(dir, 'package.json'), '{"type":"module"}')
+		let worker = workerCode === 'restart' ? 'kv.probe' : 'probe'
 		await writeFile(
-			join(dir, 'probe.js'),
+			join(dir, `${worker}.js`),
 			`
-			if (Number(process.env.PROBE_EXIT) === 65) process.exit(65)
-			let channel = new BroadcastChannel('slo-workload-control')
-			channel.onmessage = ({ data }) => {
-				if (data.type === 'stop') {
-					channel.close()
-					process.exit(Number(process.env.PROBE_EXIT))
-				}
+			import { existsSync, writeFileSync } from 'node:fs'
+			if (process.env.PROBE_EXIT === 'restart' && !existsSync('restarted')) {
+				writeFileSync('restarted', '')
+				process.exit(7)
 			}
+			if (Number(process.env.PROBE_EXIT) === 65) process.exit(65)
+			let { parentPort } = await import('node:worker_threads')
+			parentPort.on('message', (data) => {
+				if (data.type === 'stop') {
+					parentPort.close()
+					process.exit(process.env.PROBE_EXIT === 'restart' ? 0 : Number(process.env.PROBE_EXIT))
+				}
+			})
 			console.log('WORKER_READY')
 		`
 		)
 
 		let endpoint = await metricsEndpoint(t)
-		let proc = spawn(process.execPath, ['index.js', '--worker=probe'], {
+		let proc = spawn(process.execPath, ['index.js', `--worker=${worker}`], {
 			cwd: dir,
 			env: {
 				...process.env,
@@ -81,6 +88,10 @@ for (let [name, seconds, workerCode, expected] of [
 		let [exitCode] = await once(proc, 'close')
 		assert.equal(exitCode, expected, stdout + stderr)
 		if (seconds === '0') assert.doesNotMatch(stdout, /duration elapsed/)
+		if (workerCode === 'restart') {
+			assert.match(stderr, /restart 1\/3/)
+			assert.match(stdout, /duration elapsed/)
+		}
 		if (workerCode === 65) {
 			assert.match(stderr, /reported an integrity failure/)
 			assert.doesNotMatch(stderr, /restart/)
