@@ -424,15 +424,20 @@ test('keeps exact duplicate checks after a long committed prefix and offset gaps
 	expect(oracle.complete).toBe(false)
 })
 
-test('reconciles independent delivery from one final checkpoint and the final commit', () => {
-	let oracle = makeOracle()
-	oracle.commit([oracle.observe(message(oracle, 0, 1))])
+test('finishes only when YDB confirms the last observed offset of every partition', () => {
+	let oracle = makeOracle(2)
+	oracle.commit([oracle.observe(message(oracle, 0, 1, 41n))])
 	expect(oracle.drained).toBe(false)
-	oracle.updateWriter({ accepted: [2], acknowledged: [2] }, true)
-	let tail = oracle.observe(message(oracle, 0, 2))
-	expect(() => oracle.finish()).toThrow('did not reconcile')
+	oracle.updateWriter({ accepted: [1, 1], acknowledged: [1, 1] }, true)
+	let tail = oracle.observe(message(oracle, 1, 1, 67n))
+	let committed = [42n, 10n]
+	expect(() => oracle.finish(committed)).toThrow('did not reconcile')
 	oracle.commit([tail])
-	expect(oracle.finish().totals.committed).toBe(2)
+	expect(oracle.finish(committed)).toEqual({
+		pendingServerCommit: 'Partition 1: server committed 10, expected 68',
+	})
+	committed[1] = 68n
+	expect(oracle.finish(committed)).toMatchObject({ complete: true, totals: { committed: 2 } })
 })
 
 test('rejects regressing malformed and unacknowledged writer checkpoints', () => {
@@ -457,15 +462,15 @@ test('waits for the final checkpoint and for every partition to commit', () => {
 	oracle.updateWriter({ accepted: [1, 1], acknowledged: [1, 1] })
 	expect(oracle.complete).toBe(true)
 	expect(oracle.drained).toBe(false)
-	expect(() => oracle.finish()).toThrow('before the final writer checkpoint')
+	expect(() => oracle.finish([])).toThrow('before the final writer checkpoint')
 
 	oracle.updateWriter({ accepted: [1, 2], acknowledged: [1, 2] }, true)
 	let tail = oracle.observe(message(oracle, 1, 2))
 	expect(oracle.drained).toBe(false)
-	expect(() => oracle.finish()).toThrow('did not reconcile')
+	expect(() => oracle.finish([])).toThrow('did not reconcile')
 	oracle.commit([tail])
 	expect(oracle.drained).toBe(true)
-	expect(oracle.finish().totals.committed).toBe(3)
+	expect(oracle.finish([1n, 2n])).toMatchObject({ totals: { committed: 3 } })
 })
 
 test.each([
@@ -490,5 +495,5 @@ test('rejects new delivery beyond a sealed checkpoint', () => {
 	oracle.updateWriter({ accepted: [1], acknowledged: [1] }, true)
 	expect(oracle.drained).toBe(true)
 	expect(() => oracle.observe(message(oracle, 0, 2))).toThrow('beyond the final')
-	expect(() => oracle.finish()).toThrow('did not reconcile')
+	expect(() => oracle.finish([])).toThrow('did not reconcile')
 })
