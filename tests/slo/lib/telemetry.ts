@@ -4,7 +4,7 @@ import {
 	OTLPMetricExporter,
 } from '@opentelemetry/exporter-metrics-otlp-http'
 import { MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics'
-import type * as hdr from 'hdr-histogram-js'
+import { type Histogram, build } from 'hdr-histogram-js'
 
 let ref = process.env['WORKLOAD_REF'] || 'unknown'
 
@@ -31,8 +31,7 @@ export type OpAttrs = {
 	operation_type: 'read' | 'write'
 }
 
-export type FinOpAttrs = {
-	operation_type: 'read' | 'write'
+export type FinOpAttrs = OpAttrs & {
 	operation_status: 'success' | 'error'
 }
 
@@ -43,7 +42,7 @@ export type FinOpAttrs = {
  */
 export function registerLatencyGauges(
 	meter: Meter,
-	histogram: hdr.Histogram,
+	histogram: Histogram,
 	attributes: FinOpAttrs
 ): {
 	p50: ObservableGauge<FinOpAttrs>
@@ -82,4 +81,92 @@ export function registerLatencyGauges(
 	)
 
 	return { p50, p95, p99 }
+}
+
+type OperationOutcome = FinOpAttrs['operation_status'] | 'cancelled'
+
+export function registerOperationCounter(meter: Meter, attributes: OpAttrs) {
+	let operations = meter.createCounter<FinOpAttrs>('sdk_operations_total', {
+		valueType: ValueType.INT,
+		description: 'Total number of SDK operations',
+	})
+	operations.add(0, { ...attributes, operation_status: 'success' })
+	return operations
+}
+
+export function openKvMetrics(
+	worker: string,
+	operationType: OpAttrs['operation_type'],
+	provider = meterProvider
+) {
+	let meter = provider.getMeter(worker.replace('.', '-') + '-meter')
+	registerMemoryUsage(meter, worker)
+	let attributes = { operation_type: operationType }
+	let success: FinOpAttrs = { ...attributes, operation_status: 'success' }
+	let failure: FinOpAttrs = { ...attributes, operation_status: 'error' }
+	let latency = build({ highestTrackableValue: 60_000_000, numberOfSignificantValueDigits: 3 })
+	registerLatencyGauges(meter, latency, success)
+
+	let operations = registerOperationCounter(meter, attributes)
+	let retryAttempts = meter.createCounter<OpAttrs>('sdk_retry_attempts_total', {
+		valueType: ValueType.INT,
+		description: 'Total number of SDK retry attempts',
+	})
+	let pending = meter.createUpDownCounter<OpAttrs>('sdk_pending_operations', {
+		valueType: ValueType.INT,
+		description: 'Number of pending SDK operations',
+	})
+
+	class Measurement implements Disposable {
+		#started = performance.now()
+		attempts: number
+		outcome: OperationOutcome = 'error'
+
+		constructor(attempts: number) {
+			this.attempts = attempts
+			pending.add(1, attributes)
+		}
+
+		[Symbol.dispose](): void {
+			pending.add(-1, attributes)
+			if (this.outcome === 'cancelled') return
+			if (this.outcome === 'success')
+				latency.recordValue(Math.round((performance.now() - this.#started) * 1000))
+			operations.add(1, this.outcome === 'success' ? success : failure)
+			retryAttempts.add(this.attempts, attributes)
+		}
+	}
+
+	return {
+		start: (attempts = 1): Disposable & { attempts: number; outcome: OperationOutcome } =>
+			new Measurement(attempts),
+		[Symbol.asyncDispose]: () => shutdownTelemetry(worker, provider),
+	}
+}
+
+export function registerMemoryUsage(
+	meter: Meter,
+	worker: string,
+	readMemory: () => NodeJS.MemoryUsage | Record<string, number> = process.memoryUsage
+): void {
+	meter
+		.createObservableGauge('sdk_memory_usage', {
+			unit: 'bytes',
+			valueType: ValueType.INT,
+			description: 'Memory usage by the SDK process',
+		})
+		.addCallback((result) => {
+			for (let [type, bytes] of Object.entries(readMemory())) {
+				result.observe(bytes, { worker, type })
+			}
+		})
+}
+
+export async function shutdownTelemetry(worker: string, provider = meterProvider): Promise<void> {
+	try {
+		// The periodic reader flushes its last collection before closing its exporter.
+		await provider.shutdown()
+	} catch (error) {
+		console.error('[%s] meter shutdown failed:', worker, error)
+	}
 }
