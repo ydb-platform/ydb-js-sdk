@@ -250,7 +250,7 @@ const { result, commitTimestamp } = await sql.beginWithTimestamp(
 
 The timestamp is present only when the server reports a successful StrictSerializableRW transaction with write effects. Its `planStep` and `txId` are `bigint` values preserving the full unsigned 64-bit range. Use `timestamp.compare(otherTimestamp)` for lexicographic order by `planStep`, then `txId`. Comparison requires both values to come from the same `Driver`; the SDK cannot verify that values from separate drivers refer to the same database.
 
-The CI coverage job tests both timestamp paths against a YDB trunk image. To run these cases locally, start a current `ydbplatform/local-ydb:trunk` container with `YDB_ENABLE_STRICT_SERIALIZABLE_ISOLATION=true`, point `YDB_CONNECTION_STRING` at it, and set `YDB_STRICT_RW_INTEGRATION=1`.
+The CI coverage job tests both timestamp paths against a YDB trunk image. To run these cases locally, start a current `ydbplatform/local-ydb:trunk` container with `YDB_ENABLE_STRICT_SERIALIZABLE_ISOLATION=true` and set `YDB_STRICT_RW_CONNECTION_STRING` to its connection string.
 
 ### Advanced: Multiple Result Sets, Streaming, and Events
 

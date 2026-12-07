@@ -1,35 +1,23 @@
 import { randomUUID } from 'node:crypto'
 
-import { afterAll, expect, inject, test } from 'vitest'
+import { expect, test } from 'vitest'
 
 import { Driver } from '@ydbjs/core'
 
-import { type SQLClient, query } from '../src/index.js'
+import { query } from '../src/index.js'
 
-let driver = new Driver(inject('connectionString'), {
-	'ydb.sdk.enable_discovery': false,
-})
-await driver.ready()
-afterAll(() => driver.close())
+let connectionString = process.env['YDB_STRICT_RW_CONNECTION_STRING'] ?? ''
 
-async function withTable(run: (sql: SQLClient, tableName: string) => Promise<void>): Promise<void> {
-	await using sql = query(driver)
-	let tableName = `strict_rw_${randomUUID().replaceAll('-', '')}`
-	let table = sql.identifier(tableName)
-
-	await sql`CREATE TABLE ${table} (id Uint64, value Utf8, PRIMARY KEY (id))`
-	try {
-		await run(sql, tableName)
-	} finally {
-		await sql`DROP TABLE ${table}`
-	}
-}
-
-test.skipIf(process.env['YDB_STRICT_RW_INTEGRATION'] !== '1')(
+test.skipIf(!connectionString)(
 	'returns ordered commit timestamps for explicit and inline commits on YDB',
 	async () => {
-		await withTable(async (sql, tableName) => {
-			let table = sql.identifier(tableName)
+		using driver = new Driver(connectionString, { 'ydb.sdk.enable_discovery': false })
+		await driver.ready()
+		await using sql = query(driver)
+		let table = sql.identifier(`strict_rw_${randomUUID().replaceAll('-', '')}`)
+
+		await sql`CREATE TABLE ${table} (id Uint64, value Utf8, PRIMARY KEY (id))`
+		try {
 			let commit = await sql.beginWithTimestamp(
 				{ isolation: 'strictSerializableReadWrite' },
 				async (tx) => {
@@ -60,6 +48,8 @@ test.skipIf(process.env['YDB_STRICT_RW_INTEGRATION'] !== '1')(
 			)
 			expect(await read).toEqual([[{ value: 'explicit' }, { value: 'inline' }]])
 			expect(read.commitTimestamp()).toBeUndefined()
-		})
+		} finally {
+			await sql`DROP TABLE ${table}`
+		}
 	}
 )
