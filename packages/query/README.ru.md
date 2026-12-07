@@ -198,6 +198,16 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 })
 ```
 
+После возврата из функции, переданной в `sql.begin()` или `sql.transaction()`, SDK вызывает хуки перед коммитом. Если запрос должен откатиться вместе с транзакцией, используйте в хуке тег `tx` и передавайте его во вспомогательные функции. Запрос через внешний тег `sql` в этом месте может закоммититься отдельно.
+
+```ts
+await sql.transaction(async (tx) => {
+  tx.onCommit(async () => {
+    await tx`UPSERT INTO audit (id) VALUES (${id})`
+  })
+})
+```
+
 ### Продвинутое: несколько наборов результатов, стриминг и события
 
 ```ts
