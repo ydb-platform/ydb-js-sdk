@@ -28,16 +28,10 @@ async function runLeader(signal) {
 
 			// campaign() blocks until this session wins the election.
 			// Only one session can hold the token at a time.
-			await using leadership = await election.campaign(utf8.encode('worker-a:starting'))
+			await using leadership = await election.campaign(utf8.encode('worker-a:8080'))
 
-			console.log('[leader] elected — publishing endpoint')
-
-			// Simulate startup time before the real endpoint is known.
-			await sleep(300, undefined, { signal: session.signal })
-
-			// Update leader data without re-election — all observers see it immediately.
-			await leadership.proclaim(utf8.encode('worker-a:8080'))
-			console.log('[leader] proclaimed endpoint: worker-a:8080')
+			await leadership.proclaim(utf8.encode('ready'))
+			console.log('[leader] elected at worker-a:8080')
 
 			// Hold leadership until the session dies or external signal fires.
 			await sleep(2_000, undefined, { signal: leadership.signal })
@@ -69,7 +63,6 @@ async function runFollower(signal) {
 		let election = session.election(electionName)
 
 		try {
-			// observe() yields on every leader change: new leader, proclaim, or no leader.
 			// state.signal aborts when the leader changes — useful for scoping work.
 			for await (let state of election.observe(signal)) {
 				let endpoint = text.decode(state.data)

@@ -210,8 +210,7 @@ for await (const session of client.openSession(
 
     console.log('elected — starting leader work')
 
-    // Update leader data without re-election; all observers see it immediately.
-    await leadership.proclaim(utf8.encode('worker-a:9090'))
+    await leadership.proclaim(utf8.encode('ready'))
 
     // leadership.signal aborts when leadership is lost (session expired, resigned).
     await doLeaderWork(leadership.signal)
@@ -228,9 +227,9 @@ for await (const session of client.openSession(
 
 ### Observe leader changes
 
-`observe()` yields on every leader change: new leader elected, leader data updated via
-`proclaim()`, or leader resigned. `state.signal` aborts when the leader changes, making it
-easy to scope work to a single leadership term.
+`leader()` and `observe()` return the elected owner’s data from `campaign()`.
+`proclaim()` updates the semaphore’s own data. Read it with `semaphore.describe()` or watch it with `semaphore.watch({ data: true })`.
+`state.signal` aborts when leadership changes.
 
 ```ts
 for await (const session of client.openSession(

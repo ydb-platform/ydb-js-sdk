@@ -201,8 +201,7 @@ for await (let session of client.openSession('/local/my-app', { recoveryWindow: 
 
     console.log('elected — doing leader work')
 
-    // Update leader data without re-election.
-    await leadership.proclaim(utf8.encode('worker-a:9090'))
+    await leadership.proclaim(utf8.encode('ready'))
 
     // leadership.signal aborts when leadership is lost.
     await doLeaderWork(leadership.signal)
@@ -216,6 +215,9 @@ for await (let session of client.openSession('/local/my-app', { recoveryWindow: 
   break
 }
 ```
+
+`election.leader()` and `election.observe()` return the owner data supplied to `campaign()`.
+`leadership.proclaim()` updates the semaphore’s own data. Read that field with `semaphore.describe()` or subscribe to it with `semaphore.watch({ data: true })`.
 
 ### Observe leader changes
 
