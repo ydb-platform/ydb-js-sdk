@@ -229,7 +229,7 @@ const { result, commitTimestamp } = await sql.beginWithTimestamp(
 
 Время коммита приходит только для успешной StrictSerializableRW-транзакции с эффектами записи. Поля `planStep` и `txId` имеют тип `bigint` и сохраняют полный диапазон `uint64`. Метод `compare` сравнивает сначала `planStep`, затем `txId`. Сравнивать можно только значения, полученные через один и тот же `Driver`: SDK не может проверить, что разные драйверы подключены к одной БД.
 
-В CI оба способа получения метки коммита проверяются на YDB с включённым `TableServiceConfig.EnableStrictSerializableIsolation`. Для локального прогона укажите сервер с этой настройкой в `YDB_CONNECTION_STRING` и задайте `YDB_STRICT_RW_INTEGRATION=1`.
+Оба способа получения метки коммита проверяются в CI на образе YDB trunk при сборе покрытия. Для локального прогона запустите свежий контейнер `ydbplatform/local-ydb:trunk` с `YDB_ENABLE_STRICT_SERIALIZABLE_ISOLATION=true`, укажите его в `YDB_CONNECTION_STRING` и задайте `YDB_STRICT_RW_INTEGRATION=1`.
 
 ### Продвинутое: несколько наборов результатов, стриминг и события
 
