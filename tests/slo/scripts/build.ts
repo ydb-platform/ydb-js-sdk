@@ -16,6 +16,7 @@ import { rm } from 'node:fs/promises'
 let slo = path.resolve(import.meta.dir, '..')
 
 let entrypoints: string[] = [path.join(slo, 'index.ts'), path.join(slo, 'instrument.ts')]
+
 for await (let file of new Glob('workloads/*/*.ts').scan({ cwd: slo })) {
 	entrypoints.push(path.join(slo, file))
 }
@@ -35,7 +36,10 @@ let result = await Bun.build({
 })
 
 if (!result.success) {
-	for (let msg of result.logs) console.error(msg)
+	for (let msg of result.logs) {
+		console.error(msg)
+	}
+
 	process.exit(1)
 }
 

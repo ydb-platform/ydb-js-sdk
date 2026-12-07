@@ -9,77 +9,50 @@ import { inspect } from 'node:util'
 // out-of-band via `--import ./instrument.js`.
 //
 //   using _dc = subscribeTopicDiagnostics()
-type Subscription = [name: string, handler: (message: unknown) => void]
+function subscribe(channels: Record<string, (message: any) => string>): Disposable {
+	using subscriptions = new DisposableStack()
 
-let subscriber = function subscriber(): {
-	on: (name: string, format: (message: any) => string) => void
-	dispose: Disposable
-} {
-	let subscriptions: Subscription[] = []
-	let on = (name: string, format: (message: any) => string): void => {
-		let handler = (message: any): void => {
+	for (let [name, format] of Object.entries(channels)) {
+		let handler = (message: unknown) => {
 			console.error('[dc] %s | %s', name, format(message))
 		}
+
 		diagnostics_channel.subscribe(name, handler)
-		subscriptions.push([name, handler])
+		subscriptions.defer(() => diagnostics_channel.unsubscribe(name, handler))
 	}
-	return {
-		on,
-		dispose: {
-			[Symbol.dispose]() {
-				for (let [name, handler] of subscriptions) {
-					diagnostics_channel.unsubscribe(name, handler)
-				}
-			},
-		},
-	}
+
+	return subscriptions.move()
 }
 
 export function subscribeWriterDiagnostics(): Disposable {
-	let { on, dispose } = subscriber()
-	on(
-		'ydb:topic.writer.session.started',
-		(m) => `${m.producer} session=${m.sessionId} lastSeqNo=${m.lastSeqNo}`
-	)
-	on(
-		'ydb:topic.writer.reconnecting',
-		(m) => `${m.producer} attempt=${m.attempt} error=${inspect(m.error, { depth: 6 })}`
-	)
-	on(
-		'ydb:topic.writer.errored',
-		(m) => `${m.producer} TERMINAL error=${inspect(m.error, { depth: 6 })}`
-	)
-	on('ydb:topic.writer.closed', (m) => `${m.producer} closed`)
-	return dispose
+	return subscribe({
+		'ydb:topic.writer.session.started': (m) =>
+			`${m.producer} session=${m.sessionId} lastSeqNo=${m.lastSeqNo}`,
+		'ydb:topic.writer.reconnecting': (m) =>
+			`${m.producer} attempt=${m.attempt} error=${inspect(m.error, { depth: 6 })}`,
+		'ydb:topic.writer.errored': (m) =>
+			`${m.producer} TERMINAL error=${inspect(m.error, { depth: 6 })}`,
+		'ydb:topic.writer.closed': (m) => `${m.producer} closed`,
+	})
 }
 
 export function subscribeReaderDiagnostics(): Disposable {
-	let { on, dispose } = subscriber()
-	on(
-		'ydb:topic.reader.partition.started',
-		(m) =>
-			`${m.consumer} p=${m.partitionId} session=${m.partitionSessionId} committed=${m.committedOffset}`
-	)
-	on('ydb:topic.reader.partition.stopped', (m) => `${m.consumer} p=${m.partitionId} ${m.reason}`)
-	on(
-		'ydb:topic.reader.reconnecting',
-		(m) => `${m.consumer} attempt=${m.attempt} error=${inspect(m.error, { depth: 6 })}`
-	)
-	on(
-		'ydb:topic.reader.errored',
-		(m) => `${m.consumer} TERMINAL error=${inspect(m.error, { depth: 6 })}`
-	)
-	on('ydb:topic.reader.closed', (m) => `${m.consumer} closed`)
-	return dispose
+	return subscribe({
+		'ydb:topic.reader.partition.started': (m) =>
+			`${m.consumer} p=${m.partitionId} session=${m.partitionSessionId} committed=${m.committedOffset}`,
+		'ydb:topic.reader.partition.stopped': (m) => `${m.consumer} p=${m.partitionId} ${m.reason}`,
+		'ydb:topic.reader.reconnecting': (m) =>
+			`${m.consumer} attempt=${m.attempt} error=${inspect(m.error, { depth: 6 })}`,
+		'ydb:topic.reader.errored': (m) =>
+			`${m.consumer} TERMINAL error=${inspect(m.error, { depth: 6 })}`,
+		'ydb:topic.reader.closed': (m) => `${m.consumer} closed`,
+	})
 }
 
 export function subscribeTopicDiagnostics(): Disposable {
-	let writer = subscribeWriterDiagnostics()
-	let reader = subscribeReaderDiagnostics()
-	return {
-		[Symbol.dispose]() {
-			writer[Symbol.dispose]()
-			reader[Symbol.dispose]()
-		},
-	}
+	using subscriptions = new DisposableStack()
+	subscriptions.use(subscribeWriterDiagnostics())
+	subscriptions.use(subscribeReaderDiagnostics())
+
+	return subscriptions.move()
 }
