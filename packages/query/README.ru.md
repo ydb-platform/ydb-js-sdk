@@ -204,7 +204,7 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 ```ts
 await sql.transaction(async (tx) => {
   tx.onCommit(async () => {
-    await tx`UPSERT INTO audit (id) VALUES (${id})`
+    await tx`UPSERT INTO audit (id) VALUES (${42n})`
   })
 })
 ```

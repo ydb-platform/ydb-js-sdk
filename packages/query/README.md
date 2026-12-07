@@ -219,7 +219,7 @@ A tagged transaction invokes its pre-commit hooks after the transaction callback
 ```ts
 await sql.transaction(async (tx) => {
   tx.onCommit(async () => {
-    await tx`UPSERT INTO audit (id) VALUES (${id})`
+    await tx`UPSERT INTO audit (id) VALUES (${42n})`
   })
 })
 ```
