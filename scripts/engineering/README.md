@@ -83,10 +83,6 @@ git apply --check /path/to/run/result.patch
 
 To refine an existing candidate, start a new `redesign` or `change` run with `--start-patch /previous/run/result.patch` and the same original `--ref`. The planner and workers receive that candidate. The original revision remains the baseline for checks and the new patch.
 
-An accepted change has `result.patch` against the recorded revision. Apply it in the intended checkout after inspecting it. The launcher never pushes, merges or posts a review. For a narrow question, the ordinary SDK review skill or a single `codex review` can be a lower-cost entry point. Use the [acceptance suite](acceptance/README.md) to compare the cost and accuracy of workflows on the same inputs.
+An accepted change has `result.patch` against the recorded revision. Apply it in the intended checkout after inspecting it. The launcher never pushes, merges or posts a review. For a narrow question, the ordinary SDK review skill or a single `codex review` can be a lower-cost entry point.
 
-## Extend an evaluation
-
-A new question can use an existing mode with a different task and impact command. The [round loop](run.mjs) connects the [Git snapshot](workspace.mjs), [worker and check execution](agent.mjs), [role instructions](prompts.mjs) and [evidence report](report.mjs). Keep the case and its success criterion outside the implementation under evaluation. Record the original commit, the model selection, the input given to the workers and the observation expected from an independent caller. Include a working control when false alarms would create maintenance work. Repeating the same task across models needs a fresh run directory and the same inputs and budgets.
-
-Run `npm run test:engineer` for the deterministic workflow checks used in CI. The model-backed acceptance suite runs separately on demand. Check changed TypeScript tests with the compiler as well as running them with Vitest; the Query package's production tsconfig excludes test files.
+Run `npm run test:engineer` to check worker isolation, PR selection, verification and resumption. To include the container check, set `ENGINEERING_TEST_NODE_IMAGE` to a locally available Node image. For Docker on macOS, point `TMPDIR` at a directory shared with the Docker VM.
