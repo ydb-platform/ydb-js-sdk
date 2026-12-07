@@ -1,5 +1,13 @@
 # @ydbjs/coordination
 
+## 6.3.1
+
+### Patch Changes
+
+- [#853](https://github.com/ydb-platform/ydb-js-sdk/pull/853) [`a102b1f`](https://github.com/ydb-platform/ydb-js-sdk/commit/a102b1fe41cb1c9e2f8c6ad656c5a296de5c23fc) Thanks [@polRk](https://github.com/polRk)! - Clarify how to observe the elected owner’s data and updates published to the semaphore.
+- Updated dependencies [[`49090cb`](https://github.com/ydb-platform/ydb-js-sdk/commit/49090cb4e2d318bca5309da16003ffd657b03cf0)]:
+  - @ydbjs/abortable@6.2.1
+
 ## 6.3.0
 
 ### Minor Changes

@@ -17,7 +17,7 @@
 		"@opentelemetry/sdk-metrics": "^2.12.1",
 		"@opentelemetry/sdk-node": "^0.223.2",
 		"@ydbjs/core": "^6.3.2",
-		"@ydbjs/query": "^6.4.0",
+		"@ydbjs/query": "^6.4.1",
 		"@ydbjs/telemetry": "^6.0.2"
 	},
 	"engines": {

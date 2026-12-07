@@ -1,5 +1,17 @@
 # @ydbjs/query
 
+## 6.4.1
+
+### Patch Changes
+
+- [#854](https://github.com/ydb-platform/ydb-js-sdk/pull/854) [`b0198b5`](https://github.com/ydb-platform/ydb-js-sdk/commit/b0198b5915c9392668502834791ad474b7ec2b35) Thanks [@polRk](https://github.com/polRk)! - Document how named bindings interact with interpolated values in SQL fragments.
+
+- [#849](https://github.com/ydb-platform/ydb-js-sdk/pull/849) [`b01e25b`](https://github.com/ydb-platform/ydb-js-sdk/commit/b01e25b20bb88c0e83e2b4e7326fbde729d2098c) Thanks [@polRk](https://github.com/polRk)! - Point application developers to the ydb-table skill for agent guidance on Query.
+
+- [#855](https://github.com/ydb-platform/ydb-js-sdk/pull/855) [`e7a175d`](https://github.com/ydb-platform/ydb-js-sdk/commit/e7a175d72c215a59dceabfb01f30dbee859b4d36) Thanks [@polRk](https://github.com/polRk)! - Explain how to keep a tagged pre-commit hook’s writes in the enclosing transaction.
+- Updated dependencies [[`49090cb`](https://github.com/ydb-platform/ydb-js-sdk/commit/49090cb4e2d318bca5309da16003ffd657b03cf0)]:
+  - @ydbjs/abortable@6.2.1
+
 ## 6.4.0
 
 ### Minor Changes

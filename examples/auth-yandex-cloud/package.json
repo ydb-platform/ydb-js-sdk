@@ -15,7 +15,7 @@
 	"dependencies": {
 		"@ydbjs/auth-yandex-cloud": "^0.2.1",
 		"@ydbjs/core": "^6.3.2",
-		"@ydbjs/query": "^6.4.0"
+		"@ydbjs/query": "^6.4.1"
 	},
 	"engines": {
 		"node": ">=20.19.0",
