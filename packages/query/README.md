@@ -166,12 +166,13 @@ await sql`
 
 #### Named parameters
 
-For a placeholder already present in the SQL text, bind its value by name.
+For a placeholder already present in the SQL text, bind its value by name. When mixing named parameters with interpolation, use descriptive names such as `$id`. Interpolations, including those inside fragments, share the generated names `$p0`, `$p1`, and so on. Calling `.parameter('p0', value)` replaces the binding for every occurrence of `$p0` in the statement.
 
 ```ts
 let id = 42n
 
-await sql`SELECT $id AS id`.parameter('id', id)
+let column = sql.fragment`${10} AS quantity`
+await sql`SELECT $id AS id, ${column}`.parameter('id', id)
 ```
 
 On YDB 25.3, bind an absent value as a typed Optional, for example `new Optional(null, new Int32Type())`. The server rejects the standalone `Null` type inferred from JavaScript `null`. Use a typed `List<T>` for an empty list with a known element type.
