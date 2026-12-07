@@ -424,7 +424,7 @@ class Attempt implements Transaction {
 	open<Row>(prepared: PreparedQuery): QueryStream<Row> {
 		let timeout = timeoutSignal(prepared.options)
 		let stream: QueryStream<Row> = new QueryStream<Row>(
-			(signal, complete) => this.#read<Row>(prepared, signal, complete),
+			(signal) => this.#read<Row>(prepared, signal),
 			[
 				this.signal,
 				...(prepared.options.signal ? [prepared.options.signal] : []),
@@ -444,21 +444,20 @@ class Attempt implements Transaction {
 
 	async *#read<Row>(
 		prepared: PreparedQuery,
-		signal: AbortSignal,
-		complete: (summary: QuerySummary) => void
-	): AsyncGenerator<QueryPart<Row>> {
+		signal: AbortSignal
+	): AsyncGenerator<QueryPart<Row>, QuerySummary> {
 		this.check()
 		let finished = false
 		try {
-			yield* readQuery<Row>(
+			let summary = yield* readQuery<Row>(
 				this.#driver,
 				this.#session,
 				prepared,
 				signal,
-				complete,
 				this.idempotent
 			)
 			finished = true
+			return summary
 		} catch (error) {
 			this.#failed = true
 			this.#failure =
@@ -902,9 +901,8 @@ async function* readQuery<Row>(
 	session: Session,
 	prepared: PreparedQuery,
 	signal: AbortSignal,
-	complete: (summary: QuerySummary) => void,
 	idempotent: boolean
-): AsyncGenerator<QueryPart<Row>> {
+): AsyncGenerator<QueryPart<Row>, QuerySummary> {
 	// oxlint-disable-next-line no-underscore-dangle
 	using _claim = session.claim()
 	let { text, bytes, options } = prepared
@@ -1005,8 +1003,8 @@ async function* readQuery<Row>(
 			throw serverError
 		}
 		if (observerError) throw observerError
-		complete(summary)
 		done?.resolve()
+		return summary
 	} catch (error) {
 		let reason = !finished && signal.aborted ? signal.reason : error
 		done?.reject(reason)

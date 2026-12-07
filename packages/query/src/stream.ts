@@ -15,23 +15,19 @@ export interface QueryPart<Row = Record<string, unknown>> {
 	truncated: boolean
 }
 
+type QuerySource<Row> = (signal: AbortSignal) => AsyncGenerator<QueryPart<Row>, QuerySummary | void>
+
 /** A single execution. Errors during consumption never restart this iterator. */
 export class QueryStream<Row = Record<string, unknown>>
 	implements AsyncIterableIterator<QueryPart<Row>>, AsyncDisposable
 {
-	#source:
-		| ((
-				signal: AbortSignal,
-				complete: (summary: QuerySummary) => void
-		  ) => AsyncGenerator<QueryPart<Row>>)
-		| undefined
+	#source: QuerySource<Row> | undefined
 	#signals: readonly AbortSignal[]
 	#controller = new AbortController()
 	#linked: LinkedSignal | undefined
-	#iterator: AsyncGenerator<QueryPart<Row>> | undefined
-	#closing: Promise<IteratorResult<QueryPart<Row>>> | undefined
+	#iterator: AsyncGenerator<QueryPart<Row>, QuerySummary | void> | undefined
+	#closing: Promise<IteratorResult<QueryPart<Row>, QuerySummary | void>> | undefined
 	#summary: QuerySummary | undefined
-	#pendingSummary: QuerySummary | undefined
 	#pending = false
 	#returned = false
 	#finished = false
@@ -47,10 +43,7 @@ export class QueryStream<Row = Record<string, unknown>>
 	}
 
 	constructor(
-		source: (
-			signal: AbortSignal,
-			complete: (summary: QuerySummary) => void
-		) => AsyncGenerator<QueryPart<Row>>,
+		source: QuerySource<Row>,
 		signals: readonly AbortSignal[],
 		onFinish?: (cancelled?: AbortSignal) => void
 	) {
@@ -77,15 +70,14 @@ export class QueryStream<Row = Record<string, unknown>>
 			if (!this.#iterator) {
 				this.#linked = linkSignals(this.#controller.signal, ...this.#signals)
 				this.#linked.signal.throwIfAborted()
-				this.#iterator = this.#source!(this.#linked.signal, (summary) => {
-					this.#pendingSummary = summary
-				})
+				this.#iterator = this.#source!(this.#linked.signal)
 				this.#linked.signal.addEventListener('abort', this.#onAbort, { once: true })
 			}
 			let result = await this.#iterator.next()
 			if (result.done) {
-				this.#summary = this.#pendingSummary
+				this.#summary = result.value ?? undefined
 				this.#finish()
+				return { done: true, value: undefined }
 			}
 			return result
 		} catch (error) {
@@ -100,7 +92,8 @@ export class QueryStream<Row = Record<string, unknown>>
 
 	async return(): Promise<IteratorResult<QueryPart<Row>>> {
 		this.#returned = true
-		return this.#close()
+		let result = await this.#close()
+		return result.done ? { done: true, value: undefined } : result
 	}
 
 	async throw(error: unknown): Promise<IteratorResult<QueryPart<Row>>> {
@@ -117,7 +110,7 @@ export class QueryStream<Row = Record<string, unknown>>
 		void this.#close().catch(() => {})
 	}
 
-	#close(): Promise<IteratorResult<QueryPart<Row>>> {
+	#close(): Promise<IteratorResult<QueryPart<Row>, QuerySummary | void>> {
 		if (this.#closing) return this.#closing
 		this.#closing = Promise.resolve()
 			.then(
@@ -140,7 +133,6 @@ export class QueryStream<Row = Record<string, unknown>>
 		this.#signals = []
 		this.#iterator = undefined
 		this.#source = undefined
-		this.#pendingSummary = undefined
 		this.#onFinish?.(cancelled)
 		this.#onFinish = undefined
 	}

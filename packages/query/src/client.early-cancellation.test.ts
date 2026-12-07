@@ -1,9 +1,12 @@
+import { tracingChannel } from 'node:diagnostics_channel'
+import { create } from '@bufbuild/protobuf'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
+import { QueryStatsSchema } from '@ydbjs/api/query'
 import { YDBError } from '@ydbjs/error'
 import { expect, test } from 'vitest'
 
 import { QueryClient, type QueryExecutor } from './client.js'
-import { startClientServer } from './client.fixtures.js'
+import { resultPart, startClientServer } from './client.fixtures.js'
 import { type SQLClient, query } from './index.js'
 
 type CancellationContext = {
@@ -109,6 +112,54 @@ let scenarios: CancellationCase[] = [
 		expectedExecutions: 1,
 	},
 ]
+
+test('stream retains its summary when the statement is cancelled at execute asyncEnd', async (tc) => {
+	let metadata = { 'x-test': 'complete' }
+	using server = await startClientServer({
+		async *executeQuery(_request, context) {
+			let part = resultPart([1])
+			part.execStats = create(QueryStatsSchema, { totalCpuTimeUs: 42n })
+			context.setTrailer(metadata)
+			yield part
+		},
+	})
+	await using client = new QueryClient(server.driver)
+	let reason = new YDBError(Status.ABORTED, [])
+	let statement = new AbortController()
+	let trace = tracingChannel<{ driver: typeof server.driver.identity }>(
+		'tracing:ydb:query.execute'
+	)
+	let cancel = (event: { driver: typeof server.driver.identity }) => {
+		if (event.driver === server.driver.identity) statement.abort(reason)
+	}
+	trace.subscribe({ asyncEnd: cancel })
+	tc.onTestFinished(() => {
+		trace.unsubscribe({ asyncEnd: cancel })
+	})
+
+	let summary: unknown
+	let operation = client.retryTransaction(
+		{ signal: tc.signal, retry: { budget: 3, strategy: 0 } },
+		async (tx) => {
+			let stream = tx.stream('SELECT 1', {}, { signal: statement.signal })
+			expect((await stream.next()).value?.rows).toEqual([{ id: 1 }])
+
+			expect(await stream.next()).toStrictEqual({ done: true, value: undefined })
+			let completedSummary = stream.summary
+			await expect(stream.next()).rejects.toBe(reason)
+			summary = completedSummary
+		}
+	)
+
+	let failure = await operation.catch((error: unknown) => error)
+	expect(failure).toBeInstanceOf(Error)
+	expect((failure as Error).cause).toBe(reason)
+	expect(summary).toMatchObject({ stats: { totalCpuTimeUs: 42n }, metadata })
+	expect(server.begins).toHaveLength(1)
+	expect(server.executions).toHaveLength(1)
+	expect(server.commits).toHaveLength(0)
+	expect(server.rollbacks).toHaveLength(1)
+})
 
 for (let outer of ['session', 'transaction'] as const) {
 	for (let scenario of scenarios) {

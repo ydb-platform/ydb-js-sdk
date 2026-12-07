@@ -71,9 +71,9 @@ test('successful EOF publishes the summary and leaves subsequent reads finished'
 	let summary: QuerySummary = { metadata: { 'x-test': ['complete'] } }
 	let onFinish = vi.fn()
 	await using stream = new QueryStream(
-		async function* (_signal, complete) {
+		async function* () {
 			yield part()
-			complete(summary)
+			return summary
 		},
 		[tc.signal],
 		onFinish
@@ -192,10 +192,10 @@ test('completion metadata is not published before successful generator cleanup',
 	let cleanup = Promise.withResolvers<void>()
 	let summary: QuerySummary = { metadata: { 'x-test': ['complete'] } }
 	await using stream = new QueryStream(
-		async function* (_signal, complete) {
+		async function* () {
 			try {
 				yield part()
-				complete(summary)
+				return summary
 			} finally {
 				completing.resolve()
 				await cleanup.promise
@@ -217,10 +217,10 @@ test('failed generator cleanup does not expose a successful summary', async (tc)
 	let failure = new Error('cleanup failed')
 	let summary: QuerySummary = { metadata: { 'x-test': ['complete'] } }
 	await using stream = new QueryStream(
-		async function* (_signal, complete) {
+		async function* () {
 			try {
 				yield part()
-				complete(summary)
+				return summary
 			} finally {
 				await Promise.reject(failure)
 			}
