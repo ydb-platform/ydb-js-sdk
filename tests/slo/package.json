@@ -21,7 +21,8 @@
 		"@ydbjs/query": "*",
 		"@ydbjs/topic": "*",
 		"@ydbjs/value": "*",
-		"nice-grpc": "^2.2.0"
+		"nice-grpc": "^2.2.0",
+		"@ydbjs/auth": "*"
 	},
 	"overrides": {
 		"@grpc/proto-loader": "npm:dry-uninstall"
