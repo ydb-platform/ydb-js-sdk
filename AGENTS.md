@@ -106,8 +106,6 @@ For SLO workloads, start from the command the workflow runs and the question the
 
 Actively use disposable experiments, prototypes, diagnostic scripts, tests, and benchmarks to challenge assumptions and compare approaches during development. They are working tools, not automatically deliverables. Remove your one-off scaffolding from the final change unless it has lasting value. Retain focused regression coverage, reusable checks, and evidence needed to maintain correctness or performance guarantees; do not preserve every exploratory case or freeze a discarded implementation in tests.
 
-The [engineering runner](scripts/engineering/README.md) provides independent checkouts for competing designs and reviews. Its `verify` command can replay an existing patch against a caller-supplied outcome without another model call.
-
 For behavior involving YDB, prefer integration coverage through public entry points against real YDB. Unit tests are valuable for pure logic and controlled failure scenarios, but internal coverage does not replace evidence that an application can use the feature.
 
 Use fakes when they provide necessary, deterministic control that real YDB cannot reasonably provide. Explain the boundary being simulated and why it is needed. Do not mock away the behavior the test is meant to establish.
