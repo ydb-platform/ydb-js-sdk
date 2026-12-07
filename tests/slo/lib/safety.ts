@@ -4,7 +4,10 @@ type OnError = (kind: 'unhandledRejection' | 'uncaughtException', err: unknown) 
 
 let installed = false
 export function installSafetyHandlers(mode: 'log' | 'exit' = 'exit', onError?: OnError): void {
-	if (installed) return
+	if (installed) {
+		return
+	}
+
 	installed = true
 
 	let handle = (kind: 'unhandledRejection' | 'uncaughtException', err: unknown) => {

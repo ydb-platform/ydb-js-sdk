@@ -2,7 +2,7 @@
 
 Run against a disposable single-database YDB instance. Setup drops and recreates `slo-topic` and its consumer `slo-consumer`; teardown drops the topic. Use a separate database or topic name for each simultaneous run.
 
-From the repository root:
+Use Node.js 24 or newer for local SLO runs. From the repository root:
 
 ```sh
 npm ci
@@ -34,5 +34,7 @@ For worker-local Topic session, partition and reconnect diagnostics, add `--impo
 ## KV workload
 
 KV setup, workers and teardown use one table per supervisor. If you run the phases as separate processes, set the same `SLO_KV_NAMESPACE` for those processes and a different value for each concurrent run. Setup recreates `test_<namespace>`; teardown drops it.
+
+Setup fills IDs from zero up to `--kv.setup.prefill` (exclusive) in sequential batches of up to 1000 rows. The default 1000 rows fit in one request.
 
 Set the read keyspace within the prefilled range. A successful read must return the requested row. The writer issues one UPSERT per logical write and counts success when the SDK confirms the commit. During the load window, errors and timeouts contribute to the SLO metrics. On shutdown, workers wait for in-flight requests on their original deadlines; a missing final reply or expiry of the shutdown budget leaves the run incomplete.

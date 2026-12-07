@@ -6,14 +6,16 @@ import { installSafetyHandlers } from '../../lib/safety.ts'
 
 installSafetyHandlers()
 
-let driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
-await driver.ready()
-let sql = query(driver)
-let table = sql.identifier(kvTableName(process.env['SLO_KV_NAMESPACE']))
+{
+	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
+	await driver.ready()
 
-console.log('[kv.teardown] dropping test table')
-await sql`DROP TABLE IF EXISTS ${table};`
-console.log('[kv.teardown] done')
+	await using sql = query(driver)
+	let table = sql.identifier(kvTableName(process.env['SLO_KV_NAMESPACE']))
 
-driver.close()
+	console.log('[kv.teardown] dropping test table')
+	await sql`DROP TABLE IF EXISTS ${table};`
+	console.log('[kv.teardown] done')
+}
+
 process.exit(0)

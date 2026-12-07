@@ -18,6 +18,7 @@
 		"@ydbjs/core": "*",
 		"@ydbjs/error": "*",
 		"@ydbjs/query": "*",
+		"@ydbjs/retry": "*",
 		"@ydbjs/topic": "*",
 		"@ydbjs/value": "*"
 	},

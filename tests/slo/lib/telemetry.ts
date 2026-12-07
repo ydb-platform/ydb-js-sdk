@@ -52,6 +52,7 @@ export function registerLatencyGauges(
 	let samples = meter.createObservableGauge<FinOpAttrs>('sdk_operation_latency_samples', {
 		valueType: ValueType.INT,
 	})
+
 	let p50 = meter.createObservableGauge<FinOpAttrs>('sdk_operation_latency_p50_seconds', {
 		unit: 'seconds',
 		valueType: ValueType.DOUBLE,
@@ -70,7 +71,11 @@ export function registerLatencyGauges(
 	meter.addBatchObservableCallback(
 		(result) => {
 			result.observe(samples, histogram.totalCount, attributes)
-			if (histogram.totalCount === 0) return
+
+			if (histogram.totalCount === 0) {
+				return
+			}
+
 			result.observe(p50, histogram.getValueAtPercentile(50) / 1_000_000, attributes)
 			result.observe(p95, histogram.getValueAtPercentile(95) / 1_000_000, attributes)
 			result.observe(p99, histogram.getValueAtPercentile(99) / 1_000_000, attributes)
@@ -91,6 +96,7 @@ export function registerOperationCounter(meter: Meter, attributes: OpAttrs) {
 		description: 'Total number of SDK operations',
 	})
 	operations.add(0, { ...attributes, operation_status: 'success' })
+
 	return operations
 }
 
@@ -101,9 +107,11 @@ export function openKvMetrics(
 ) {
 	let meter = provider.getMeter(worker.replace('.', '-') + '-meter')
 	registerMemoryUsage(meter, worker)
+
 	let attributes = { operation_type: operationType }
 	let success: FinOpAttrs = { ...attributes, operation_status: 'success' }
 	let failure: FinOpAttrs = { ...attributes, operation_status: 'error' }
+
 	let latency = build({ highestTrackableValue: 60_000_000, numberOfSignificantValueDigits: 3 })
 	registerLatencyGauges(meter, latency, success)
 
@@ -112,6 +120,7 @@ export function openKvMetrics(
 		valueType: ValueType.INT,
 		description: 'Total number of SDK retry attempts',
 	})
+
 	let pending = meter.createUpDownCounter<OpAttrs>('sdk_pending_operations', {
 		valueType: ValueType.INT,
 		description: 'Number of pending SDK operations',
@@ -129,21 +138,32 @@ export function openKvMetrics(
 
 		[Symbol.dispose](): void {
 			pending.add(-1, attributes)
-			if (this.outcome === 'cancelled') return
-			if (this.outcome === 'success')
+
+			if (this.outcome === 'cancelled') {
+				return
+			}
+
+			if (this.outcome === 'success') {
 				latency.recordValue(Math.round((performance.now() - this.#started) * 1000))
+			}
+
 			operations.add(1, this.outcome === 'success' ? success : failure)
 			retryAttempts.add(this.attempts, attributes)
 		}
 	}
 
 	return {
-		start: (attempts = 1): Disposable & { attempts: number; outcome: OperationOutcome } =>
-			new Measurement(attempts),
-		[Symbol.asyncDispose]: () => shutdownTelemetry(worker, provider),
+		start(attempts = 1): Disposable & { attempts: number; outcome: OperationOutcome } {
+			return new Measurement(attempts)
+		},
+
+		[Symbol.asyncDispose]() {
+			return shutdownTelemetry(worker, provider)
+		},
 	}
 }
 
+// RSS covers the whole process. Heap measurements belong to the calling worker.
 export function registerMemoryUsage(
 	meter: Meter,
 	worker: string,
