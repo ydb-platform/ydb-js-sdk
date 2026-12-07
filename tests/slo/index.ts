@@ -97,11 +97,13 @@ async function runPhase(name: string): Promise<number> {
 async function runContinuous(group: WorkerGroup, name: string) {
 	let data = workerData(name)
 	let restarts: number[] = []
-
+	let verify = name === 'kv-rmw.write'
+	// In-flight transactions settle before a separate verification query starts.
+	let stopGraceMs = verify ? 2 * Number(data.params['timeout'] ?? 5000) + 5000 : 5000
 	while (!ctrl.signal.aborted) {
 		console.log('[index] spawned %s', name)
 		// oxlint-disable-next-line no-await-in-loop
-		let code = await runWorker(group, name, data, { signal: ctrl.signal })
+		let code = await runWorker(group, name, data, { signal: ctrl.signal, stopGraceMs })
 		if (code === INTEGRITY_FAILURE) {
 			fail(`${name} reported an integrity failure, aborting run`)
 			ctrl.abort()
@@ -109,7 +111,11 @@ async function runContinuous(group: WorkerGroup, name: string) {
 		}
 		if (code !== 0) fail(`verification incomplete: ${name} exited with code ${code}`)
 		if (ctrl.signal.aborted) return
-
+		if (verify) {
+			fail('RMW worker exited before verification completed')
+			ctrl.abort()
+			return
+		}
 		let now = Date.now()
 		restarts = restarts.filter((when) => now - when < 60_000)
 		if (restarts.length === 3) {
@@ -128,7 +134,9 @@ async function runContinuous(group: WorkerGroup, name: string) {
 if (cli.setup) {
 	console.log('[index] setup: %s', cli.setup)
 	let code = await runPhase(cli.setup)
-
+	if (cli.teardown === 'kv-rmw.teardown' && (cli.setup !== 'kv-rmw.setup' || code !== 0)) {
+		cli.teardown = undefined
+	}
 	if (code !== 0) fail(`setup failed with code ${code}`)
 }
 
