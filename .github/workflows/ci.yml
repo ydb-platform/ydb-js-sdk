@@ -65,6 +65,14 @@ jobs:
           YDB_ENABLE_COLUMN_TABLES: true
           YDB_USE_IN_MEMORY_PDISKS: true
         options: '-h localhost'
+      ydb-strict:
+        image: ${{ matrix.name == 26 && 'ydbplatform/local-ydb:trunk@sha256:4b4acab5b0f113ef4576808475d268253476866c6315ca4b54302b7a6ce2eab8' || '' }}
+        ports:
+          - 23136:2136
+        env:
+          YDB_USE_IN_MEMORY_PDISKS: true
+          YDB_ENABLE_STRICT_SERIALIZABLE_ISOLATION: true
+        options: '-h localhost'
 
     env:
       TEST_RUNTIME: ${{ matrix.runtime }}
@@ -104,6 +112,8 @@ jobs:
 
       - name: Test with coverage
         if: matrix.runtime == 'node' && matrix.name == 26
+        env:
+          YDB_STRICT_RW_CONNECTION_STRING: grpc://localhost:23136/local
         run: npm test -- --coverage.enabled --coverage.reporter=lcovonly
 
       - name: Upload coverage to Codecov
