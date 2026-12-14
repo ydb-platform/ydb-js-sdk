@@ -43,7 +43,7 @@ let ctxOf = function ctxOf(
 		byNodeId: new Map(entries.map((e) => [e.nodeId, e])),
 		pinned,
 		attempts: 0,
-		roundInFlight: false,
+		roundInFlight: undefined,
 		selfLocation: over.selfLocation ?? 'A',
 		pileStates: over.pileStates ?? [],
 		config: {

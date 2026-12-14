@@ -347,7 +347,7 @@ new NodeSDK({ views: [view] })
 Metric attributes describe operations, outcomes and deployment identity. Each distinct combination of attribute values creates a time series.
 
 - `db.operation.name` — 10 fixed strings (Query.\*, Discovery.ListEndpoints, Auth.TokenFetch)
-- `ydb.session.close.reason` — `pool_close`, `stream_closed`, `stream_error`, or `invalidated`; `attach_failed` belongs to the initial session deletion trace before a working session exists.
+- `ydb.session.close.reason` — `pool_close`, `stream_closed`, `stream_error`, `session_shutdown`, `node_shutdown`, or `invalidated`. `attach_failed` belongs to the initial session deletion trace before a working session exists.
 - `ydb.retry.outcome` — 4 strings
 - `ydb.connection.state` — 2 strings
 - `ydb.auth.provider` — bounded by the credential providers configured in the process

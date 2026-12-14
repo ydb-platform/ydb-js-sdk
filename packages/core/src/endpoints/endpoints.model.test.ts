@@ -241,5 +241,5 @@ test('a clean round converges the FSM to ready with no round in flight', () => {
 		pileStates: [],
 	})
 	expect(sim.state).toBe('ready')
-	expect(sim.ctx.roundInFlight).toBe(false)
+	expect(sim.ctx.roundInFlight).toBeUndefined()
 })

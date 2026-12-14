@@ -186,12 +186,12 @@ All connection-pool channels carry `{ driver: DriverIdentity, nodeId: bigint, ad
 | `ydb:driver.connection.added`        | publish | (none) — also fired when a retired node reappears (revived)       |
 | `ydb:driver.connection.pessimized`   | publish | (none) — pessimization has no fixed timer                         |
 | `ydb:driver.connection.unpessimized` | publish | `duration: number` — ms the connection actually stayed pessimized |
-| `ydb:driver.connection.retired`      | publish | `reason: 'stale_active' \| 'stale_pessimized'`                    |
+| `ydb:driver.connection.retired`      | publish | `reason: 'stale_active' \| 'stale_pessimized' \| 'node_shutdown'` |
 | `ydb:driver.connection.removed`      | publish | `reason: 'idle' \| 'pool_close'`                                  |
 
 The pool exposes two distinct teardown events for connections:
 
-- `retired` — the connection was removed from active routing (its endpoint disappeared from discovery), but its gRPC channel is left open so in-flight streams can drain. A reappearing node revives the same channel and re-emits `connection.added`. A same-node address change re-dials silently: the old channel is dropped and the next RPC dials the new address — no `retired`/`removed` events fire, since the node identity is unchanged.
+- `retired` — the endpoint disappeared from discovery or the server announced a node shutdown. The driver stops routing new balanced calls to that node and keeps its channel open for in-flight streams. A reappearing node revives the same channel and re-emits `connection.added`. A same-node address change re-dials silently: the old channel is dropped and the next RPC dials the new address — no `retired`/`removed` events fire, since the node identity is unchanged.
 - `removed` — the gRPC channel was physically closed. The `reason` field distinguishes an idle teardown (`idle`) from a pool shutdown (`pool_close`).
 
 `connection.added`/`retired`/`discovery.completed` for a discovery round are published inside the `tracing:ydb:driver.discovery` span, so trace subscribers see them as span events/attributes.

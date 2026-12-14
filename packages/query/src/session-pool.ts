@@ -65,44 +65,7 @@ export type SessionPoolOptions = {
 	waitQueueFactor?: number
 }
 
-export class SessionLease implements Disposable {
-	#pool: SessionPool
-	readonly session: Session
-	#mirror = new AbortController()
-	#detach: (() => void) | undefined
-	#released = false
-
-	constructor(pool: SessionPool, session: Session) {
-		this.#pool = pool
-		this.session = session
-		if (session.signal.aborted) {
-			this.#mirror.abort(session.signal.reason)
-			return
-		}
-		// Subscribers belong to this lease, not to the reusable session signal.
-		let handler = () => this.#mirror.abort(session.signal.reason)
-		session.signal.addEventListener('abort', handler, { once: true })
-		this.#detach = () => session.signal.removeEventListener('abort', handler)
-	}
-
-	get id(): string {
-		return this.session.id
-	}
-	get nodeId(): bigint {
-		return this.session.nodeId
-	}
-	get signal(): AbortSignal {
-		return this.#mirror.signal
-	}
-
-	[Symbol.dispose](): void {
-		if (this.#released) return
-		this.#released = true
-		this.#detach?.()
-		this.#detach = undefined
-		this.#pool.release(this.session)
-	}
-}
+type SessionLease = ReturnType<Session['lease']>
 
 type Acquisition = {
 	signal: AbortSignal | undefined
@@ -119,8 +82,6 @@ export class SessionPool implements AsyncDisposable, Disposable {
 	#requests = new Map<number, Acquisition>()
 	#nextRequest = 0
 	#sessions = new Map<number, Session>()
-	#identities = new WeakMap<Session, number>()
-	#listeners = new Map<number, () => void>()
 	#creates = new Map<number, AbortController>()
 	#stop = new AbortController()
 	#emergency = new AbortController()
@@ -251,17 +212,6 @@ export class SessionPool implements AsyncDisposable, Disposable {
 		}
 	}
 
-	release(session: Session): void {
-		let identity = this.#identities.get(session)
-		if (identity === undefined) return
-		this.#machine.dispatch({
-			type: 'release',
-			session: identity,
-			serverId: session.id,
-			nodeId: session.nodeId,
-		})
-	}
-
 	close(): Promise<void> {
 		if (this.#shutdown) return this.#shutdown.promise
 		// Reentrant diagnostics can request shutdown while the actor is applying effects.
@@ -355,7 +305,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 					this.#retire(command)
 					break
 				case 'forget':
-					this.#forget(command.session)
+					this.#sessions.delete(command.session)
 					break
 				case 'abort':
 					this.#stop.abort(this.#closedError)
@@ -391,19 +341,11 @@ export class SessionPool implements AsyncDisposable, Disposable {
 						{ driver: this.#driver.identity }
 					)
 				let session = await (request?.enter ? request.enter(open) : open())
-				session.signal.throwIfAborted()
+				session.assertUsable()
 				this.#creates.delete(creation)
 				this.#sessions.set(creation, session)
-				this.#identities.set(session, creation)
-				let lost = () =>
-					this.#machine.dispatch({
-						type: 'lost',
-						session: creation,
-						reason: session.closeReason ?? 'stream_closed',
-						error: session.signal.reason,
-					})
-				this.#listeners.set(creation, lost)
-				session.signal.addEventListener('abort', lost, { once: true })
+				session.onUnavailable = (error) =>
+					this.#machine.dispatch({ type: 'unavailable', session: creation, error })
 				this.#machine.dispatch({ type: 'created', creation })
 			} catch (error) {
 				this.#creates.delete(creation)
@@ -415,47 +357,44 @@ export class SessionPool implements AsyncDisposable, Disposable {
 	#deliver(requestId: number, sessionId: number): void {
 		let request = this.#requests.get(requestId)
 		let session = this.#sessions.get(sessionId)
-		let failure = this.signal.aborted
-			? this.signal.reason
-			: request?.signal?.aborted
-				? request.signal.reason
-				: !session?.alive
-					? (session?.signal.reason ?? this.#closedError)
-					: undefined
-		if (!request || failure !== undefined) {
+		let lease: SessionLease
+		try {
+			this.signal.throwIfAborted()
+			if (!request || !session) throw this.#closedError
+			request.signal?.throwIfAborted()
+			lease = session.lease(() =>
+				this.#machine.dispatch({
+					type: 'release',
+					session: sessionId,
+					serverId: session.id,
+					nodeId: session.nodeId,
+				})
+			)
+		} catch (error) {
 			this.#machine.dispatch({
 				type: 'handoff_failed',
 				request: requestId,
 				session: sessionId,
-				error: failure ?? this.#closedError,
+				error,
 			})
 			return
 		}
 		this.#requests.delete(requestId)
 		request.detach()
-		let lease = new SessionLease(this, session!)
 		sessionAcquiredCh.publish({
 			driver: this.#driver.identity,
-			sessionId: session!.id,
-			nodeId: session!.nodeId,
+			sessionId: session.id,
+			nodeId: session.nodeId,
 		})
 		try {
 			this.signal.throwIfAborted()
 			request.signal?.throwIfAborted()
-			session!.signal.throwIfAborted()
+			session.assertUsable()
 			request.resolve(lease)
 		} catch (error) {
 			lease[Symbol.dispose]()
 			request.reject(error)
 		}
-	}
-
-	#forget(identity: number): void {
-		let session = this.#sessions.get(identity)
-		let listener = this.#listeners.get(identity)
-		if (session && listener) session.signal.removeEventListener('abort', listener)
-		this.#listeners.delete(identity)
-		this.#sessions.delete(identity)
 	}
 
 	#retire(command: Extract<PoolCommand, { type: 'retire' }>): void {
@@ -465,9 +404,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 				this.#machine.dispatch({ type: 'session_closed', session: command.session })
 			return
 		}
-		let listener = this.#listeners.get(command.session)
-		if (listener) session.signal.removeEventListener('abort', listener)
-		this.#listeners.delete(command.session)
+		session.onUnavailable = undefined
 		if (command.announce)
 			sessionClosedCh.publish({
 				driver: this.#driver.identity,
@@ -485,7 +422,7 @@ export class SessionPool implements AsyncDisposable, Disposable {
 				.catch(() => {})
 		} else {
 			if (command.mode !== 'forget') session.destroy(command.reason)
-			this.#forget(command.session)
+			this.#sessions.delete(command.session)
 			if (command.mode === 'close')
 				this.#machine.dispatch({ type: 'session_closed', session: command.session })
 		}

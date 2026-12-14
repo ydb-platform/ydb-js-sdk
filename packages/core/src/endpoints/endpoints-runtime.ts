@@ -38,6 +38,7 @@ import {
 	computeRoundDiff,
 	createEndpointsCtx,
 	endpointsTransition,
+	roundEndpoints,
 } from './endpoints-state.js'
 import {
 	EMPTY_SNAPSHOT,
@@ -211,7 +212,8 @@ let publishRoundDiagnostics = function publishRoundDiagnostics(
 	ctx: FullCtx,
 	result: DiscoveryResult
 ): void {
-	let { added, retired } = computeRoundDiff(ctx.byNodeId, result.endpoints)
+	let endpoints = roundEndpoints(ctx, result.endpoints)
+	let { added, retired } = computeRoundDiff(ctx.byNodeId, endpoints)
 
 	for (let a of added) {
 		driverChannels.connectionAdded.publish({
@@ -237,7 +239,7 @@ let publishRoundDiagnostics = function publishRoundDiagnostics(
 		driver: ctx.identity,
 		addedCount: added.length,
 		removedCount: retired.length,
-		totalCount: result.endpoints.length,
+		totalCount: endpoints.length,
 		duration: Date.now() - ctx.roundStart,
 		selfLocation: result.selfLocation,
 		piles: pileRoster(result.pileStates),
@@ -461,6 +463,10 @@ export class EndpointPool implements Disposable {
 		return this.#materialize(ref)
 	}
 
+	reportNodeShutdown(nodeId: bigint): void {
+		this.#machine.dispatch({ type: 'endpoints.node_shutdown', nodeId })
+	}
+
 	// Move a node out of active rotation after a transport failure. Fire-and-forget:
 	// enqueue-only, handled async off the hot path. Callers penalize only on
 	// pessimizable (non-cancel transport) errors.
@@ -645,8 +651,16 @@ export class EndpointPool implements Disposable {
 					this.#publishFallbackTransition()
 					break
 				case 'endpoints.added':
+					break
 				case 'endpoints.retired':
-					// Published within the discovery span by publishRoundDiagnostics.
+					// Discovery retirements are published inside the discovery span.
+					if (out.reason === 'node_shutdown') {
+						driverChannels.connectionRetired.publish({
+							driver: env.identity,
+							...toEndpointInfo(out),
+							reason: out.reason,
+						})
+					}
 					break
 				case 'endpoints.removed':
 					driverChannels.connectionRemoved.publish({

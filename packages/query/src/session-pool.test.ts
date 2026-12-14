@@ -13,13 +13,13 @@ import { YDBError } from '@ydbjs/error'
 import { Server } from '@ydbjs/grpc'
 
 import { Session } from './session.ts'
-import { SessionLease, SessionPool } from './session-pool.ts'
+import { SessionPool } from './session-pool.ts'
 
 // This file is deliberately narrow: only scenarios that need server-side
 // fault injection (killing a session's attach stream mid-flight, holding
 // CreateSession open to race pool.close(), forcing a bad first attach
 // message) — none of that is triggerable on demand against a real YDB
-// instance. Golden-path SessionPool/Session/SessionLease behavior (LIFO
+// instance. Golden-path SessionPool and Session behavior (LIFO
 // reuse, warm-up, claim lifecycle, wait-queue capacity) lives in
 // ../tests/session-pool.test.ts against real YDB instead.
 
@@ -128,7 +128,7 @@ test('eviction of a busy session pumps a fresh one to the oldest waiter', async 
 	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	let held = await pool.acquire()
-	let heldId = held.id
+	let heldId = held.session.id
 	let waiter = pool.acquire()
 
 	// Server kills the in-use session's attach stream — monitor catches it,
@@ -136,7 +136,7 @@ test('eviction of a busy session pumps a fresh one to the oldest waiter', async 
 	srv.breakSession(heldId)
 
 	let replacement = await waiter
-	expect(replacement.id).not.toBe(heldId)
+	expect(replacement.session.id).not.toBe(heldId)
 	expect(srv.createCount).toBe(2)
 
 	held[Symbol.dispose]() // no-op: session already broken
@@ -166,23 +166,17 @@ test('close() during in-flight create does not hang and rejects the pending acqu
 	expect(result.ok).toBe(false)
 })
 
-test('lease.signal is lease-scoped — ghost subscribers do not accumulate', async () => {
+test('a session failure only cancels the current lease', async (tc) => {
 	using srv = await startQueryServer()
 	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
-	let lease = await pool.acquire()
-	let capturedSignal = lease.signal
-	let id = lease.id
-	lease[Symbol.dispose]()
-
-	// Break the session AFTER the lease is disposed. A naive implementation
-	// that exposes session.signal directly would abort this signal too —
-	// that's how 1000 concurrent queries on a hot session would leave
-	// 1000 ghost subscribers behind.
-	srv.breakSession(id)
-	await new Promise((r) => setTimeout(r, 50))
-
-	expect(capturedSignal.aborted).toBe(false)
+	let first = await pool.acquire(tc.signal)
+	first[Symbol.dispose]()
+	using second = await pool.acquire(tc.signal)
+	expect(second.session).toBe(first.session)
+	srv.breakSession(second.session.id)
+	await expect.poll(() => second.signal.aborted).toBe(true)
+	expect(first.signal.aborted).toBe(false)
 })
 
 test('Session.open deletes the server-side session when attach first message is bad', async () => {
@@ -249,8 +243,8 @@ test('hands a warming session to a waiter when warm-up holds all capacity', asyn
 
 	release()
 
-	let lease = await acquired
-	expect(lease).toBeInstanceOf(SessionLease)
+	using lease = await acquired
+	expect(srv.attachCalls).toContain(lease.session.id)
 	expect(pool.stats.waiting).toBe(0)
 	// Two creates total — the waiter received a warm-up session via
 	// #growAndPark's handoff path, no extra grow was issued.

@@ -726,3 +726,27 @@ test('keeps a retired connection while its GOAWAY session drains a live RPC', as
 	await settle()
 	expect(connections.byNode(2n)!.closed).toBe(true)
 })
+
+test('node shutdown retires once, preserves affinity and recovers only through discovery', async (tc) => {
+	using h = setup([endpoint(1)])
+	await h.pool.ready(tc.signal)
+	using retired = capture('ydb:driver.connection.retired')
+	let bound = h.pool.acquire(1n)
+	h.pool.forceRediscovery()
+	h.pool.penalize(1n)
+	h.pool.reportNodeShutdown(1n)
+	h.pool.reportNodeShutdown(1n)
+	h.pool.recover(1n)
+	await settle()
+
+	expect(h.pool.acquire(1n)).toBe(bound)
+	expect(h.connections.byNode(1n)?.closed).toBe(false)
+	expect(() => h.pool.acquire()).toThrow(EndpointsUnavailableError)
+	expect(retired.events).toEqual([
+		expect.objectContaining({ nodeId: 1n, reason: 'node_shutdown' }),
+	])
+
+	h.pool.forceRediscovery()
+	await settle()
+	expect(h.pool.acquire()).toBe(bound)
+})

@@ -109,7 +109,7 @@ export type EndpointsCtx = {
 	pinned: Map<bigint, EndpointEntry & { references: number }>
 
 	attempts: number
-	roundInFlight: boolean
+	roundInFlight: { shutdown: Set<bigint> } | undefined
 
 	selfLocation: string
 	// Empty ⇒ the cluster is not in bridge mode ⇒ the pile filter is identity.
@@ -129,7 +129,7 @@ export let createEndpointsCtx = function createEndpointsCtx(config?: {
 		byNodeId: new Map(),
 		pinned: new Map(),
 		attempts: 0,
-		roundInFlight: false,
+		roundInFlight: undefined,
 		selfLocation: '',
 		pileStates: [],
 		config: {
@@ -161,6 +161,7 @@ export type EndpointsEvent =
 			pileStates: PileState[]
 	  }
 	| { type: 'endpoints.discovery.round_failed'; error: unknown; retryable: boolean }
+	| { type: 'endpoints.node_shutdown'; nodeId: bigint }
 	// Per-RPC outcomes (the only per-RPC dispatch; cheap enqueue).
 	| { type: 'endpoints.rpc_failed'; nodeId: bigint }
 	| { type: 'endpoints.rpc_ok'; nodeId: bigint }
@@ -230,14 +231,7 @@ export type EndpointsOutput =
 			location: string
 			pile: string
 	  }
-	| {
-			type: 'endpoints.retired'
-			nodeId: bigint
-			address: string
-			location: string
-			pile: string
-			reason: 'stale_active' | 'stale_pessimized'
-	  }
+	| ({ type: 'endpoints.retired' } & RetiredInfo)
 	| {
 			type: 'endpoints.removed'
 			nodeId: bigint
@@ -304,7 +298,26 @@ let ignored = function ignored(): void {
 	// Unhandled (state, event) pair — no-op. Kept explicit for the table.
 }
 
-export type RetiredInfo = EndpointInfoLite & { reason: 'stale_active' | 'stale_pessimized' }
+export type RetiredInfo = EndpointInfoLite & {
+	reason: 'stale_active' | 'stale_pessimized' | 'node_shutdown'
+}
+
+function retire(
+	entry: EndpointEntry,
+	reason: RetiredInfo['reason'],
+	runtime: EndpointsTransitionRuntime
+): EndpointsEffect {
+	entry.subState = 'retired'
+	runtime.emit({
+		type: 'endpoints.retired',
+		nodeId: entry.nodeId,
+		address: entry.address,
+		location: entry.location,
+		pile: entry.bridgePileName,
+		reason,
+	})
+	return { type: 'endpoints.effect.retire_channel', nodeId: entry.nodeId }
+}
 
 export type RoundDiff = {
 	// New OR revived (a retired node reappearing) — both reported as `added` so
@@ -312,6 +325,20 @@ export type RoundDiff = {
 	added: EndpointInfoLite[]
 	// Vanished from discovery while still active/pessimized — reported as `retired`.
 	retired: RetiredInfo[]
+}
+
+function startRound(ctx: EndpointsCtx): EndpointsEffect {
+	ctx.roundInFlight = { shutdown: new Set() }
+	return { type: 'endpoints.effect.run_discovery_round' }
+}
+
+// A discovery request already in flight cannot confirm recovery from a later shutdown.
+export function roundEndpoints(
+	ctx: EndpointsCtx,
+	endpoints: DiscoveredEndpoint[]
+): DiscoveredEndpoint[] {
+	let shutdown = ctx.roundInFlight?.shutdown
+	return shutdown?.size ? endpoints.filter((ep) => !shutdown.has(ep.nodeId)) : endpoints
 }
 
 // The single source of the round-diff rule. Shared by `applyRound` (which emits
@@ -366,7 +393,7 @@ let rejectEmptyRound = function rejectEmptyRound(
 	runtime: EndpointsTransitionRuntime
 ): Result {
 	ctx.attempts += 1
-	ctx.roundInFlight = false
+	ctx.roundInFlight = undefined
 	runtime.emit({
 		type: 'endpoints.discovery_failed',
 		error: new Error('discovery returned no endpoints'),
@@ -389,6 +416,7 @@ let applyRound = function applyRound(
 	pileStates: PileState[],
 	runtime: EndpointsTransitionRuntime
 ): EndpointsEffect[] {
+	endpoints = roundEndpoints(ctx, endpoints)
 	let { added, retired } = computeRoundDiff(ctx.byNodeId, endpoints)
 	let effects: EndpointsEffect[] = []
 
@@ -441,12 +469,6 @@ let applyRound = function applyRound(
 		}
 	}
 
-	// Retire the vanished endpoints from the diff. Channel stays open to drain.
-	for (let r of retired) {
-		ctx.byNodeId.get(r.nodeId)!.subState = 'retired'
-		effects.push({ type: 'endpoints.effect.retire_channel', nodeId: r.nodeId })
-	}
-
 	// Emit the add/retire outputs from the single-sourced diff.
 	for (let a of added) {
 		runtime.emit({
@@ -458,20 +480,13 @@ let applyRound = function applyRound(
 		})
 	}
 	for (let r of retired) {
-		runtime.emit({
-			type: 'endpoints.retired',
-			nodeId: r.nodeId,
-			address: r.address,
-			location: r.location,
-			pile: r.pile,
-			reason: r.reason,
-		})
+		effects.push(retire(ctx.byNodeId.get(r.nodeId)!, r.reason, runtime))
 	}
 
 	ctx.selfLocation = selfLocation
 	ctx.pileStates = pileStates
 	ctx.attempts = 0
-	ctx.roundInFlight = false
+	ctx.roundInFlight = undefined
 
 	rebuild(ctx, runtime)
 	runtime.emit({
@@ -523,7 +538,7 @@ let terminate = function terminate(
 
 	ctx.byNodeId.clear()
 	ctx.pinned.clear()
-	ctx.roundInFlight = false
+	ctx.roundInFlight = undefined
 
 	return {
 		state: 'closed',
@@ -622,10 +637,9 @@ export let endpointsTransition = function endpointsTransition(
 		case 'idle':
 			switch (event.type) {
 				case 'endpoints.discovery.start':
-					ctx.roundInFlight = true
 					return {
 						state: 'discovering',
-						effects: [{ type: 'endpoints.effect.run_discovery_round' }],
+						effects: [startRound(ctx)],
 					}
 				case 'endpoints.pin':
 					return applyPin(ctx, event, runtime)
@@ -654,7 +668,7 @@ export let endpointsTransition = function endpointsTransition(
 				}
 				case 'endpoints.discovery.round_failed': {
 					ctx.attempts += 1
-					ctx.roundInFlight = false
+					ctx.roundInFlight = undefined
 					runtime.emit({
 						type: 'endpoints.discovery_failed',
 						error: event.error,
@@ -671,8 +685,7 @@ export let endpointsTransition = function endpointsTransition(
 					}
 				}
 				case 'endpoints.timer.discovery_backoff':
-					ctx.roundInFlight = true
-					return { effects: [{ type: 'endpoints.effect.run_discovery_round' }] }
+					return { effects: [startRound(ctx)] }
 				case 'endpoints.pin':
 					return applyPin(ctx, event, runtime)
 				default:
@@ -704,7 +717,7 @@ export let endpointsTransition = function endpointsTransition(
 					// Background failure is never terminal — keep serving the last
 					// snapshot; the interval/backoff retries.
 					ctx.attempts += 1
-					ctx.roundInFlight = false
+					ctx.roundInFlight = undefined
 					runtime.emit({
 						type: 'endpoints.discovery_failed',
 						error: event.error,
@@ -720,13 +733,21 @@ export let endpointsTransition = function endpointsTransition(
 				case 'endpoints.timer.discovery_interval':
 				case 'endpoints.timer.discovery_backoff':
 					if (ctx.roundInFlight) return ignored()
-					ctx.roundInFlight = true
 					return {
 						effects: [
 							{ type: 'endpoints.effect.timer.clear', which: 'discovery_backoff' },
-							{ type: 'endpoints.effect.run_discovery_round' },
+							startRound(ctx),
 						],
 					}
+				case 'endpoints.node_shutdown': {
+					ctx.roundInFlight?.shutdown.add(event.nodeId)
+					let entry = ctx.byNodeId.get(event.nodeId)
+					if (!entry || entry.subState === 'retired') return ignored()
+					// A successful RPC on a draining node must not put it back in rotation.
+					let effect = retire(entry, 'node_shutdown', runtime)
+					rebuild(ctx, runtime)
+					return { state: healthState(ctx), effects: [effect] }
+				}
 				case 'endpoints.rpc_failed': {
 					let entry = ctx.byNodeId.get(event.nodeId)
 					if (entry === undefined || entry.subState !== 'active') return ignored()
@@ -742,7 +763,6 @@ export let endpointsTransition = function endpointsTransition(
 					// Cross into degraded and force a round when too many are down.
 					let next = healthState(ctx)
 					if (next === 'degraded' && !ctx.roundInFlight) {
-						ctx.roundInFlight = true
 						return {
 							state: 'degraded',
 							effects: [
@@ -750,7 +770,7 @@ export let endpointsTransition = function endpointsTransition(
 									type: 'endpoints.effect.timer.clear',
 									which: 'discovery_backoff',
 								},
-								{ type: 'endpoints.effect.run_discovery_round' },
+								startRound(ctx),
 							],
 						}
 					}

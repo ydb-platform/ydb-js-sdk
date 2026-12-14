@@ -52,6 +52,7 @@ Global guard: `endpoints.close` from any non-terminal state → `closed` (immedi
 | ready/degraded | round_succeeded (0 endpoints)                    | —                | rejected — keep last snapshot/registry, arm backoff             |
 | ready/degraded | round_failed                                     | ready/degraded   | background failure is **never** terminal; arm backoff           |
 | ready/degraded | discovery.force / timer.interval / timer.backoff | —                | single-flight (dropped while a round is in flight)              |
+| ready/degraded | node_shutdown                                    | ready / degraded | retire the node and preserve affinity for bound calls           |
 | ready/degraded | rpc_failed                                       | ready / degraded | ban active→pessimized; force a round if `>threshold` pessimized |
 | ready/degraded | rpc_ok                                           | ready / degraded | optimistic un-ban pessimized→active                             |
 | ready/degraded | timer.idle_sweep                                 | —                | emit idle_sweep effect                                          |
@@ -114,8 +115,11 @@ hard-pin, and the pile-relaxed last-resort tiers still route if every pile is un
 
 ### Retired-connection lifecycle (churn-avoidance)
 
-A connection dropped from discovery is **not** torn down while it works: live streams
-drain on it and a brief flap does not close it. New RPCs are simply not routed there.
+The driver retires a connection when its endpoint disappears from discovery or Query Service reports `node_shutdown` on `AttachSession`.
+Query reports the node ID from `CreateSession` because a different node can proxy the attach stream.
+Retirement excludes the node from all balancing tiers and preserves the channel for calls with node affinity.
+After a shutdown hint, only a discovery round started after the hint can put the node back in rotation.
+A successful RPC can still complete on the draining node and carries no information about its readiness for new sessions.
 The `idle_sweep` effect keeps retired connections while they are ready or have calls in flight, removes closed connections immediately, and reaps other states after `retiredGraceMs` from retirement. A returning node reuses the same connection; another retirement starts a new grace interval. Still-discovered connections are never proactively closed. The transport retires HTTP/2 sessions after GOAWAY while allowing accepted calls to finish.
 
 ### Direct topic IO

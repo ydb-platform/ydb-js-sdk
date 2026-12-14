@@ -158,7 +158,7 @@ test('publishes ydb:query.session.closed with reason=stream_closed when the serv
 	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
 
 	let lease = await pool.acquire()
-	let sessionId = lease.id
+	let sessionId = lease.session.id
 	lease[Symbol.dispose]()
 
 	using closed = collect('ydb:query.session.closed')
@@ -256,7 +256,7 @@ test('traces tracing:ydb:query.session.delete with reason=pool_close on pool.clo
 	await using p = new SessionPool(srv.driver, { maxSize: 1 })
 
 	let lease = await p.acquire()
-	let sessionId = lease.id
+	let sessionId = lease.session.id
 	lease[Symbol.dispose]()
 
 	using trace = collectTrace('tracing:ydb:query.session.delete')

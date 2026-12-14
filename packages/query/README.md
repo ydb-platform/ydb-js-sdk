@@ -415,7 +415,20 @@ Every payload starts with a `driver: DriverIdentity` field (defined in `@ydbjs/c
 | `ydb:query.session.waiter.enqueued` | publish | _(none)_ — a caller started waiting because the pool is saturated           |
 | `ydb:query.session.waiter.dequeued` | publish | _(none)_ — waiter resolved, rejected, or was aborted                        |
 
-`reason` (`SessionCloseReason`) is one of: `'pool_close'` (pool tear-down), `'attach_failed'` (initial AttachStream rejected — session never lived), `'stream_closed'` (attach stream ended cleanly, e.g. server-side TTL), `'stream_error'` (attach stream errored mid-flight), or `'invalidated'` (the SDK retired a session after a fatal status or interrupted query). Invalidating a session closes Attach rather than issuing DeleteSession, so it emits `session.closed` without a `session.delete` RPC trace.
+The session close reason identifies which side ended the session.
+
+- `pool_close` — the pool is shutting down.
+- `attach_failed` — the initial attach failed before the pool could use the session.
+- `stream_closed` — the attach stream ended cleanly without a shutdown hint.
+- `stream_error` — the attach stream failed.
+- `invalidated` — a fatal status or interrupted query made the session unsafe to reuse.
+- `session_shutdown` — the server is shutting down this session.
+- `node_shutdown` — the server is shutting down the node that owns this session.
+
+After either shutdown hint, the SDK waits for the outstanding RPC to finish and rejects new statements and commits on that session.
+The server may still cancel the RPC at its shutdown deadline.
+With discovery enabled, a node shutdown also excludes the node from balancing until a subsequent discovery round advertises it again.
+Invalidation and server shutdown emit `session.closed` without a `session.delete` RPC trace.
 
 `pool.opened.minSize` reports the best-effort warm-up target. A failed background creation does not start an unbounded retry loop; queued operations continue to drive session creation within the pool limit.
 
