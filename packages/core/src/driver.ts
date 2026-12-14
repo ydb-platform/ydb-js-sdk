@@ -115,7 +115,7 @@ export type DriverOptions = {
 	 */
 	'ydb.sdk.prefer_primary_pile'?: boolean
 	/**
-	 * Fraction of pessimized nodes (0..1) that forces an early rediscovery round.
+	 * Trigger early discovery when the fraction of pessimized nodes reaches this threshold (0..1].
 	 * @default 0.5
 	 */
 	'ydb.sdk.discovery_degraded_threshold'?: number

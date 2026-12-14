@@ -213,6 +213,7 @@ let publishRoundDiagnostics = function publishRoundDiagnostics(
 	result: DiscoveryResult
 ): void {
 	let endpoints = roundEndpoints(ctx, result.endpoints)
+	if (endpoints.length === 0) return
 	let { added, retired } = computeRoundDiff(ctx.byNodeId, endpoints)
 
 	for (let a of added) {
@@ -292,12 +293,7 @@ let effects = {
 				let result = await discoveryCh.tracePromise(
 					async () => {
 						let r = await ctx.listEndpoints(link.signal)
-						// An empty result is rejected by the FSM (retryable failure)
-						// in every state — publishing added/retired/completed for a
-						// round that never applies would lie to subscribers.
-						if (!ctx.ac.signal.aborted && r.endpoints.length > 0) {
-							publishRoundDiagnostics(ctx, r)
-						}
+						if (!ctx.ac.signal.aborted) publishRoundDiagnostics(ctx, r)
 						return r
 					},
 					{ driver: ctx.identity }

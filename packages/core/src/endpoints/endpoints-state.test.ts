@@ -223,13 +223,76 @@ test('discovery blanket-un-bans a pessimized node', () => {
 	expect(outputs(h, 'endpoints.unpessimized')).toHaveLength(1)
 })
 
-test('crossing the degraded threshold forces a rediscovery round', () => {
-	let h = toReady([ep(1), ep(2)]) // 2 active, threshold 0.5
-	step(h, { type: 'endpoints.rpc_failed', nodeId: 1n }) // 1/2 pessimized == 0.5, not > 0.5
+test.for(['endpoints.rpc_failed', 'endpoints.node_shutdown'] as const)(
+	'%s forces one discovery at exactly half pessimized',
+	(type) => {
+		let h = toReady(
+			type === 'endpoints.rpc_failed' ? [ep(1), ep(2), ep(3), ep(4)] : [ep(1), ep(2), ep(3)]
+		)
+		step(h, { type: 'endpoints.rpc_failed', nodeId: 1n })
+		expect(h.state).toBe('ready')
+		expect(h.effects).toEqual([])
+
+		step(h, { type, nodeId: 2n })
+		expect(h.state).toBe('degraded')
+		expect(effectTypes(h)).toContain('endpoints.effect.run_discovery_round')
+		step(h, { type: 'endpoints.rpc_failed', nodeId: 3n })
+		expect(effectTypes(h)).not.toContain('endpoints.effect.run_discovery_round')
+	}
+)
+
+test('a threshold of one forces discovery when the last active node is pessimized', () => {
+	let h = toReady([ep(1), ep(2)])
+	h.ctx.config.degradedThreshold = 1
+	step(h, { type: 'endpoints.rpc_failed', nodeId: 1n })
 	expect(h.state).toBe('ready')
-	step(h, { type: 'endpoints.rpc_failed', nodeId: 2n }) // 2/2 == 1.0 > 0.5
+	step(h, { type: 'endpoints.rpc_failed', nodeId: 2n })
 	expect(h.state).toBe('degraded')
 	expect(effectTypes(h)).toContain('endpoints.effect.run_discovery_round')
+})
+
+test('shutdown of the last routable node schedules one backoff even with a direct pin', () => {
+	let h = toReady([ep(1)])
+	step(h, pinEv(9n))
+	step(h, { type: 'endpoints.node_shutdown', nodeId: 1n })
+	expect(h.state).toBe('degraded')
+	expect(h.effects).toEqual([
+		{ type: 'endpoints.effect.retire_channel', nodeId: 1n },
+		{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' },
+	])
+	step(h, { type: 'endpoints.node_shutdown', nodeId: 1n })
+	expect(h.effects).toEqual([])
+})
+
+test('a pending discovery retry is not bypassed or postponed by more endpoint losses', () => {
+	let h = toReady([ep(1), ep(2)])
+	step(h, { type: 'endpoints.discovery.force' })
+	step(h, round([]))
+	expect(h.effects).toEqual([
+		{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' },
+	])
+	step(h, { type: 'endpoints.rpc_failed', nodeId: 1n })
+	expect(h.state).toBe('degraded')
+	expect(h.effects).toEqual([])
+	step(h, { type: 'endpoints.node_shutdown', nodeId: 1n })
+	step(h, { type: 'endpoints.node_shutdown', nodeId: 2n })
+	expect(h.effects).toEqual([{ type: 'endpoints.effect.retire_channel', nodeId: 2n }])
+	step(h, { type: 'endpoints.timer.discovery_backoff' })
+	expect(effectTypes(h)).toContain('endpoints.effect.run_discovery_round')
+})
+
+test('shutdown during discovery accepts a replacement without scheduling another round', () => {
+	let h = toReady([ep(1)])
+	step(h, { type: 'endpoints.discovery.force' })
+	step(h, { type: 'endpoints.node_shutdown', nodeId: 1n })
+	expect(h.effects).toEqual([{ type: 'endpoints.effect.retire_channel', nodeId: 1n }])
+	step(h, round([ep(1), ep(2)]))
+	expect(h.state).toBe('ready')
+	expect(h.ctx.byNodeId.get(1n)?.subState).toBe('retired')
+	expect(h.ctx.byNodeId.get(2n)?.subState).toBe('active')
+	expect(h.effects).toEqual([
+		{ type: 'endpoints.effect.timer.schedule', which: 'discovery_interval' },
+	])
 })
 
 // ── idle sweep + retired close ───────────────────────────────────────────────
@@ -452,6 +515,8 @@ test('rpc_ok on the last pessimized node returns degraded to ready', () => {
 	step(h, { type: 'endpoints.rpc_failed', nodeId: 2n })
 	expect(h.state).toBe('degraded')
 	step(h, { type: 'endpoints.rpc_ok', nodeId: 1n })
+	expect(h.state).toBe('degraded')
+	step(h, { type: 'endpoints.rpc_ok', nodeId: 2n })
 	expect(h.state).toBe('ready')
 })
 
