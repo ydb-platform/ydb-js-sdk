@@ -146,6 +146,8 @@ function normalizeMetadata(input: Metadata = {}): Record<string, Metadata[string
 }
 
 export const kRegisterLibrary: unique symbol = Symbol('ydbjs.core.registerLibrary')
+// The application and Query can resolve different copies of core.
+export const kReportNodeShutdown: unique symbol = Symbol.for('ydbjs.core.reportNodeShutdown')
 
 let defaultOptions: DriverOptions = {
 	'ydb.sdk.ready_timeout_ms': 30_000,
@@ -453,6 +455,12 @@ export class Driver implements Disposable {
 		if (this.#libraries.has(entry)) return
 		this.#libraries.add(entry)
 		this.#buildInfo = `${this.#buildInfo};${entry}`
+	}
+
+	[kReportNodeShutdown](nodeId: bigint): void {
+		if (nodeId === 0n) return
+
+		this.#endpoints?.pool.reportNodeShutdown(nodeId)
 	}
 
 	#prepareMetadata = async (

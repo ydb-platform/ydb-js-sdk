@@ -98,7 +98,7 @@ test('start moves idle to discovering and runs a round', () => {
 	step(h, { type: 'endpoints.discovery.start' })
 	expect(h.state).toBe('discovering')
 	expect(effectTypes(h)).toContain('endpoints.effect.run_discovery_round')
-	expect(h.ctx.roundInFlight).toBe(true)
+	expect(h.ctx.roundInFlight).toBeDefined()
 })
 
 test('first successful round becomes ready and emits ready once', () => {
@@ -466,7 +466,7 @@ test('a clean round returns degraded to ready', () => {
 
 test('force is dropped while a round is already in flight', () => {
 	let h = toReady([ep(1)])
-	h.ctx.roundInFlight = true
+	step(h, { type: 'endpoints.discovery.force' })
 	step(h, { type: 'endpoints.discovery.force' })
 	expect(effectTypes(h)).not.toContain('endpoints.effect.run_discovery_round')
 })
@@ -475,7 +475,7 @@ test('force runs a round when idle', () => {
 	let h = toReady([ep(1)])
 	step(h, { type: 'endpoints.discovery.force' })
 	expect(effectTypes(h)).toContain('endpoints.effect.run_discovery_round')
-	expect(h.ctx.roundInFlight).toBe(true)
+	expect(h.ctx.roundInFlight).toBeDefined()
 })
 
 // ── re-pin ─────────────────────────────────────────────────────────────────

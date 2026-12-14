@@ -3,7 +3,7 @@ import { tracingChannel } from 'node:diagnostics_channel'
 import { linkSignals } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { QueryServiceDefinition, type SessionState } from '@ydbjs/api/query'
-import type { Driver, DriverIdentity } from '@ydbjs/core'
+import { type Driver, type DriverIdentity, kReportNodeShutdown } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 
@@ -13,7 +13,9 @@ import { YDBError } from '@ydbjs/error'
  *
  *   - 'pool_close'    — pool is tearing down; we tell the server.
  *   - 'attach_failed' — initial AttachStream rejected; session never lived.
- *   - 'stream_closed' — attach stream ended cleanly (server-side timeout / drain).
+ *   - 'stream_closed' — attach stream ended without a shutdown hint.
+ *   - 'session_shutdown' — the server is draining this session.
+ *   - 'node_shutdown' — the server is draining its node.
  *   - 'stream_error' — attach stream errored mid-flight.
  *   - 'invalidated' — an interrupted query left the session unsafe to reuse.
  *
@@ -25,6 +27,8 @@ export type SessionCloseReason =
 	| 'pool_close'
 	| 'attach_failed'
 	| 'stream_closed'
+	| 'session_shutdown'
+	| 'node_shutdown'
 	| 'stream_error'
 	| 'invalidated'
 
@@ -73,28 +77,86 @@ export class SessionBusyError extends Error {
 	}
 }
 
-export class Session {
+type Lease<T> = Disposable & {
+	readonly session: T
+	readonly signal: AbortSignal
+}
+
+abstract class SessionLock {
 	readonly id: string
+	onUnavailable: ((error: SessionAbortedError) => void) | undefined
+	#lease: AbortController | undefined
+	#claim: Disposable | undefined
+	#closeError: SessionAbortedError | undefined
+
+	protected constructor(id: string) {
+		this.id = id
+	}
+
+	get alive(): boolean {
+		return !this.#closeError
+	}
+
+	assertUsable(): void {
+		if (this.#closeError) throw this.#closeError
+	}
+
+	lease(release: () => void): Lease<this> {
+		this.assertUsable()
+		if (this.#lease) throw new Error(`Session ${this.id} is already leased.`)
+		let owner = new AbortController()
+		this.#lease = owner
+		return {
+			session: this,
+			signal: owner.signal,
+			[Symbol.dispose]: () => {
+				if (this.#lease !== owner) return
+				this.#lease = undefined
+				release()
+			},
+		}
+	}
+
+	// One lease can execute several statements, but only one at a time.
+	claim(): Disposable {
+		this.assertUsable()
+		if (this.#claim) throw new SessionBusyError(this.id)
+		let claim = {
+			[Symbol.dispose]: () => {
+				if (this.#claim === claim) this.#claim = undefined
+			},
+		}
+		this.#claim = claim
+		return claim
+	}
+
+	protected markUnavailable(reason: SessionCloseReason): void {
+		if (this.#closeError) return
+		this.#closeError = new SessionAbortedError(this.id, reason)
+		this.onUnavailable?.(this.#closeError)
+	}
+
+	protected abort(reason: SessionCloseReason): void {
+		this.markUnavailable(reason)
+		this.#lease?.abort(this.#closeError)
+	}
+}
+
+export class Session extends SessionLock {
 	readonly nodeId: bigint
 	readonly createdAt: number = Date.now()
 	lastUsedAt: number = Date.now()
 
 	#driver: Driver
 	#encodedId: Uint8Array | undefined
-	#life = new AbortController()
 	#attach = new AbortController()
 	#closing = false
 	#deleting = new AbortController()
 	#closed: Promise<void> | undefined
-	#closeReason: SessionCloseReason | undefined
-	// In-flight RPCs on this session. YDB sessions are single-threaded, so
-	// this counter must never exceed 1. `claim()` throws SessionBusyError on
-	// the second concurrent caller.
-	#inflight = 0
 
 	private constructor(driver: Driver, id: string, nodeId: bigint) {
+		super(id)
 		this.#driver = driver
-		this.id = id
 		this.nodeId = nodeId
 	}
 
@@ -104,48 +166,6 @@ export class Session {
 		})
 
 		return this.#encodedId
-	}
-
-	/** Fires as soon as the session is known unusable. Stays aborted forever after. */
-	get signal(): AbortSignal {
-		return this.#life.signal
-	}
-
-	get alive(): boolean {
-		return !this.#life.signal.aborted
-	}
-
-	/**
-	 * The reason this session was closed, set by `#markBroken` (stream monitor
-	 * or pool tear-down). Stays `undefined` while the session is alive.
-	 * Pool subscribers read it from the eviction listener so the published
-	 * `session.closed` event reflects the underlying cause, not the pool's
-	 * view of it.
-	 */
-	get closeReason(): SessionCloseReason | undefined {
-		return this.#closeReason
-	}
-
-	/**
-	 * Mark the session as serving an RPC. Throws SessionBusyError if another
-	 * RPC is already in flight on this session. The returned `Disposable`
-	 * releases the slot on dispose; pair every `claim()` with `using` or an
-	 * explicit dispose.
-	 */
-	claim(): Disposable {
-		this.#life.signal.throwIfAborted()
-		if (this.#inflight > 0) {
-			throw new SessionBusyError(this.id)
-		}
-		this.#inflight++
-		let released = false
-		return {
-			[Symbol.dispose]: () => {
-				if (released) return
-				released = true
-				this.#inflight = Math.max(0, this.#inflight - 1)
-			},
-		}
 	}
 
 	/**
@@ -229,18 +249,21 @@ export class Session {
 					reason = 'stream_error'
 					break
 				}
+				let hint = msg.sessionHint.case
+				if (hint !== 'nodeShutdown' && hint !== 'sessionShutdown') continue
+				if (hint === 'nodeShutdown') this.#driver[kReportNodeShutdown]?.(this.nodeId)
+				// ydbd ends AttachSession before the outstanding RPC has its result.
+				this.markUnavailable(hint === 'nodeShutdown' ? 'node_shutdown' : 'session_shutdown')
 			}
 		} catch {
 			reason = 'stream_error'
 		} finally {
-			this.#markBroken(reason)
+			if (this.alive) this.#markBroken(reason)
 		}
 	}
 
 	#markBroken(reason: SessionCloseReason): void {
-		if (this.#life.signal.aborted) return
-		this.#closeReason = reason
-		this.#life.abort(new SessionAbortedError(this.id, reason))
+		this.abort(reason)
 		this.#attach.abort()
 		dbg.log('session %s marked broken (%s)', this.id, reason)
 	}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 
 import { expect, test } from 'vitest'
 
+import { SessionAbortedError } from './session.ts'
 import {
 	type PoolCommand,
 	type PoolContext,
@@ -34,11 +35,9 @@ function assertPoolInvariants(context: PoolContext, state: PoolState, maxSize: n
 	}
 
 	for (let [session, slot] of context.sessions) {
-		if (slot === 'leased') {
+		if (slot === 'leased' || (typeof slot === 'object' && 'draining' in slot)) {
 			assert.ok(context.leases.has(session))
-		}
-
-		if (typeof slot === 'object') {
+		} else if (typeof slot === 'object') {
 			assert.deepEqual(context.requests.get(slot.request), { session })
 		}
 	}
@@ -198,13 +197,85 @@ test('cancellation after dequeue keeps the create owned until its completion', (
 	expect(pool.context.requests.get(2)).toEqual({ creation: 2 })
 })
 
+test.for(['session_shutdown', 'node_shutdown'] as const)(
+	'%s reserves capacity until release and replaces the session for the oldest waiter',
+	(reason) => {
+		let pool = createPoolModel()
+		pool.send({ type: 'acquire', request: 0 })
+		pool.send({ type: 'created', creation: 0 })
+		pool.send({ type: 'accept', request: 0 })
+		pool.send({ type: 'acquire', request: 1 })
+
+		let shutdown = pool.send({
+			type: 'unavailable',
+			session: 0,
+			error: new SessionAbortedError('old', reason),
+		})
+		expect(shutdown.commands).toEqual([])
+		expect(pool.context.sessions.get(0)).toEqual({ draining: reason })
+		expect([...pool.context.waiters]).toEqual([1])
+
+		let released = pool.send({ type: 'release', session: 0, serverId: 'old', nodeId: 1n })
+		expect(released.commands).toEqual([
+			{ type: 'released', serverId: 'old', nodeId: 1n },
+			{ type: 'retire', session: 0, mode: 'forget', reason, announce: true },
+			{ type: 'dequeued', request: 1 },
+			{ type: 'create', creation: 1, request: 1 },
+		])
+		expect(pool.context.sessions.size).toBe(0)
+	}
+)
+
+test('shutdown during handoff rejects the offer before a late accept and refills the pool', () => {
+	let pool = createPoolModel({ minSize: 1 })
+	pool.send({ type: 'created', creation: 0 })
+	pool.send({ type: 'acquire', request: 0 })
+	let error = new SessionAbortedError('old', 'session_shutdown')
+	let shutdown = pool.send({ type: 'unavailable', session: 0, error })
+	expect(shutdown.commands).toEqual([
+		{ type: 'reject', request: 0, error },
+		{ type: 'retire', session: 0, mode: 'forget', reason: error.reason, announce: true },
+		{ type: 'create', creation: 1, request: undefined },
+	])
+	expect(pool.send({ type: 'accept', request: 0 }).commands).toEqual([])
+})
+
+test.for(['close', 'destroy'] as const)(
+	'%s preserves a pending server shutdown without a delete RPC',
+	(type) => {
+		let pool = createPoolModel()
+		pool.send({ type: 'acquire', request: 0 })
+		pool.send({ type: 'created', creation: 0 })
+		pool.send({ type: 'accept', request: 0 })
+		let error = new SessionAbortedError('old', 'node_shutdown')
+		pool.send({ type: 'unavailable', session: 0, error })
+
+		let stopped = pool.send({ type })
+		expect(stopped.commands).toContainEqual({
+			type: 'retire',
+			session: 0,
+			mode: 'destroy',
+			reason: error.reason,
+			announce: true,
+		})
+		expect(stopped.final).toBe(false)
+		let released = pool.send({ type: 'release', session: 0, serverId: 'old', nodeId: 1n })
+		expect(released.commands).toEqual([{ type: 'released', serverId: 'old', nodeId: 1n }])
+		expect(released.final).toBe(true)
+	}
+)
+
 test('session loss replaces live capacity but a late lease release cannot lend the replacement twice', () => {
 	let pool = createPoolModel()
 	pool.send({ type: 'acquire', request: 0 })
 	pool.send({ type: 'created', creation: 0 })
 	pool.send({ type: 'accept', request: 0 })
 	pool.send({ type: 'acquire', request: 1 })
-	pool.send({ type: 'lost', session: 0, reason: 'stream_error', error: new Error('lost') })
+	pool.send({
+		type: 'unavailable',
+		session: 0,
+		error: new SessionAbortedError('old', 'stream_error'),
+	})
 	pool.send({ type: 'created', creation: 1 })
 	pool.send({ type: 'accept', request: 1 })
 

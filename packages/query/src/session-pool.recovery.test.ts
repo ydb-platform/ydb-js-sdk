@@ -113,7 +113,7 @@ test('a failed session creation gives queued acquisition the freed capacity', as
 	replacement.resolve(StatusIds_StatusCode.SUCCESS)
 	using lease = await second
 
-	expect(lease.id).toBe('recovery-2')
+	expect(lease.session.id).toBe('recovery-2')
 	expect(pool.stats).toMatchObject({ total: 1, creating: 0, waiting: 0 })
 })
 
@@ -129,7 +129,7 @@ test('a failed warm-up does not strand a queued acquisition', async (tc) => {
 	replacement.resolve(StatusIds_StatusCode.SUCCESS)
 	using lease = await acquiring
 
-	expect(lease.id).toBe('recovery-2')
+	expect(lease.session.id).toBe('recovery-2')
 	expect(pool.stats).toMatchObject({ total: 1, idle: 0, waiting: 0 })
 })
 
@@ -159,7 +159,7 @@ test('cancelling a dequeued acquisition cancels its create and serves the next w
 	replacement.resolve(StatusIds_StatusCode.SUCCESS)
 	using lease = await next
 
-	expect(lease.id).toBe('recovery-3')
+	expect(lease.session.id).toBe('recovery-3')
 	expect(pool.stats).toMatchObject({ total: 1, creating: 0, waiting: 0 })
 })
 
@@ -176,13 +176,15 @@ test('disposing a lease twice cannot lend its session to two callers', async (tc
 	lease[Symbol.dispose]()
 
 	using next = await pool.acquire(tc.signal)
+	expect(next.session).toBe(lease.session)
+	lease[Symbol.dispose]()
 	let waiting = pool.acquire(tc.signal)
 	expect(pool.stats).toMatchObject({ total: 1, idle: 0, waiting: 1 })
 
 	next[Symbol.dispose]()
 	using handedOff = await waiting
 
-	expect(handedOff.id).toBe(lease.id)
+	expect(handedOff.session.id).toBe(lease.session.id)
 	expect(server.createCount).toBe(1)
 })
 
@@ -211,7 +213,7 @@ test('cancellation during session handoff leaves it available to another waiter'
 		await expect(cancelled).resolves.toBe(reason)
 		using replacement = await next
 
-		expect(replacement.id).toBe(lease.id)
+		expect(replacement.session.id).toBe(lease.session.id)
 		expect(pool.stats).toMatchObject({ total: 1, idle: 0, waiting: 0 })
 		expect(releases).toBe(1)
 	} finally {
@@ -246,9 +248,9 @@ test('invalidating a session evicts it once and replaces it for waiting work', a
 		replacement.resolve(StatusIds_StatusCode.SUCCESS)
 		using next = await waiting
 
-		expect(next.id).not.toBe(lease.id)
+		expect(next.session.id).not.toBe(lease.session.id)
 		expect(closed).toHaveLength(1)
-		expect(closed[0]).toMatchObject({ sessionId: lease.id, reason: 'invalidated' })
+		expect(closed[0]).toMatchObject({ sessionId: lease.session.id, reason: 'invalidated' })
 		expect(server.deleteCount).toBe(0)
 	} finally {
 		events.unsubscribe(recordClosedSession)

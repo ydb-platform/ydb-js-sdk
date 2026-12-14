@@ -363,6 +363,7 @@ class Attempt implements Transaction {
 		if (this.#sealed) throw new Error('Transaction has ended; its executor is closed.')
 		if (this.#failed) throw this.#failure
 		this.signal.throwIfAborted()
+		this.#session.assertUsable()
 	}
 
 	beforeCommit(fn: (signal?: AbortSignal) => void | Promise<void>): void {
@@ -676,12 +677,13 @@ export class QueryClient implements AsyncDisposable, Disposable {
 					let failure: unknown
 					let result: T | undefined
 					try {
-						signal.throwIfAborted()
+						attempt.check()
 						result = await abortable(
 							attempt.cancellationSignal,
 							Promise.resolve(caller(transactionScope(attempt), signal))
 						)
 						attempt.assertConsumed()
+						attempt.check()
 						await Promise.all(
 							// Capture synchronous throws so every started hook remains observed.
 							attempt.takeCommitHooks().map(async (hook) => {
@@ -692,6 +694,7 @@ export class QueryClient implements AsyncDisposable, Disposable {
 							})
 						)
 						attempt.assertConsumed()
+						attempt.check()
 						attempt.seal()
 						let response = await commitCh
 							.tracePromise(
