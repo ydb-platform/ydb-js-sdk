@@ -129,11 +129,10 @@ let checkInvariants = function checkInvariants(sim: Sim, seed: number, stepIndex
 		}
 	}
 
-	// Health state tracks the pessimized fraction: degraded iff ratio > threshold.
 	if (sim.state === 'ready' || sim.state === 'degraded') {
 		let total = activeCount + pessimizedCount
 		let ratio = total === 0 ? 0 : pessimizedCount / total
-		let expected = ratio > ctx.config.degradedThreshold ? 'degraded' : 'ready'
+		let expected = total === 0 || ratio >= ctx.config.degradedThreshold ? 'degraded' : 'ready'
 		expect(sim.state, `${label} health ratio=${ratio}`).toBe(expected)
 	}
 }
@@ -158,6 +157,9 @@ let runOne = function runOne(seed: number, steps: number): void {
 
 		if (roll < 0.3) {
 			apply(sim, randomRound(rng))
+		} else if (roll < 0.37) {
+			let id = pick(rng, nodeIds)
+			if (id !== undefined) apply(sim, { type: 'endpoints.node_shutdown', nodeId: id })
 		} else if (roll < 0.5) {
 			let id = pick(rng, nodeIds)
 			if (id !== undefined) apply(sim, { type: 'endpoints.rpc_failed', nodeId: id })

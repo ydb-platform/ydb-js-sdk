@@ -2,7 +2,7 @@ import { create } from '@bufbuild/protobuf'
 import { PileState_State } from '@ydbjs/api/bridge'
 import { ListEndpointsResultSchema } from '@ydbjs/api/discovery'
 import { Status } from '@ydbjs/grpc'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { setImmediate } from 'node:timers/promises'
 
 import { EndpointsUnavailableError } from '../errors.ts'
@@ -84,17 +84,19 @@ test('channels are materialized lazily on first acquire, then reused', async (tc
 test('a pessimized node is skipped on the next acquire', async (tc) => {
 	using h = setup([endpoint(1), endpoint(2)])
 	await h.pool.ready(tc.signal)
+	h.discovery.hang()
 
 	h.pool.penalize(1n)
 	await settle()
 
-	// node 1 is pessimized → prefer is [node 2].
+	expect(h.discovery.callCount()).toBe(2)
 	expect(h.pool.acquire().endpoint.nodeId).toBe(2n)
 })
 
 test('a successful RPC optimistically un-bans a node', async (tc) => {
 	using h = setup([endpoint(1), endpoint(2)])
 	await h.pool.ready(tc.signal)
+	h.discovery.hang()
 
 	h.pool.penalize(1n)
 	await settle()
@@ -545,9 +547,7 @@ test('a non-retryable initial failure rejects ready with the cause', async (tc) 
 
 test('a throwing onDiscovery hook does not break the pool', async (tc) => {
 	let discovery = makeFakeDiscovery()
-	// Two nodes so pessimizing one stays under the degraded threshold (no forced
-	// round that would blanket-un-ban it).
-	discovery.push(discoveryResult([endpoint(1), endpoint(2)]))
+	discovery.push(discoveryResult([endpoint(1), endpoint(2), endpoint(3)]))
 	using h = makeEndpointPool({
 		discovery,
 		hooks: {
@@ -750,3 +750,45 @@ test('node shutdown retires once, preserves affinity and recovers only through d
 	await settle()
 	expect(h.pool.acquire()).toBe(bound)
 })
+
+test.for([false, true])(
+	'a stale discovery response cannot remove other nodes and retries with backoff (peer: %s)',
+	async (peer, tc) => {
+		vi.useFakeTimers()
+		tc.onTestFinished(() => {
+			vi.useRealTimers()
+		})
+		let discovery = makeFakeDiscovery()
+		let stale = Promise.withResolvers<void>()
+		let list = discovery.listEndpoints
+		discovery.listEndpoints = async (signal) => {
+			let result = list(signal)
+			if (discovery.callCount() === 2) await stale.promise
+			return result
+		}
+		using h = setup(peer ? [endpoint(1), endpoint(2)] : [endpoint(1)], { discovery })
+		await h.pool.ready(tc.signal)
+		discovery.push(discoveryResult([endpoint(1)]))
+		discovery.push(discoveryResult([endpoint(3)]))
+		using completed = capture('ydb:driver.discovery.completed')
+		using retired = capture('ydb:driver.connection.retired')
+		h.pool.forceRediscovery()
+		await discovery.waitForRound(2)
+		h.pool.reportNodeShutdown(1n)
+		await settle()
+		stale.resolve()
+		await settle()
+
+		expect(discovery.callCount()).toBe(2)
+		expect(completed.events).toEqual([])
+		expect(retired.events).toEqual([
+			expect.objectContaining({ nodeId: 1n, reason: 'node_shutdown' }),
+		])
+		expect(h.pool.snapshot.prefer.map((ep) => ep.nodeId)).toEqual(peer ? [2n] : [])
+
+		await vi.advanceTimersByTimeAsync(100)
+		expect(discovery.callCount()).toBe(3)
+		expect(h.pool.acquire().endpoint.nodeId).toBe(3n)
+		expect(completed.events).toHaveLength(1)
+	}
+)

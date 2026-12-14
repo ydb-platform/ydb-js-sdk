@@ -98,7 +98,7 @@ export type EndpointsConfig = {
 	// SYNCHRONIZED. Opt-in, soft, and a no-op on a non-bridge cluster. Dominates
 	// locality in bridge mode (see snapshot.ts / ARCHITECTURE.md).
 	preferPrimaryPile: boolean
-	// Force rediscovery when the pessimized fraction exceeds this (0..1).
+	// Force rediscovery when the pessimized fraction reaches this threshold (0..1].
 	degradedThreshold: number
 }
 
@@ -273,9 +273,12 @@ let entryFrom = function entryFrom(
 	}
 }
 
-// Fraction of routable (active + pessimized) nodes that are pessimized. Retired
-// and pinned entries are excluded from the denominator.
-let pessimizedRatio = function pessimizedRatio(ctx: EndpointsCtx): number {
+function updateHealth(
+	ctx: EndpointsCtx,
+	runtime: EndpointsTransitionRuntime,
+	effects: EndpointsEffect[] = []
+): Result {
+	rebuild(ctx, runtime)
 	let active = 0
 	let pessimized = 0
 	for (let entry of ctx.byNodeId.values()) {
@@ -283,11 +286,20 @@ let pessimizedRatio = function pessimizedRatio(ctx: EndpointsCtx): number {
 		else if (entry.subState === 'pessimized') pessimized++
 	}
 	let total = active + pessimized
-	return total === 0 ? 0 : pessimized / total
-}
+	if (total > 0 && pessimized / total < ctx.config.degradedThreshold) {
+		return { state: 'ready', effects }
+	}
 
-let healthState = function healthState(ctx: EndpointsCtx): EndpointsState {
-	return pessimizedRatio(ctx) > ctx.config.degradedThreshold ? 'degraded' : 'ready'
+	// A pending retry already covers this loss. An in-flight round either restores
+	// routing or schedules a retry after filtering out shutdown nodes.
+	if (!ctx.roundInFlight && ctx.attempts === 0) {
+		if (total === 0) {
+			effects.push({ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' })
+		} else {
+			effects.push(startRound(ctx))
+		}
+	}
+	return { state: 'degraded', effects }
 }
 
 let rebuild = function rebuild(ctx: EndpointsCtx, runtime: EndpointsTransitionRuntime): void {
@@ -416,7 +428,6 @@ let applyRound = function applyRound(
 	pileStates: PileState[],
 	runtime: EndpointsTransitionRuntime
 ): EndpointsEffect[] {
-	endpoints = roundEndpoints(ctx, endpoints)
 	let { added, retired } = computeRoundDiff(ctx.byNodeId, endpoints)
 	let effects: EndpointsEffect[] = []
 
@@ -633,6 +644,22 @@ export let endpointsTransition = function endpointsTransition(
 		return applyInvalidate(ctx, event.nodeId, runtime)
 	}
 
+	if (
+		event.type === 'endpoints.discovery.round_succeeded' &&
+		state !== 'closed' &&
+		state !== 'idle'
+	) {
+		let endpoints = roundEndpoints(ctx, event.endpoints)
+		if (endpoints.length === 0) return rejectEmptyRound(ctx, runtime)
+		let effects = applyRound(ctx, endpoints, event.selfLocation, event.pileStates, runtime)
+		effects.push({ type: 'endpoints.effect.timer.schedule', which: 'discovery_interval' })
+		if (state === 'discovering') {
+			effects.push({ type: 'endpoints.effect.timer.schedule', which: 'idle_sweep' })
+			runtime.emit({ type: 'endpoints.ready' })
+		}
+		return { state: 'ready', effects }
+	}
+
 	switch (state) {
 		case 'idle':
 			switch (event.type) {
@@ -649,23 +676,6 @@ export let endpointsTransition = function endpointsTransition(
 
 		case 'discovering':
 			switch (event.type) {
-				case 'endpoints.discovery.round_succeeded': {
-					if (event.endpoints.length === 0) return rejectEmptyRound(ctx, runtime)
-					let effects = applyRound(
-						ctx,
-						event.endpoints,
-						event.selfLocation,
-						event.pileStates,
-						runtime
-					)
-					effects.push({
-						type: 'endpoints.effect.timer.schedule',
-						which: 'discovery_interval',
-					})
-					effects.push({ type: 'endpoints.effect.timer.schedule', which: 'idle_sweep' })
-					runtime.emit({ type: 'endpoints.ready' })
-					return { state: healthState(ctx), effects }
-				}
 				case 'endpoints.discovery.round_failed': {
 					ctx.attempts += 1
 					ctx.roundInFlight = undefined
@@ -695,24 +705,6 @@ export let endpointsTransition = function endpointsTransition(
 		case 'ready':
 		case 'degraded':
 			switch (event.type) {
-				case 'endpoints.discovery.round_succeeded': {
-					// Same guard as in `discovering`: applying an empty round here
-					// would retire every node and black-hole balanced RPCs until the
-					// next interval while the state still reads 'ready'.
-					if (event.endpoints.length === 0) return rejectEmptyRound(ctx, runtime)
-					let effects = applyRound(
-						ctx,
-						event.endpoints,
-						event.selfLocation,
-						event.pileStates,
-						runtime
-					)
-					effects.push({
-						type: 'endpoints.effect.timer.schedule',
-						which: 'discovery_interval',
-					})
-					return { state: healthState(ctx), effects }
-				}
 				case 'endpoints.discovery.round_failed':
 					// Background failure is never terminal — keep serving the last
 					// snapshot; the interval/backoff retries.
@@ -744,9 +736,7 @@ export let endpointsTransition = function endpointsTransition(
 					let entry = ctx.byNodeId.get(event.nodeId)
 					if (!entry || entry.subState === 'retired') return ignored()
 					// A successful RPC on a draining node must not put it back in rotation.
-					let effect = retire(entry, 'node_shutdown', runtime)
-					rebuild(ctx, runtime)
-					return { state: healthState(ctx), effects: [effect] }
+					return updateHealth(ctx, runtime, [retire(entry, 'node_shutdown', runtime)])
 				}
 				case 'endpoints.rpc_failed': {
 					let entry = ctx.byNodeId.get(event.nodeId)
@@ -759,22 +749,7 @@ export let endpointsTransition = function endpointsTransition(
 						location: entry.location,
 						pile: entry.bridgePileName,
 					})
-					rebuild(ctx, runtime)
-					// Cross into degraded and force a round when too many are down.
-					let next = healthState(ctx)
-					if (next === 'degraded' && !ctx.roundInFlight) {
-						return {
-							state: 'degraded',
-							effects: [
-								{
-									type: 'endpoints.effect.timer.clear',
-									which: 'discovery_backoff',
-								},
-								startRound(ctx),
-							],
-						}
-					}
-					return { state: next }
+					return updateHealth(ctx, runtime)
 				}
 				case 'endpoints.rpc_ok': {
 					let entry = ctx.byNodeId.get(event.nodeId)
@@ -787,8 +762,7 @@ export let endpointsTransition = function endpointsTransition(
 						location: entry.location,
 						pile: entry.bridgePileName,
 					})
-					rebuild(ctx, runtime)
-					return { state: healthState(ctx) }
+					return updateHealth(ctx, runtime)
 				}
 				case 'endpoints.timer.idle_sweep':
 					return { effects: [{ type: 'endpoints.effect.idle_sweep' }] }
