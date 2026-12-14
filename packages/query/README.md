@@ -415,7 +415,9 @@ Every payload starts with a `driver: DriverIdentity` field (defined in `@ydbjs/c
 | `ydb:query.session.waiter.enqueued` | publish | _(none)_ — a caller started waiting because the pool is saturated           |
 | `ydb:query.session.waiter.dequeued` | publish | _(none)_ — waiter resolved, rejected, or was aborted                        |
 
-`reason` (`SessionCloseReason`) is one of: `'pool_close'` (pool tear-down), `'attach_failed'` (initial AttachStream rejected — session never lived), `'stream_closed'` (attach stream ended cleanly, e.g. server-side TTL), `'stream_error'` (attach stream errored mid-flight), or `'invalidated'` (the SDK retired a session after a fatal status or interrupted query). Invalidating a session closes Attach rather than issuing DeleteSession, so it emits `session.closed` without a `session.delete` RPC trace.
+`reason` (`SessionCloseReason`) is one of: `'pool_close'` (pool tear-down), `'attach_failed'` (initial AttachStream rejected — session never lived), `'stream_closed'` (attach stream ended cleanly, e.g. server-side TTL), `'stream_error'` (attach stream errored mid-flight), `'session_shutdown'` or `'node_shutdown'` (a server shutdown hint), or `'invalidated'` (the SDK retired a session after a fatal status or interrupted query). When the server sends a shutdown hint, idle sessions retire immediately. A leased session can finish its current operation while Attach remains open and retires on release. With discovery enabled, a node shutdown also moves the node out of active rotation until rediscovery.
+
+Invalidating a session closes Attach rather than issuing DeleteSession, so it emits `session.closed` without a `session.delete` RPC trace.
 
 `pool.opened.minSize` reports the best-effort warm-up target. A failed background creation does not start an unbounded retry loop; queued operations continue to drive session creation within the pool limit.
 

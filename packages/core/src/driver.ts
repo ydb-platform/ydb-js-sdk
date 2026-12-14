@@ -145,6 +145,7 @@ function normalizeMetadata(input: Metadata = {}): Record<string, Metadata[string
 	return metadata
 }
 
+export const kNodeShutdown: unique symbol = Symbol('ydbjs.core.nodeShutdown')
 export const kRegisterLibrary: unique symbol = Symbol('ydbjs.core.registerLibrary')
 
 let defaultOptions: DriverOptions = {
@@ -308,6 +309,12 @@ export class Driver implements Disposable {
 		this.#connection.close()
 		if (this.#endpoints) this.#endpoints.pool.close()
 		else this.#markClosedDisabled()
+	}
+
+	/** QueryService signalled graceful node shutdown on an attached session. */
+	[kNodeShutdown](nodeId: bigint): void {
+		if (!this.#closed)
+			this.#endpoints?.machine.dispatch({ type: 'endpoints.node_shutdown', nodeId })
 	}
 
 	/** Create an async service client that borrows the driver's connections. */

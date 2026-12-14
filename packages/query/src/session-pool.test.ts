@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { create } from '@bufbuild/protobuf'
 
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
@@ -8,7 +8,7 @@ import {
 	QueryServiceDefinition,
 	SessionStateSchema,
 } from '@ydbjs/api/query'
-import { Driver } from '@ydbjs/core'
+import { Driver, kNodeShutdown } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
 import { Server } from '@ydbjs/grpc'
 
@@ -23,6 +23,8 @@ import { SessionLease, SessionPool } from './session-pool.ts'
 // reuse, warm-up, claim lifecycle, wait-queue capacity) lives in
 // ../tests/session-pool.test.ts against real YDB instead.
 
+type Hint = 'nodeShutdown' | 'sessionShutdown'
+
 /**
  * Controlled loopback QueryService. Tests get:
  *  - `breakSession(id)`: server-side abort of a session's attach stream
@@ -31,7 +33,8 @@ import { SessionLease, SessionPool } from './session-pool.ts'
  *    the returned release function is called (for races with pool close).
  *  - `firstAttachStatus`: let tests make attach fail on the first message.
  */
-async function startQueryServer() {
+async function startQueryServer(firstHint?: Hint) {
+	let hints = new Map<string, (hint: Hint) => void>()
 	let nextId = 0
 	let attachCtrls = new Map<string, AbortController>()
 	let holdPromise: Promise<void> | undefined
@@ -66,15 +69,28 @@ async function startQueryServer() {
 			attachCalls.push(req.sessionId)
 			let serverCtrl = attachCtrls.get(req.sessionId) ?? new AbortController()
 
-			yield create(SessionStateSchema, { status: firstAttachStatus })
+			let next = Promise.withResolvers<Hint>()
+			hints.set(req.sessionId, next.resolve)
+			yield create(SessionStateSchema, {
+				status: firstAttachStatus,
+				...(firstHint && { sessionHint: { case: firstHint, value: {} } }),
+			})
 			if (firstAttachStatus !== StatusIds_StatusCode.SUCCESS) return
 
-			await new Promise<void>((resolve) => {
+			let stopped = new Promise<void>((resolve) => {
 				if (ctx.signal.aborted || serverCtrl.signal.aborted) return resolve()
 				let onAbort = () => resolve()
 				ctx.signal.addEventListener('abort', onAbort, { once: true })
 				serverCtrl.signal.addEventListener('abort', onAbort, { once: true })
 			})
+			let hint = await Promise.race([next.promise, stopped])
+			if (hint) {
+				yield create(SessionStateSchema, {
+					status: StatusIds_StatusCode.SUCCESS,
+					sessionHint: { case: hint, value: {} },
+				})
+				await stopped
+			}
 		},
 	})
 
@@ -93,6 +109,9 @@ async function startQueryServer() {
 		},
 		get attachCalls() {
 			return attachCalls
+		},
+		shutdown(id: string, hint: Hint) {
+			hints.get(id)!(hint)
 		},
 		breakSession(id: string) {
 			attachCtrls.get(id)?.abort()
@@ -122,6 +141,46 @@ async function until(cond: () => boolean, timeoutMs = 500): Promise<void> {
 	}
 	throw new Error(`timed out waiting for condition (${timeoutMs}ms)`)
 }
+
+test('session shutdown evicts an idle session before Attach ends without penalizing the node', async () => {
+	using srv = await startQueryServer()
+	let shutdown = vi.spyOn(srv.driver, kNodeShutdown)
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
+	let lease = await pool.acquire()
+	lease[Symbol.dispose]()
+	srv.shutdown(lease.id, 'sessionShutdown')
+	await until(() => !lease.session.alive)
+	expect(lease.session.closeReason).toBe('session_shutdown')
+	expect(shutdown).not.toHaveBeenCalled()
+	using replacement = await pool.acquire()
+	expect(replacement.id).not.toBe(lease.id)
+	expect(srv.deleteCalls).toEqual([])
+})
+
+test('node shutdown demotes the node immediately and drains the current lease', async () => {
+	using srv = await startQueryServer()
+	let shutdown = vi.spyOn(srv.driver, kNodeShutdown)
+	await using pool = new SessionPool(srv.driver, { maxSize: 1 })
+	let lease = await pool.acquire()
+	let waiting = pool.acquire()
+	srv.shutdown(lease.id, 'nodeShutdown')
+	await until(() => shutdown.mock.calls.length > 0)
+	expect(shutdown).toHaveBeenCalledWith(lease.nodeId)
+	expect(lease.signal.aborted).toBe(false)
+	lease[Symbol.dispose]()
+	using replacement = await waiting
+	expect(lease.session.closeReason).toBe('node_shutdown')
+	expect(replacement.id).not.toBe(lease.id)
+})
+
+test('a shutdown hint on the first successful attach frame prevents handoff', async () => {
+	using srv = await startQueryServer('nodeShutdown')
+	let shutdown = vi.spyOn(srv.driver, kNodeShutdown)
+	await expect(Session.open(srv.driver)).rejects.toMatchObject({
+		code: StatusIds_StatusCode.BAD_SESSION,
+	})
+	expect(shutdown).toHaveBeenCalledOnce()
+})
 
 test('eviction of a busy session pumps a fresh one to the oldest waiter', async () => {
 	using srv = await startQueryServer()

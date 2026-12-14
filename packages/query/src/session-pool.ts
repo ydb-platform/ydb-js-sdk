@@ -79,6 +79,7 @@ export class SessionLease implements Disposable {
 			this.#mirror.abort(session.signal.reason)
 			return
 		}
+		session.beginLease()
 		// Subscribers belong to this lease, not to the reusable session signal.
 		let handler = () => this.#mirror.abort(session.signal.reason)
 		session.signal.addEventListener('abort', handler, { once: true })
@@ -100,6 +101,7 @@ export class SessionLease implements Disposable {
 		this.#released = true
 		this.#detach?.()
 		this.#detach = undefined
+		this.session.endLease()
 		this.#pool.release(this.session)
 	}
 }

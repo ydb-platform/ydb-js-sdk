@@ -200,6 +200,16 @@ test('rpc_failed on an already-pessimized node is a no-op', () => {
 	expect(outputs(h, 'endpoints.snapshot')).toHaveLength(0)
 })
 
+test('a successful draining RPC cannot undo a shutdown hint before rediscovery', () => {
+	let h = toReady([ep(1), ep(2)])
+	step(h, { type: 'endpoints.node_shutdown', nodeId: 1n })
+	expect(outputs(h, 'endpoints.pessimized')).toHaveLength(1)
+	step(h, { type: 'endpoints.rpc_ok', nodeId: 1n })
+	expect(h.ctx.byNodeId.get(1n)!.subState).toBe('pessimized')
+	step(h, round([ep(1), ep(2)]))
+	expect(h.ctx.byNodeId.get(1n)!.subState).toBe('active')
+})
+
 test('rpc_ok optimistically un-bans a pessimized node', () => {
 	let h = toReady([ep(1), ep(2)])
 	step(h, { type: 'endpoints.rpc_failed', nodeId: 1n })

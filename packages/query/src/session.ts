@@ -3,7 +3,7 @@ import { tracingChannel } from 'node:diagnostics_channel'
 import { linkSignals } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { QueryServiceDefinition, type SessionState } from '@ydbjs/api/query'
-import type { Driver, DriverIdentity } from '@ydbjs/core'
+import { type Driver, type DriverIdentity, kNodeShutdown } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 
@@ -15,6 +15,7 @@ import { YDBError } from '@ydbjs/error'
  *   - 'attach_failed' — initial AttachStream rejected; session never lived.
  *   - 'stream_closed' — attach stream ended cleanly (server-side timeout / drain).
  *   - 'stream_error' — attach stream errored mid-flight.
+ *   - 'session_shutdown' / 'node_shutdown' — server requested graceful retirement.
  *   - 'invalidated' — an interrupted query left the session unsafe to reuse.
  *
  * No `user_close` — users do not manage sessions. No `evicted` /
@@ -26,6 +27,8 @@ export type SessionCloseReason =
 	| 'attach_failed'
 	| 'stream_closed'
 	| 'stream_error'
+	| 'session_shutdown'
+	| 'node_shutdown'
 	| 'invalidated'
 
 type SessionDeleteCtx = {
@@ -83,6 +86,8 @@ export class Session {
 	#encodedId: Uint8Array | undefined
 	#life = new AbortController()
 	#attach = new AbortController()
+	#leased = false
+	#shutdown: 'session_shutdown' | 'node_shutdown' | undefined
 	#closing = false
 	#deleting = new AbortController()
 	#closed: Promise<void> | undefined
@@ -96,6 +101,15 @@ export class Session {
 		this.#driver = driver
 		this.id = id
 		this.nodeId = nodeId
+	}
+
+	beginLease(): void {
+		this.#leased = true
+	}
+
+	endLease(): void {
+		this.#leased = false
+		if (this.#shutdown) this.#markBroken(this.#shutdown)
 	}
 
 	get encodedId(): Uint8Array {
@@ -209,11 +223,30 @@ export class Session {
 				throw new YDBError(first.value.status, first.value.issues)
 			}
 
+			this.#handleHint(first.value)
+			if (this.#shutdown) throw new YDBError(StatusIds_StatusCode.BAD_SESSION, [])
+
 			dbg.log('attached session %s on node %d', this.id, this.nodeId)
 			this.#runMonitor(stream).catch(() => {})
 		} finally {
 			detach?.()
 		}
+	}
+
+	#handleHint(message: SessionState): void {
+		switch (message.sessionHint.case) {
+			case 'nodeShutdown':
+				this.#driver[kNodeShutdown](this.nodeId)
+				this.#shutdown = 'node_shutdown'
+				break
+			case 'sessionShutdown':
+				this.#shutdown ??= 'session_shutdown'
+				break
+			default:
+				return
+		}
+		// Keep Attach alive for the current operation, including transaction completion.
+		if (!this.#leased) this.#markBroken(this.#shutdown)
 	}
 
 	/**
@@ -229,11 +262,13 @@ export class Session {
 					reason = 'stream_error'
 					break
 				}
+				this.#handleHint(msg)
+				if (!this.alive) break
 			}
 		} catch {
 			reason = 'stream_error'
 		} finally {
-			this.#markBroken(reason)
+			this.#markBroken(this.#shutdown ?? reason)
 		}
 	}
 

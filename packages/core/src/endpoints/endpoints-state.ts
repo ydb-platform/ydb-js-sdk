@@ -77,6 +77,7 @@ export type EndpointEntry = {
 	bridgePileName: string
 	services: string[]
 	subState: EndpointSubState
+	shuttingDown?: boolean
 	// Bumped every time a pinned entry is (re)pinned; 0 for discovered entries.
 	generation: number
 }
@@ -161,6 +162,7 @@ export type EndpointsEvent =
 			pileStates: PileState[]
 	  }
 	| { type: 'endpoints.discovery.round_failed'; error: unknown; retryable: boolean }
+	| { type: 'endpoints.node_shutdown'; nodeId: bigint }
 	// Per-RPC outcomes (the only per-RPC dispatch; cheap enqueue).
 	| { type: 'endpoints.rpc_failed'; nodeId: bigint }
 	| { type: 'endpoints.rpc_ok'; nodeId: bigint }
@@ -423,6 +425,7 @@ let applyRound = function applyRound(
 		existing.ipV6 = ep.ipV6
 		existing.bridgePileName = ep.bridgePileName
 		existing.services = ep.services
+		existing.shuttingDown = false
 
 		if (existing.subState === 'retired') {
 			// Revive in place — keep the draining channel (never close+recreate,
@@ -727,9 +730,14 @@ export let endpointsTransition = function endpointsTransition(
 							{ type: 'endpoints.effect.run_discovery_round' },
 						],
 					}
+				case 'endpoints.node_shutdown':
 				case 'endpoints.rpc_failed': {
 					let entry = ctx.byNodeId.get(event.nodeId)
-					if (entry === undefined || entry.subState !== 'active') return ignored()
+					if (!entry || entry.subState === 'retired' || entry.subState === 'pinned')
+						return ignored()
+					// Draining RPCs can still succeed. Only discovery can restore this node.
+					if (event.type === 'endpoints.node_shutdown') entry.shuttingDown = true
+					if (entry.subState !== 'active') return ignored()
 					entry.subState = 'pessimized'
 					runtime.emit({
 						type: 'endpoints.pessimized',
@@ -758,7 +766,12 @@ export let endpointsTransition = function endpointsTransition(
 				}
 				case 'endpoints.rpc_ok': {
 					let entry = ctx.byNodeId.get(event.nodeId)
-					if (entry === undefined || entry.subState !== 'pessimized') return ignored()
+					if (
+						entry === undefined ||
+						entry.shuttingDown ||
+						entry.subState !== 'pessimized'
+					)
+						return ignored()
 					entry.subState = 'active'
 					runtime.emit({
 						type: 'endpoints.unpessimized',
