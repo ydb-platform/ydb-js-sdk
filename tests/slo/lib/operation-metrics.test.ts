@@ -7,7 +7,7 @@ import {
 } from '@opentelemetry/sdk-metrics'
 import { expect, test } from 'vitest'
 
-import { openKvMetrics, registerMemoryUsage } from './telemetry.ts'
+import { openKvMetrics, openTopicMetrics, registerMemoryUsage } from './telemetry.ts'
 
 test('disposes each KV measurement and exports the final counters on worker shutdown', async () => {
 	let exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE)
@@ -81,4 +81,31 @@ test('disposes each KV measurement and exports the final counters on worker shut
 		attributes: { worker: 'kv.read', type: 'rss' },
 		value: expect.any(Number),
 	})
+})
+
+test('exports Topic deliveries separately from successful batch commits', async () => {
+	let exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE)
+	let reader = new PeriodicExportingMetricReader({ exporter, exportIntervalMillis: 60_000 })
+	let provider = new MeterProvider({ readers: [reader] })
+
+	{
+		await using metrics = openTopicMetrics('topic.read', 'read', provider)
+		using batch = metrics.start()
+		metrics.message()
+		metrics.message()
+		batch.outcome = 'success'
+	}
+
+	let points = exporter.getMetrics()[0]!.scopeMetrics.flatMap((scope) => scope.metrics)
+	let deliveries = points.find((metric) => metric.descriptor.name === 'sdk_topic_messages')
+	expect(deliveries?.dataPoints).toEqual([
+		expect.objectContaining({ attributes: { state: 'delivered' }, value: 2 }),
+	])
+	let batches = points.find((metric) => metric.descriptor.name === 'sdk_operations_total')
+	expect(batches?.dataPoints).toContainEqual(
+		expect.objectContaining({
+			attributes: { operation_type: 'read', operation_status: 'success' },
+			value: 1,
+		})
+	)
 })

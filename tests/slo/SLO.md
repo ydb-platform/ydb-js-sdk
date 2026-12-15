@@ -1,6 +1,6 @@
 # Local Topic workload
 
-Run against a disposable single-database YDB instance. Setup drops and recreates `slo-topic` and its consumer `slo-consumer`; teardown drops the topic. Use a separate database or topic name for each simultaneous run.
+Run against a disposable single-database YDB instance. Each run creates a topic with a unique suffix and drops it on teardown.
 
 Use Node.js 24 or newer for local SLO runs. From the repository root:
 
@@ -15,18 +15,17 @@ npm run build
 WORKLOAD_DURATION=30 npm run start:topic
 ```
 
-`start:topic` runs ten producers at 100 writes/s in total. Each producer writes to its own partition. After its first observation of a producer, the reader checks that sequence numbers are contiguous. Redeliveries below the expected number are counted as duplicates. The reader commits each checked batch before starting the next one.
+`start:topic` distributes 100 messages per second across ten producers, one per partition. A write measures one message through `flush()`. A read measures processing and committing a non-empty batch. The reader counts each producer sequence once. A gap such as 1, 2, 4 fails the run.
 
-A forward gap makes the supervisor stop the run, execute teardown and exit nonzero. Other unexpected worker exits use the supervisor’s normal restart policy. A replacement reader establishes a fresh baseline. A zero exit covers the observed sequences. Messages before the first observation and the unread tail at shutdown lie outside this check.
+The writer and reader stop independently. A reader can finish behind the writer. The SLO report shows `topic_read_lag_messages` over time and `topic_final_read_lag_messages` at shutdown. Lag is the number of acknowledged messages minus unique deliveries, floored at zero because the workers export independently. It does not measure committed offsets.
 
-To change the load or topic, run the supervisor directly and give setup, both workers and teardown the same topic. The reader's consumer and the writer's partition count must match setup.
+At 100 messages/s the report warns above 100 messages and marks values above 500 as critical. The range check uses the report's trimmed mean. The final check uses the last sample. These thresholds do not change the workload exit code.
 
 ```sh
 WORKLOAD_DURATION=30 node ./dist/index.js \
-  --setup=topic.setup --topic.setup.topic=local-slo --topic.setup.partitions=2 \
-  --worker=topic.write --topic.write.topic=local-slo --topic.write.partitions=2 --topic.write.rps=20 --topic.write.size=256 \
-  --worker=topic.read --topic.read.topic=local-slo \
-  --teardown=topic.teardown --topic.teardown.topic=local-slo
+  --setup=topic.setup --topic.setup.partitions=2 \
+  --worker=topic.write --topic.write.rps=20 --topic.write.size=256 \
+  --worker=topic.read --teardown=topic.teardown
 ```
 
 For worker-local Topic session, partition and reconnect diagnostics, add `--import ./dist/instrument.js` to the `node` invocation. Set `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` to an OTLP/HTTP metrics receiver to collect the existing `sdk_memory_usage` gauges by worker and `WORKLOAD_REF`. `npm run start:kv` runs the KV workload.

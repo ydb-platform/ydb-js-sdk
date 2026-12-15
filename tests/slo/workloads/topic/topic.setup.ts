@@ -1,11 +1,11 @@
-import { CreateTopicRequestSchema, TopicServiceDefinition } from '@ydbjs/api/topic'
+import assert from 'node:assert/strict'
 import { workerData } from 'node:worker_threads'
 
 import { create } from '@bufbuild/protobuf'
 import { OperationParams_OperationMode, StatusIds_StatusCode } from '@ydbjs/api/operation'
+import { Codec, CreateTopicRequestSchema, TopicServiceDefinition } from '@ydbjs/api/topic'
 import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
-import { query } from '@ydbjs/query'
 
 import { installSafetyHandlers } from '../../lib/safety.ts'
 import type { WorkerData } from '../../lib/worker-api.ts'
@@ -18,15 +18,11 @@ let consumer = params['consumer'] ?? 'slo-consumer'
 let partitions = Number(params['partitions'] ?? 10)
 
 {
-	let signal = AbortSignal.timeout(30_000)
 	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
+	let signal = AbortSignal.timeout(12_000)
 	await driver.ready(signal)
 
 	let service = driver.createClient(TopicServiceDefinition)
-
-	await using sql = query(driver)
-	await sql`DROP TOPIC IF EXISTS ${sql.identifier(topic)}`.signal(signal)
-
 	let { operation } = await service.createTopic(
 		create(CreateTopicRequestSchema, {
 			operationParams: { operationMode: OperationParams_OperationMode.SYNC },
@@ -35,20 +31,18 @@ let partitions = Number(params['partitions'] ?? 10)
 				minActivePartitions: BigInt(partitions),
 				maxActivePartitions: BigInt(partitions),
 			},
+			supportedCodecs: { codecs: [Codec.RAW, Codec.GZIP, Codec.ZSTD] },
 			consumers: [{ name: consumer }],
 		}),
 		{ signal }
 	)
 
-	if (!operation?.ready) {
-		throw new Error('CreateTopic did not return a completed operation')
-	}
-
+	assert(operation?.ready, 'Topic operation did not complete')
 	if (operation.status !== StatusIds_StatusCode.SUCCESS) {
 		throw new YDBError(operation.status, operation.issues)
 	}
 
-	console.log(
+	console.info(
 		'[topic.setup] created %s (%d partitions, consumer %s)',
 		topic,
 		partitions,
