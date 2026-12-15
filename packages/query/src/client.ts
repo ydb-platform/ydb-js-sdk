@@ -80,6 +80,11 @@ export interface TransactionOptions extends OperationOptions {
 	isolation?: (typeof transactionModes)[number] | undefined
 }
 
+// An async override of QueryClient.retryTransaction returns a plain Promise.
+type RetryTransactionPromise<T> = Promise<T> & {
+	commitTimestamp?(): VirtualTimestamp | undefined
+}
+
 export interface TransactionPromise<T> extends Promise<T> {
 	/** The server's commit position, if reported for a confirmed write. */
 	commitTimestamp(): VirtualTimestamp | undefined
@@ -122,6 +127,8 @@ export interface QueryExecutor {
 
 export interface Transaction extends QueryExecutor {
 	readonly transactionId: string
+	/** Available in onClose if the server confirmed a write in this attempt. */
+	readonly commitTimestamp?: VirtualTimestamp | undefined
 	execute<T extends ResultTypes = ResultTypes>(
 		text: string,
 		parameters?: QueryParameters,
@@ -168,6 +175,14 @@ let transactionCh = tracingChannel<{
 class StreamClosedError extends Error {
 	constructor(cause: unknown) {
 		super('Query stream was closed before completion.', { cause })
+	}
+}
+
+export class MetadataObserverError extends Error {
+	commitTimestamp?: VirtualTimestamp
+
+	constructor(cause: unknown) {
+		super('Query metadata observer failed.', { cause })
 	}
 }
 
@@ -539,11 +554,14 @@ function executorScope(attempt: Attempt): QueryExecutor {
 	return executor
 }
 
-function transactionScope(attempt: Attempt): Transaction {
+function transactionScope(attempt: Attempt, summary: TransactionSummary): Transaction {
 	let beforeCommit = attempt.beforeCommit.bind(attempt)
 	return Object.freeze({
 		...executorScope(attempt),
 		transactionId: attempt.transactionId,
+		get commitTimestamp() {
+			return attempt.committed ? summary.commitTimestamp : undefined
+		},
 		beforeCommit,
 		onCommit: beforeCommit,
 		onRollback: attempt.onRollback.bind(attempt),
@@ -618,11 +636,11 @@ export class QueryClient implements AsyncDisposable, Disposable {
 
 	retryTransaction<T>(
 		callback: (transaction: Transaction, signal: AbortSignal) => Promise<T>
-	): TransactionPromise<T>
+	): RetryTransactionPromise<T>
 	retryTransaction<T>(
 		options: TransactionOptions,
 		callback: (transaction: Transaction, signal: AbortSignal) => Promise<T>
-	): TransactionPromise<T>
+	): RetryTransactionPromise<T>
 	retryTransaction<T>(
 		optionsOrCallback:
 			| TransactionOptions
@@ -700,7 +718,7 @@ export class QueryClient implements AsyncDisposable, Disposable {
 						attempt.check()
 						result = await abortable(
 							attempt.cancellationSignal,
-							Promise.resolve(caller(transactionScope(attempt), signal))
+							Promise.resolve(caller(transactionScope(attempt, summary), signal))
 						)
 						attempt.assertConsumed()
 						attempt.check()
@@ -940,7 +958,7 @@ async function* readQuery<Row>(
 	let columns = new Map<number, readonly Column[]>()
 	let finished = false
 	let serverError: YDBError | undefined
-	let observerError: Error | undefined
+	let observerError: MetadataObserverError | undefined
 	let context: ExecuteContext = {
 		driver: driver.identity,
 		text,
@@ -979,7 +997,7 @@ async function* readQuery<Row>(
 					try {
 						options.onMetadata(metadata)
 					} catch (cause) {
-						observerError = new Error('Query metadata observer failed.', { cause })
+						observerError = new MetadataObserverError(cause)
 					}
 				}
 			},
@@ -990,10 +1008,11 @@ async function* readQuery<Row>(
 				serverError = new YDBError(part.status, part.issues)
 				continue
 			}
-			if (observerError) throw observerError
 			if (serverError) continue
 			// Only the final part carries a commit position, including when YQL chose the mode.
 			commitTimestamp = part.commitTimestamp
+			// Trailers can arrive before buffered parts. Drain to EOF to verify the final status.
+			if (observerError) continue
 			if (part.execStats) summary.stats = part.execStats
 			if (!part.resultSet) continue
 			let index = Number(part.resultSetIndex)
@@ -1034,9 +1053,12 @@ async function* readQuery<Row>(
 			if (fatalSessionStatus(serverError.code)) session.invalidate()
 			throw serverError
 		}
-		if (observerError) throw observerError
 		if (commitTimestamp)
 			summary.commitTimestamp = new VirtualTimestamp(commitTimestamp, driver.identity)
+		if (observerError) {
+			if (summary.commitTimestamp) observerError.commitTimestamp = summary.commitTimestamp
+			throw observerError
+		}
 		done?.resolve()
 		return summary
 	} catch (error) {

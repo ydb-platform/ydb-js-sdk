@@ -238,7 +238,7 @@ let timestamp = write.commitTimestamp()
 
 For an implicit transaction, you can also set `PRAGMA ydb.DefaultTxMode="StrictSerializableRW";` in the query text. With the raw Query API, read `commitTimestamp` on the result of `session.execute()` or on `stream.summary` after fully consuming the stream.
 
-For an explicit transaction, keep the original promise returned by `sql.begin()`, `sql.transaction()` or `client.retryTransaction()`. Awaiting it gives you the callback result. Read the timestamp on the promise itself.
+For an explicit transaction, keep the original promise returned by `sql.begin()` or `sql.transaction()`. Awaiting it gives you the callback result. Read the timestamp on the promise itself.
 
 ```ts
 let op = sql.begin({ isolation: 'strictSerializableReadWrite' }, async (tx) => {
@@ -249,7 +249,12 @@ let result = await op
 let ts = op.commitTimestamp()
 ```
 
-Calling `op.then(...)` or returning `op` from an `async` function creates a new promise without `commitTimestamp()`.
+With the raw `QueryClient`, use `op.commitTimestamp?.()` on the promise returned by `client.retryTransaction()`.
+An `async` override or a `.then()` chain can return a plain promise without the method.
+Inside a raw transaction's `onClose` hook, `tx.commitTimestamp` holds the position of that attempt only.
+`query(client)` reads this position from the transaction, so `sql.begin()` retains the timestamp through an `async` override that delegates to `super.retryTransaction()`.
+
+If a `metadata` listener throws after an inline commit, the query rejects with the listener error as its cause and keeps the confirmed timestamp.
 If an `onClose` hook fails after a confirmed commit, the original promise rejects with `TransactionCompletionError` and keeps the reported timestamp.
 An absent timestamp alone does not establish whether the transaction committed.
 

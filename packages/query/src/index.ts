@@ -161,8 +161,10 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 				throw new TypeError('transaction() requires an async callback.')
 			let callbackFailed = false
 			let callbackError: unknown
+			let lastTransaction: Transaction | undefined
 			let operation = client.retryTransaction(options, (transaction, signal) =>
 				ctx.run({ client, executor: transaction, signal }, async () => {
+					lastTransaction = transaction
 					callbackFailed = false
 					try {
 						return await caller(transactionSQL(transaction), signal)
@@ -184,7 +186,7 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 					throw new Error('Transaction failed.', { cause: error })
 				throw error
 			} finally {
-				summary.commitTimestamp = operation.commitTimestamp?.()
+				summary.commitTimestamp = lastTransaction?.commitTimestamp
 			}
 		})
 	}

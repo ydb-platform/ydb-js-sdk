@@ -4,6 +4,9 @@ import {
 	type QueryResult,
 	type QueryStream,
 	type SQLClient,
+	type Transaction,
+	type TransactionOptions,
+	type VirtualTimestamp,
 	query,
 } from '@ydbjs/query'
 
@@ -21,6 +24,24 @@ let result: Promise<QueryResult<[Row]>> = client.retrySession((session) =>
 )
 
 void [tagged, shared, result]
+
+type TransactionCallback<T> = (tx: Transaction, signal: AbortSignal) => Promise<T>
+
+declare class WrappedClient extends QueryClient {
+	override retryTransaction<T>(callback: TransactionCallback<T>): Promise<T>
+	override retryTransaction<T>(
+		options: TransactionOptions,
+		callback: TransactionCallback<T>
+	): Promise<T>
+}
+
+let wrapped = query(new WrappedClient(driver))
+let strict = wrapped.begin({ isolation: 'strictSerializableReadWrite' }, async () => 42)
+let callbackResult: Promise<number> = strict
+let timestamp: VirtualTimestamp | undefined = strict.commitTimestamp()
+let raw = client.retryTransaction(async () => 42)
+let rawTimestamp: VirtualTimestamp | undefined = raw.commitTimestamp?.()
+void [callbackResult, timestamp, rawTimestamp]
 
 // @ts-expect-error Temporal result conversion is not configurable.
 using obsoleteClient = new QueryClient(driver, { temporal: false })

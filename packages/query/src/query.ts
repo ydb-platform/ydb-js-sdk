@@ -17,6 +17,7 @@ import {
 
 import {
 	type Isolation,
+	MetadataObserverError,
 	type QueryClient,
 	type QueryExecutor,
 	type StatementOptions,
@@ -202,6 +203,13 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 				})
 				.catch((cause) => {
 					let error = linked.signal.aborted ? cancellationError(cause) : cause
+					if (
+						!this.#disposed &&
+						!linked.signal.aborted &&
+						cause instanceof MetadataObserverError
+					) {
+						this.#commitTimestamp = cause.commitTimestamp
+					}
 
 					if (
 						!this.#disposed &&

@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 
-import { expect, inject, test } from 'vitest'
+import { expect, inject, test, vi } from 'vitest'
 
+import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { Driver } from '@ydbjs/core'
+import { YDBError } from '@ydbjs/error'
 
 import { query } from '../src/index.js'
 
@@ -55,6 +57,38 @@ test('orders strict commits from begin, isolation and PRAGMA', async ({ signal }
 			[{ value: 'explicit' }, { value: 'inline' }, { value: 'implicit' }],
 		])
 		expect(read.commitTimestamp()).toBeUndefined()
+	} finally {
+		await sql`DROP TABLE ${table}`.signal(AbortSignal.timeout(5000))
+	}
+})
+
+test('a metadata listener failure preserves the inline commit timestamp without replaying the write', async ({
+	signal,
+}) => {
+	using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
+	await using sql = query(driver)
+	let table = sql.identifier(`strict_rw_${randomUUID().replaceAll('-', '')}`)
+	await sql`CREATE TABLE ${table} (id Uint64, PRIMARY KEY (id))`.signal(signal)
+	try {
+		let write = sql`INSERT INTO ${table} (id) VALUES (1)`
+			.isolation('strictSerializableReadWrite')
+			.signal(signal)
+		let cause = new YDBError(Status.ABORTED, [])
+		let retry = vi.fn()
+		write.on('retry', retry)
+		write.once('metadata', () => {
+			throw cause
+		})
+
+		await expect(Promise.resolve(write)).rejects.toMatchObject({ cause })
+		expect(retry).not.toHaveBeenCalled()
+		expect(write.commitTimestamp()?.planStep).toBeGreaterThan(0n)
+
+		using observer = new Driver(inject('connectionString'), {
+			'ydb.sdk.enable_discovery': false,
+		})
+		await using read = query(observer)
+		expect(await read`SELECT id FROM ${table}`.signal(signal)).toEqual([[{ id: 1n }]])
 	} finally {
 		await sql`DROP TABLE ${table}`.signal(AbortSignal.timeout(5000))
 	}
