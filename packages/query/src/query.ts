@@ -16,6 +16,8 @@ import {
 } from './tagged.js'
 
 import {
+	type Isolation,
+	MetadataObserverError,
 	type QueryClient,
 	type QueryExecutor,
 	type StatementOptions,
@@ -27,6 +29,7 @@ import { cancellationError } from './cancellation.js'
 import { SessionPoolClosedError } from './session-pool.js'
 
 import type { QueryResult, ResultTypes } from './result.js'
+import type { VirtualTimestamp } from './virtual-timestamp.js'
 
 type QueryRows<T extends TaggedResultTypes> = {
 	[Index in keyof T]: T[Index][]
@@ -65,15 +68,10 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 	#poolId: string | undefined
 
 	#stats: QueryStats | undefined
+	#commitTimestamp: VirtualTimestamp | undefined
 	#statsMode: StatsMode = StatsMode.UNSPECIFIED
 
-	#isolation:
-		| 'implicit'
-		| 'serializableReadWrite'
-		| 'snapshotReadOnly'
-		| 'snapshotReadWrite'
-		| 'onlineReadOnly'
-		| 'staleReadOnly' = 'implicit'
+	#isolation: Isolation = 'implicit'
 	#isolationSettings: { allowInconsistentReads: boolean } | {} = {}
 
 	#raw: boolean = false
@@ -186,6 +184,7 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 					linked.signal.throwIfAborted()
 
 					this.#stats = result.stats
+					this.#commitTimestamp = result.commitTimestamp
 
 					if (this.#stats) {
 						this.emit('stats', this.#stats)
@@ -204,6 +203,13 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 				})
 				.catch((cause) => {
 					let error = linked.signal.aborted ? cancellationError(cause) : cause
+					if (
+						!this.#disposed &&
+						!linked.signal.aborted &&
+						cause instanceof MetadataObserverError
+					) {
+						this.#commitTimestamp = cause.commitTimestamp
+					}
 
 					if (
 						!this.#disposed &&
@@ -320,6 +326,7 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 	 *
 	 * @param mode Transaction isolation level:
 	 *  - 'serializableReadWrite' — serializable read/write
+	 *  - 'strictSerializableReadWrite' — strict serializable read/write
 	 *  - 'snapshotReadOnly' — snapshot read-only
 	 *  - 'snapshotReadWrite' — snapshot read/write
 	 *  - 'onlineReadOnly' — online read-only
@@ -330,19 +337,18 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 	 * @returns The current instance for chaining
 	 */
 	isolation(
-		mode:
-			| 'implicit'
-			| 'serializableReadWrite'
-			| 'snapshotReadOnly'
-			| 'snapshotReadWrite'
-			| 'onlineReadOnly'
-			| 'staleReadOnly',
+		mode: Isolation,
 		settings: { allowInconsistentReads: boolean } | {} | undefined = {}
 	) {
 		this.#isolation = mode
 		this.#isolationSettings = settings
 
 		return this
+	}
+
+	/** Returns the commit position after a successful StrictSerializableRW write query. */
+	commitTimestamp(): VirtualTimestamp | undefined {
+		return this.#commitTimestamp
 	}
 
 	/** Returns the query execution statistics */
@@ -422,6 +428,7 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 		this.#promise = null
 		this.#parameters = {}
 		this.#stats = undefined
+		this.#commitTimestamp = undefined
 		this.#signal = undefined
 		this.#text = ''
 	}

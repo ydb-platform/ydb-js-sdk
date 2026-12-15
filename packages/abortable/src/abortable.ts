@@ -1,3 +1,5 @@
+import { addAbortListener } from 'node:events'
+
 export function abortable<T>(signal: AbortSignal | undefined, promise: Promise<T>): Promise<T> {
 	if (!signal) {
 		return promise
@@ -7,13 +9,12 @@ export function abortable<T>(signal: AbortSignal | undefined, promise: Promise<T
 		return Promise.reject(signal.reason)
 	}
 
-	let abortHandler: () => void
+	let listener: Disposable
 	let abortPromise = new Promise<T>((_, reject) => {
-		abortHandler = () => reject(signal.reason)
-		signal.addEventListener('abort', abortHandler, { once: true })
+		listener = addAbortListener(signal, () => reject(signal.reason))
 	})
 
 	return Promise.race([promise, abortPromise]).finally(() => {
-		signal.removeEventListener('abort', abortHandler)
+		listener[Symbol.dispose]()
 	})
 }

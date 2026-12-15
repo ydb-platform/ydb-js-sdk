@@ -6,9 +6,9 @@ import { abortable } from '@ydbjs/abortable'
 import { Driver } from '@ydbjs/core'
 
 import { Session, SessionBusyError } from '../src/session.ts'
-import { SessionLease, SessionPool, SessionPoolFullError } from '../src/session-pool.ts'
+import { SessionPool, SessionPoolFullError } from '../src/session-pool.ts'
 
-// Golden-path SessionPool/Session/SessionLease behavior against real YDB.
+// Golden-path SessionPool and Session behavior against real YDB.
 // Scenarios that need server-side fault injection (killing a session's
 // stream mid-flight, holding CreateSession open, forcing a bad first attach
 // message) use the controlled loopback server in ../src/session-pool.test.ts
@@ -35,15 +35,15 @@ test('reuses the most recently released session first (LIFO)', async (tc) => {
 
 	let a = await pool.acquire(tc.signal)
 	let b = await pool.acquire(tc.signal)
-	let idA = a.id
-	let idB = b.id
+	let idA = a.session.id
+	let idB = b.session.id
 	expect(idA).not.toBe(idB)
 
 	a[Symbol.dispose]()
 	b[Symbol.dispose]() // top of the stack
 
 	let next = await pool.acquire(tc.signal)
-	expect(next.id).toBe(idB)
+	expect(next.session.id).toBe(idB)
 })
 
 test('rejects new waiters once the wait queue hits the cap', async (tc) => {
@@ -71,13 +71,13 @@ test('rejects new waiters once the wait queue hits the cap', async (tc) => {
 	}
 })
 
-test('exposes id and nodeId on a lease', async (tc) => {
+test('a leased session has a server identity and cannot be leased twice', async (tc) => {
 	await using pool = new SessionPool(driver, { maxSize: 1 })
 
-	let lease = await pool.acquire(tc.signal)
-	expect(lease).toBeInstanceOf(SessionLease)
-	expect(typeof lease.id).toBe('string')
-	expect(typeof lease.nodeId).toBe('bigint')
+	using lease = await pool.acquire(tc.signal)
+	expect(() => lease.session.lease(() => {})).toThrow('already leased')
+	expect(typeof lease.session.id).toBe('string')
+	expect(typeof lease.session.nodeId).toBe('bigint')
 })
 
 test('throws SessionBusyError on a second concurrent claim', async (tc) => {
@@ -105,17 +105,15 @@ test('releases the claim on dispose so a second claim succeeds', async (tc) => {
 	}).not.toThrow()
 })
 
-test('disposing a claim twice does not throw', async (tc) => {
+test('disposing an old claim cannot release the current RPC', async (tc) => {
 	let session = await Session.open(driver, tc.signal)
 	tc.onTestFinished(() => session.close('pool_close'))
 
 	let held = session.claim()
 	held[Symbol.dispose]()
+	using _ = session.claim()
 	expect(() => held[Symbol.dispose]()).not.toThrow()
-
-	expect(() => {
-		using _ = session.claim()
-	}).not.toThrow()
+	expect(() => session.claim()).toThrow(SessionBusyError)
 })
 
 test('warms the pool up to minSize on construction', async () => {

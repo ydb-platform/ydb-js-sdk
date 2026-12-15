@@ -22,7 +22,13 @@ Use measurements to test performance hypotheses, not intuition alone. Compare re
 
 Start with the behavior the user needs, the failure being addressed, and the constraints that matter. Distinguish observations from assumptions. Read the implementation and its callers before deciding where the change belongs.
 
+Let the user's goal determine the scope and deliverable. Choose a tool or skill for the question it can answer at the current decision point. A patch in another SDK can suggest a failure sequence, protocol source can establish whether it is possible here, and a small application can show what a caller observes. Use what you learn to decide whether to investigate further, revise the design, implement a change, or conclude that the current behavior meets the goal.
+
+When comparing designs, identify who should notice the improvement and what they could do or observe differently. Keep an example of the current experience. For cognitive load, try completing the same caller or maintenance task with each design and record the decisions, ordering constraints or failure cases the person has to keep in mind. Lines of code and passing test counts cannot establish that effect on their own.
+
 Trace the relevant behavior from the public entry point through the components that own it, including affected consumers and other implementations of the same rule. A local symptom may come from a misplaced responsibility or an inconsistent contract elsewhere. Understand enough of that path to explain both the cause and the consequences of the fix; reading the entire repository is not the goal.
+
+Before proposing a guard, identify who produces the input or state and which supported behavior is at risk. Follow an actual caller, a published contract, or a failure that can occur independently of the caller. A hand-written invocation can reproduce a difference from the old code. Establish separately why the difference matters to that caller. When a checked-in producer supplies the wrong value, consider fixing that producer. Public SDK inputs, transport failures and uncertain acknowledgements have their own contracts.
 
 Before copying an existing approach, establish why it exists and whether its constraints still apply. Check for shared mechanisms and newer approaches already adopted in the project, including capabilities of the supported runtime and dependencies. Prefer the approach that fits the current system, not automatically the nearest example or the newest technique.
 
@@ -95,6 +101,8 @@ Keep implementation details private. Update user-facing documentation when the c
 ## Verify claims with representative evidence
 
 Choose verification based on what could fail and where the behavior is observable. A passing test suite is evidence, not proof that the requested outcome works.
+
+For SLO workloads, start from the command the workflow runs and the question the run must answer. Trace one operation through admission, its actual outcome, the metric or integrity check, and shutdown. An ordinary timeout during load belongs in the availability measurements. A missing reply may leave the outcome unknown. Report incomplete verification when the final observation is unavailable and reserve corruption for a demonstrated mismatch. If the promise is durable state, check it through an independent observer. Before building more worker coordination, try an existing batch operation or a simpler ownership boundary and identify which guarantee would be lost by deleting the mechanism.
 
 Actively use disposable experiments, prototypes, diagnostic scripts, tests, and benchmarks to challenge assumptions and compare approaches during development. They are working tools, not automatically deliverables. Remove your one-off scaffolding from the final change unless it has lasting value. Retain focused regression coverage, reusable checks, and evidence needed to maintain correctness or performance guarantees; do not preserve every exploratory case or freeze a discarded implementation in tests.
 

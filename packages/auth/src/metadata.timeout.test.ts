@@ -27,6 +27,9 @@ test('cancels initiating and joining waits without cancelling the shared metadat
 	let firstReason = new Error('Initiating caller cancelled')
 	let secondReason = new Error('Joining caller cancelled')
 	using timeout = vi.spyOn(AbortSignal, 'timeout')
+	joining.signal.addEventListener('abort', (event) => event.stopImmediatePropagation(), {
+		once: true,
+	})
 	let first = provider.getToken(false, initiating.signal)
 	let second = provider.getToken(false, joining.signal)
 	let surviving = provider.getToken(false, tc.signal)

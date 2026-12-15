@@ -22,6 +22,10 @@
 npm install @ydbjs/core @ydbjs/query
 ```
 
+## Инструкции для агентов
+
+Для работы с запросами через `@ydbjs/query` установите навык `ydb-table` для своего агента. [Установка YDB AI Skills](https://github.com/ydb-platform/ydb-ai-skills#installation)
+
 ## Как это работает
 
 - **Теговые запросы**: `query(driver)` возвращает теговую функцию для YQL с автоматическим связыванием параметров и методами работы с транзакциями.
@@ -201,6 +205,46 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 })
 ```
 
+### Метки коммита StrictSerializableRW
+
+В режиме `strictSerializableReadWrite` YDB сохраняет порядок транзакций, которые не пересекаются во времени, даже если они обращаются к разным ключам. Метку коммита можно получить только после успешной записи в этом режиме. Если сервер не прислал метку, `commitTimestamp()` вернёт `undefined`.
+
+Для одиночного запроса сохраните объект `Query` и прочитайте метку после выполнения запроса.
+
+```ts
+let write = sql`UPSERT INTO users (id, name) VALUES (1, 'Alice')`.isolation(
+  'strictSerializableReadWrite'
+)
+await write
+let timestamp = write.commitTimestamp()
+```
+
+Для неявной транзакции режим можно задать и в тексте запроса через `PRAGMA ydb.DefaultTxMode="StrictSerializableRW";`. В низкоуровневом Query API поле `commitTimestamp` доступно в результате `session.execute()` или в `stream.summary` после полного чтения потока.
+
+Для явной транзакции сохраните исходный промис, который возвращает `sql.begin()` или `sql.transaction()`. Через `await` вы получите результат callback. Чтобы прочитать метку, вызовите `commitTimestamp()` у самого промиса.
+
+```ts
+let op = sql.begin({ isolation: 'strictSerializableReadWrite' }, async (tx) => {
+  await tx`UPSERT INTO users (id, name) VALUES (2, 'Bob')`
+  return 'saved'
+})
+let result = await op
+let ts = op.commitTimestamp()
+```
+
+При работе напрямую с `QueryClient` вызывайте `op.commitTimestamp?.()` у промиса, который вернул `client.retryTransaction()`.
+Если переопределить метод через `async` или вызвать `.then()`, получится обычный промис без этого метода.
+В обработчике `onClose` поле `tx.commitTimestamp` содержит метку только этой попытки транзакции.
+`query(client)` получает метку из самой транзакции, поэтому `sql.begin()` сохраняет её и при вызове `super.retryTransaction()` через `async`-обёртку.
+
+Если обработчик `metadata` выбросит исключение после коммита одиночного запроса, запрос завершится с ошибкой. Исходное исключение будет доступно в `cause`, а подтверждённая метка сохранится.
+Если после подтверждённого коммита обработчик `onClose` выбросит ошибку, исходный промис завершится с `TransactionCompletionError` и сохранит полученную метку.
+По отсутствию метки нельзя судить, зафиксировалась ли транзакция.
+
+Чтобы определить порядок коммитов, вызовите `timestamp.compare(otherTimestamp)`. Метод сравнивает сначала `planStep`, затем `txId`. Оба поля имеют тип `bigint` и сохраняют полный диапазон `uint64`. Если метки получены через разные экземпляры `Driver`, метод выбросит исключение.
+
+Для этого режима на сервере должна быть включена строгая сериализуемость (`EnableStrictSerializableIsolation`).
+
 ### Продвинутое: несколько наборов результатов, стриминг и события
 
 ```ts
@@ -337,27 +381,6 @@ npm run build
 ```sh
 npm test
 ```
-
-## Настройки для AI ассистентов
-
-Этот пакет содержит примеры конфигураций для AI‑ассистентов в каталоге `ai-instructions/`, чтобы генерировать безопасный YQL‑код.
-
-Быстрый старт:
-
-```bash
-# Для Cursor AI
-cp node_modules/@ydbjs/query/ai-instructions/.cursorrules.example .cursorrules
-
-# Для GitHub Copilot
-cp node_modules/@ydbjs/query/ai-instructions/.copilot-instructions.example.md .copilot-instructions.md
-
-# Для прочих ассистентов
-cp node_modules/@ydbjs/query/ai-instructions/.instructions.example.md .instructions.md
-# ИЛИ
-cp node_modules/@ydbjs/query/ai-instructions/.ai-instructions.example.md .ai-instructions.md
-```
-
-См. `SECURITY.md` для полного руководства по безопасности.
 
 ## Лицензия
 

@@ -1,7 +1,12 @@
-import type { SessionCloseReason } from './session.js'
+import type { SessionAbortedError, SessionCloseReason } from './session.js'
 
 export type PoolState = 'starting' | 'open' | 'draining' | 'closing' | 'closed' | 'destroyed'
-type SessionSlot = 'idle' | 'leased' | 'closing' | { request: number }
+type SessionSlot =
+	| 'idle'
+	| 'leased'
+	| 'closing'
+	| { request: number }
+	| { draining: 'session_shutdown' | 'node_shutdown' }
 type RequestSlot = 'waiting' | { creation: number } | { session: number }
 
 export interface PoolContext {
@@ -28,7 +33,7 @@ export type PoolEvent =
 	| { type: 'accept'; request: number }
 	| { type: 'handoff_failed'; request: number; session: number; error: unknown }
 	| { type: 'release'; session: number; serverId: string; nodeId: bigint }
-	| { type: 'lost'; session: number; reason: SessionCloseReason; error: unknown }
+	| { type: 'unavailable'; session: number; error: SessionAbortedError }
 	| { type: 'session_closed'; session: number }
 
 export type PoolCommand =
@@ -150,6 +155,19 @@ function warm(context: PoolContext, state: PoolState, commands: PoolCommand[]): 
 		createSession(context, undefined, commands)
 }
 
+function evict(
+	context: PoolContext,
+	state: PoolState,
+	session: number,
+	reason: SessionCloseReason,
+	commands: PoolCommand[]
+): void {
+	context.sessions.delete(session)
+	commands.push({ type: 'retire', session, reason, mode: 'forget', announce: true })
+	pump(context, state, commands)
+	warm(context, state, commands)
+}
+
 function returnSession(
 	context: PoolContext,
 	state: PoolState,
@@ -158,16 +176,40 @@ function returnSession(
 ): void {
 	let slot = context.sessions.get(session)
 	if (slot === undefined || slot === 'closing') return
+	if (typeof slot === 'object' && 'draining' in slot) {
+		evict(context, state, session, slot.draining, commands)
+		return
+	}
 	context.sessions.set(session, 'idle')
 	context.idle.push(session)
 	pump(context, state, commands)
 }
 
-function rejectRequests(context: PoolContext, error: unknown, commands: PoolCommand[]): void {
+function stopPool(
+	context: PoolContext,
+	mode: 'close' | 'destroy',
+	error: unknown,
+	commands: PoolCommand[]
+): void {
+	commands.push({ type: 'abort' })
 	for (let request of context.waiters) commands.push({ type: 'dequeued', request })
 	context.waiters.clear()
 	for (let request of context.requests.keys()) commands.push({ type: 'reject', request, error })
 	context.requests.clear()
+	context.idle.length = 0
+	for (let [session, slot] of context.sessions) {
+		let draining = typeof slot === 'object' && 'draining' in slot ? slot.draining : undefined
+		let close = mode === 'close' && !draining
+		if (close) context.sessions.set(session, 'closing')
+		else context.sessions.delete(session)
+		commands.push({
+			type: 'retire',
+			session,
+			reason: draining ?? 'pool_close',
+			mode: close ? 'close' : 'destroy',
+			announce: slot !== 'closing',
+		})
+	}
 }
 
 export function transitionPool(
@@ -239,10 +281,7 @@ export function transitionPool(
 			commands.push({ type: 'created', session: event.creation })
 			if (request !== undefined && context.requests.has(request))
 				offer(context, request, event.creation, commands)
-			else {
-				context.idle.push(event.creation)
-				pump(context, state, commands)
-			}
+			else context.idle.push(event.creation)
 			pump(context, state, commands)
 			break
 		}
@@ -273,25 +312,26 @@ export function transitionPool(
 			commands.push({ type: 'released', serverId: event.serverId, nodeId: event.nodeId })
 			returnSession(context, state, event.session, commands)
 			break
-		case 'lost': {
+		case 'unavailable': {
 			let slot = context.sessions.get(event.session)
 			if (slot === undefined || slot === 'closing') break
-			context.sessions.delete(event.session)
-			let index = context.idle.indexOf(event.session)
-			if (index !== -1) context.idle.splice(index, 1)
-			if (typeof slot === 'object') {
+			let { reason } = event.error
+			if (
+				slot === 'leased' &&
+				(reason === 'node_shutdown' || reason === 'session_shutdown')
+			) {
+				context.sessions.set(event.session, { draining: reason })
+				break
+			}
+			if (slot === 'idle') {
+				let index = context.idle.indexOf(event.session)
+				if (index !== -1) context.idle.splice(index, 1)
+			} else if (typeof slot === 'object') {
+				if ('draining' in slot) break
 				context.requests.delete(slot.request)
 				commands.push({ type: 'reject', request: slot.request, error: event.error })
 			}
-			commands.push({
-				type: 'retire',
-				session: event.session,
-				reason: event.reason,
-				mode: 'forget',
-				announce: true,
-			})
-			pump(context, state, commands)
-			warm(context, state, commands)
+			evict(context, state, event.session, reason, commands)
 			break
 		}
 		case 'session_closed':
@@ -304,18 +344,7 @@ export function transitionPool(
 			break
 		case 'destroy':
 			if (state === 'destroyed') break
-			commands.push({ type: 'abort' })
-			rejectRequests(context, closedError, commands)
-			for (let [session, slot] of context.sessions)
-				commands.push({
-					type: 'retire',
-					session,
-					reason: 'pool_close',
-					mode: 'destroy',
-					announce: slot !== 'closing',
-				})
-			context.sessions.clear()
-			context.idle.length = 0
+			stopPool(context, 'destroy', closedError, commands)
 			if (state !== 'closed') commands.push({ type: 'closed' })
 			state = 'destroyed'
 			break
@@ -324,19 +353,7 @@ export function transitionPool(
 	}
 	if (state === 'draining' && context.rootOperations + context.continuingOperations === 0) {
 		state = 'closing'
-		commands.push({ type: 'abort' })
-		rejectRequests(context, closedError, commands)
-		context.idle.length = 0
-		for (let session of context.sessions.keys()) {
-			context.sessions.set(session, 'closing')
-			commands.push({
-				type: 'retire',
-				session,
-				reason: 'pool_close',
-				mode: 'close',
-				announce: true,
-			})
-		}
+		stopPool(context, 'close', closedError, commands)
 	}
 	if (state === 'closing' && context.creates.size === 0 && context.sessions.size === 0) {
 		state = 'closed'

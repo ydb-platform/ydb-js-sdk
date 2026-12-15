@@ -31,6 +31,10 @@ npm install @ydbjs/core
 
 The driver owns connections. A service client's `close()` immediately cancels its active calls and token waits, discards buffered responses, and prevents new calls through that client. Other service clients and the driver's shared connections remain usable.
 
+With discovery enabled, the driver requests an early refresh when the fraction of pessimized nodes reaches `ydb.sdk.discovery_degraded_threshold` (default 50%).
+A node shutdown removes that node from balancing. If no eligible node remains, the driver retries discovery with backoff.
+Until an endpoint becomes available, new balanced calls fail with `EndpointsUnavailableError`.
+
 For an endpoint absent from discovery, await `driver.createPinnedClient(service, { nodeId, endpoint, hard }, signal)`. It requires discovery to be enabled, waits for pin publication, and returns a disposable async client. `close()` or `[Symbol.dispose]()` releases that client's pin. Ordinary `createClient(service, nodeId)` and `createClient(service, { nodeId, hard })` remain synchronous.
 
 Register a synchronous `addMetadataHook(metadata => { ... })` before creating a driver to add tracing or application headers. The driver snapshots registrations at construction; disposing the registration affects future drivers. Caller metadata is copied, and authentication, database, application, and SDK headers are applied after hooks.
@@ -186,12 +190,12 @@ All connection-pool channels carry `{ driver: DriverIdentity, nodeId: bigint, ad
 | `ydb:driver.connection.added`        | publish | (none) — also fired when a retired node reappears (revived)       |
 | `ydb:driver.connection.pessimized`   | publish | (none) — pessimization has no fixed timer                         |
 | `ydb:driver.connection.unpessimized` | publish | `duration: number` — ms the connection actually stayed pessimized |
-| `ydb:driver.connection.retired`      | publish | `reason: 'stale_active' \| 'stale_pessimized'`                    |
+| `ydb:driver.connection.retired`      | publish | `reason: 'stale_active' \| 'stale_pessimized' \| 'node_shutdown'` |
 | `ydb:driver.connection.removed`      | publish | `reason: 'idle' \| 'pool_close'`                                  |
 
 The pool exposes two distinct teardown events for connections:
 
-- `retired` — the connection was removed from active routing (its endpoint disappeared from discovery), but its gRPC channel is left open so in-flight streams can drain. A reappearing node revives the same channel and re-emits `connection.added`. A same-node address change re-dials silently: the old channel is dropped and the next RPC dials the new address — no `retired`/`removed` events fire, since the node identity is unchanged.
+- `retired` — the endpoint disappeared from discovery or the server announced a node shutdown. The driver stops routing new balanced calls to that node and keeps its channel open for in-flight streams. A reappearing node revives the same channel and re-emits `connection.added`. A same-node address change re-dials silently: the old channel is dropped and the next RPC dials the new address — no `retired`/`removed` events fire, since the node identity is unchanged.
 - `removed` — the gRPC channel was physically closed. The `reason` field distinguishes an idle teardown (`idle`) from a pool shutdown (`pool_close`).
 
 `connection.added`/`retired`/`discovery.completed` for a discovery round are published inside the `tracing:ydb:driver.discovery` span, so trace subscribers see them as span events/attributes.

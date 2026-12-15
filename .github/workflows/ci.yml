@@ -80,6 +80,8 @@ jobs:
     steps:
       # Checkout the repository
       - uses: actions/checkout@v7
+      - name: Configure test YDB
+        run: bash scripts/configure-test-ydb.sh "${{ job.services.ydb.id }}" 2136
       - uses: ./.github/actions/setup
         with:
           node-version: ${{ matrix.node-version }}

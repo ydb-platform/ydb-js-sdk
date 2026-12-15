@@ -42,17 +42,18 @@ Global guard: `endpoints.close` from any non-terminal state → `closed` (immedi
 | idle           | discovery.start                                  | discovering      | run first round                                                 |
 | idle           | pin                                              | idle             | rebuild snapshot                                                |
 | idle           | close                                            | closed           | close-before-start                                              |
-| discovering    | round_succeeded                                  | ready / degraded | apply round, settle readiness waiters, arm interval+idle_sweep  |
+| discovering    | round_succeeded                                  | ready            | apply round, settle readiness waiters, arm interval+idle_sweep  |
 | discovering    | round_succeeded (0 endpoints)                    | discovering      | rejected as retryable failure — arm backoff                     |
 | discovering    | round_failed (retryable)                         | discovering      | arm backoff, stay                                               |
 | discovering    | round_failed (non-retryable)                     | closed           | emit `failed` (only terminal-failure path)                      |
 | discovering    | timer.discovery_backoff                          | discovering      | run round                                                       |
 | discovering    | close                                            | closed           | immediate shutdown                                              |
-| ready/degraded | round_succeeded                                  | ready / degraded | apply round (revive/add/retire + blanket un-ban)                |
+| ready/degraded | round_succeeded                                  | ready            | apply round (revive/add/retire + blanket un-ban)                |
 | ready/degraded | round_succeeded (0 endpoints)                    | —                | rejected — keep last snapshot/registry, arm backoff             |
 | ready/degraded | round_failed                                     | ready/degraded   | background failure is **never** terminal; arm backoff           |
 | ready/degraded | discovery.force / timer.interval / timer.backoff | —                | single-flight (dropped while a round is in flight)              |
-| ready/degraded | rpc_failed                                       | ready / degraded | ban active→pessimized; force a round if `>threshold` pessimized |
+| ready/degraded | node_shutdown                                    | ready / degraded | retire the node and retry with backoff if routing becomes empty |
+| ready/degraded | rpc_failed                                       | ready / degraded | pessimize the node and refresh at or above the health threshold |
 | ready/degraded | rpc_ok                                           | ready / degraded | optimistic un-ban pessimized→active                             |
 | ready/degraded | timer.idle_sweep                                 | —                | emit idle_sweep effect                                          |
 | ready/degraded | channel_closeable                                | —                | drop a retired channel, emit `removed{idle}`                    |
@@ -107,15 +108,20 @@ hard-pin, and the pile-relaxed last-resort tiers still route if every pile is un
 - **Pessimization has no fixed timer.** A node is banned on a reported transport
   failure and recovered by an optimistic un-ban on the next successful RPC or a
   blanket un-ban on any successful discovery round.
-- **Discovery** keeps a steady background interval plus a degradation-triggered
-  forced round (`> threshold` pessimized), single-flight, with equal-jitter backoff.
-  An initial failure is retryable (stays `discovering`); only a non-retryable error is
-  terminal.
+- **Discovery** runs periodically and starts early when the share of pessimized nodes among active and pessimized nodes reaches the configured threshold (default 50%).
+  Both transport failures and node shutdowns can reach the threshold.
+  Losing the last routable node schedules discovery with backoff.
+  Only one round runs at a time. An in-flight round can supply a replacement, and further losses leave a pending retry in place.
+  If filtering out shutdown nodes leaves an empty result, the driver preserves the current routing snapshot and retries with backoff.
+  A non-retryable failure during initial discovery is terminal.
 
 ### Retired-connection lifecycle (churn-avoidance)
 
-A connection dropped from discovery is **not** torn down while it works: live streams
-drain on it and a brief flap does not close it. New RPCs are simply not routed there.
+The driver retires a connection when its endpoint disappears from discovery or Query Service reports `node_shutdown` on `AttachSession`.
+Query reports the node ID from `CreateSession` because a different node can proxy the attach stream.
+Retirement excludes the node from all balancing tiers and preserves the channel for calls with node affinity.
+After a shutdown hint, only a discovery round started after the hint can put the node back in rotation.
+A successful RPC can still complete on the draining node and carries no information about its readiness for new sessions.
 The `idle_sweep` effect keeps retired connections while they are ready or have calls in flight, removes closed connections immediately, and reaps other states after `retiredGraceMs` from retirement. A returning node reuses the same connection; another retirement starts a new grace interval. Still-discovered connections are never proactively closed. The transport retires HTTP/2 sessions after GOAWAY while allowing accepted calls to finish.
 
 ### Direct topic IO

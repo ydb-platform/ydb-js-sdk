@@ -22,6 +22,10 @@ The `@ydbjs/query` package provides a tagged template API and a raw SQL client f
 npm install @ydbjs/core @ydbjs/query
 ```
 
+## Coding agents
+
+For help writing queries with `@ydbjs/query`, install the `ydb-table` skill for your coding agent. [YDB AI Skills installation](https://github.com/ydb-platform/ydb-ai-skills#installation)
+
 ## How It Works
 
 - **Tagged Queries**: `query(driver)` returns a tagged template function with automatic parameter binding and transaction helpers.
@@ -222,6 +226,46 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 })
 ```
 
+### StrictSerializableRW commit timestamps
+
+`strictSerializableReadWrite` preserves the real-time order of non-overlapping transactions, even when they access different keys. YDB can return a commit timestamp only for successful writes in this mode. If the server omits the timestamp, `commitTimestamp()` returns `undefined`.
+
+For a single query, keep the `Query` object and read its timestamp after execution.
+
+```ts
+let write = sql`UPSERT INTO users (id, name) VALUES (1, 'Alice')`.isolation(
+  'strictSerializableReadWrite'
+)
+await write
+let timestamp = write.commitTimestamp()
+```
+
+For an implicit transaction, you can also set `PRAGMA ydb.DefaultTxMode="StrictSerializableRW";` in the query text. With the raw Query API, read `commitTimestamp` on the result of `session.execute()` or on `stream.summary` after fully consuming the stream.
+
+For an explicit transaction, keep the original promise returned by `sql.begin()` or `sql.transaction()`. Awaiting it gives you the callback result. Read the timestamp on the promise itself.
+
+```ts
+let op = sql.begin({ isolation: 'strictSerializableReadWrite' }, async (tx) => {
+  await tx`UPSERT INTO users (id, name) VALUES (2, 'Bob')`
+  return 'saved'
+})
+let result = await op
+let ts = op.commitTimestamp()
+```
+
+With the raw `QueryClient`, use `op.commitTimestamp?.()` on the promise returned by `client.retryTransaction()`.
+An `async` override or a `.then()` chain can return a plain promise without the method.
+Inside a raw transaction's `onClose` hook, `tx.commitTimestamp` holds the position of that attempt only.
+`query(client)` reads this position from the transaction, so `sql.begin()` retains the timestamp through an `async` override that delegates to `super.retryTransaction()`.
+
+If a `metadata` listener throws after an inline commit, the query rejects with the listener error as its cause and keeps the confirmed timestamp.
+If an `onClose` hook fails after a confirmed commit, the original promise rejects with `TransactionCompletionError` and keeps the reported timestamp.
+An absent timestamp alone does not establish whether the transaction committed.
+
+Use `timestamp.compare(otherTimestamp)` to order commits from the same `Driver`. It compares `planStep` first, then `txId`. Both fields are `bigint` values preserving the full unsigned 64-bit range. Comparison throws if the timestamps come from different drivers.
+
+The server must have strict serializable isolation enabled (`EnableStrictSerializableIsolation`).
+
 ### Advanced: Multiple Result Sets, Streaming, and Events
 
 ```ts
@@ -415,7 +459,20 @@ Every payload starts with a `driver: DriverIdentity` field (defined in `@ydbjs/c
 | `ydb:query.session.waiter.enqueued` | publish | _(none)_ — a caller started waiting because the pool is saturated           |
 | `ydb:query.session.waiter.dequeued` | publish | _(none)_ — waiter resolved, rejected, or was aborted                        |
 
-`reason` (`SessionCloseReason`) is one of: `'pool_close'` (pool tear-down), `'attach_failed'` (initial AttachStream rejected — session never lived), `'stream_closed'` (attach stream ended cleanly, e.g. server-side TTL), `'stream_error'` (attach stream errored mid-flight), or `'invalidated'` (the SDK retired a session after a fatal status or interrupted query). Invalidating a session closes Attach rather than issuing DeleteSession, so it emits `session.closed` without a `session.delete` RPC trace.
+The session close reason identifies which side ended the session.
+
+- `pool_close` — the pool is shutting down.
+- `attach_failed` — the initial attach failed before the pool could use the session.
+- `stream_closed` — the attach stream ended cleanly without a shutdown hint.
+- `stream_error` — the attach stream failed.
+- `invalidated` — a fatal status or interrupted query made the session unsafe to reuse.
+- `session_shutdown` — the server is shutting down this session.
+- `node_shutdown` — the server is shutting down the node that owns this session.
+
+After either shutdown hint, the SDK waits for the outstanding RPC to finish and rejects new statements and commits on that session.
+The server may still cancel the RPC at its shutdown deadline.
+With discovery enabled, a node shutdown also excludes the node from balancing until a subsequent discovery round advertises it again.
+Invalidation and server shutdown emit `session.closed` without a `session.delete` RPC trace.
 
 `pool.opened.minSize` reports the best-effort warm-up target. A failed background creation does not start an unbounded retry loop; queued operations continue to drive session creation within the pool limit.
 
@@ -492,29 +549,6 @@ npm run build
 ```sh
 npm test
 ```
-
-## AI Assistant Configuration
-
-This package includes example configuration files for AI assistants to generate secure YQL code in the `ai-instructions/` directory:
-
-### Available Examples:
-
-- `ai-instructions/.cursorrules.example` - Cursor AI (legacy format)
-- `ai-instructions/.instructions.example.md` - General AI assistants
-- `ai-instructions/.ai-instructions.example.md` - Alternative general format
-- `ai-instructions/.copilot-instructions.example.md` - GitHub Copilot specific
-
-Copy the appropriate file to your project root (remove `.example` suffix) to ensure AI-generated code follows YDB security best practices.
-
-**Quick setup:**
-
-```bash
-# Choose the appropriate file for your AI assistant
-cp node_modules/@ydbjs/query/ai-instructions/.cursorrules.example .cursorrules
-cp node_modules/@ydbjs/query/ai-instructions/.instructions.example.md .instructions.md
-```
-
-See `SECURITY.md` for complete security guidelines.
 
 ## License
 

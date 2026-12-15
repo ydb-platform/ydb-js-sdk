@@ -1,5 +1,5 @@
 // oxlint-disable no-await-in-loop
-import { tracingChannel } from 'node:diagnostics_channel'
+import { channel, tracingChannel } from 'node:diagnostics_channel'
 import { afterEach, expect, test } from 'vitest'
 
 import { context, propagation, trace } from '@opentelemetry/api'
@@ -11,6 +11,7 @@ import {
 } from '@opentelemetry/core'
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
 
+import { EVENT_CHANNELS, buildTracingChannels } from '../src/channels.ts'
 import { YdbInstrumentation } from '../src/index.ts'
 
 let exporter = new InMemorySpanExporter()
@@ -88,18 +89,22 @@ test('reclaims ctx via WeakMap on orphaned start without asyncEnd', async () => 
 	expect(ref!.deref()).toBeUndefined()
 })
 
-test('releases channel handler references after disable', async () => {
-	let ref: WeakRef<YdbInstrumentation>
+test('releases channel handler references after disable', () => {
+	let options = { captureQueryText: false, emitAcquireSessionSpan: true }
+	let channels = buildTracingChannels(options).flatMap((entry) => {
+		let ch = tracingChannel(entry.channel)
+		return [ch.start, ch.asyncEnd, ch.error]
+	})
+	for (let entry of EVENT_CHANNELS) channels.push(channel(entry.channel))
 
-	;(() => {
-		let inst = new YdbInstrumentation()
-		inst.enable()
-		inst.disable()
-		ref = new WeakRef(inst)
-	})()
+	let subscribed = () => channels.filter((ch) => ch.hasSubscribers).map((ch) => ch.name)
+	expect(subscribed()).toEqual([])
+	active = new YdbInstrumentation(options)
+	active.enable()
+	expect(subscribed()).toEqual(channels.map((ch) => ch.name))
 
-	await settle()
-	expect(ref!.deref()).toBeUndefined()
+	active.disable()
+	expect(subscribed()).toEqual([])
 })
 
 test('does not retain ctx across 1k tracePromise iterations', async () => {

@@ -6,6 +6,7 @@ import { abortable, linkSignals } from '@ydbjs/abortable'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import {
 	ExecMode,
+	type ExecuteQueryResponsePart,
 	QueryServiceDefinition,
 	StatsMode,
 	Syntax,
@@ -38,18 +39,21 @@ import {
 } from './session-pool.js'
 import { type QueryPart, QueryStream, type QuerySummary } from './stream.js'
 import { type QueryResult, type ResultTypes, collect } from './result.js'
+import { VirtualTimestamp } from './virtual-timestamp.js'
 
 export { type QueryStream, type QueryPart, type QuerySummary } from './stream.js'
 export type { QueryResult, ResultSet, ResultTypes } from './result.js'
 
 export type { QueryParameters } from './parameters.js'
-export type Isolation =
-	| 'implicit'
-	| 'serializableReadWrite'
-	| 'snapshotReadOnly'
-	| 'snapshotReadWrite'
-	| 'onlineReadOnly'
-	| 'staleReadOnly'
+
+let transactionModes = [
+	'serializableReadWrite',
+	'strictSerializableReadWrite',
+	'snapshotReadOnly',
+	'snapshotReadWrite',
+] as const
+let statementModes = [...transactionModes, 'implicit', 'onlineReadOnly', 'staleReadOnly'] as const
+export type Isolation = (typeof statementModes)[number]
 
 export interface OperationOptions {
 	signal?: AbortSignal | undefined
@@ -73,7 +77,26 @@ export interface StatementOptions extends Pick<OperationOptions, 'signal' | 'tim
 }
 
 export interface TransactionOptions extends OperationOptions {
-	isolation?: 'serializableReadWrite' | 'snapshotReadOnly' | 'snapshotReadWrite' | undefined
+	isolation?: (typeof transactionModes)[number] | undefined
+}
+
+// An async override of QueryClient.retryTransaction returns a plain Promise.
+type RetryTransactionPromise<T> = Promise<T> & {
+	commitTimestamp?(): VirtualTimestamp | undefined
+}
+
+export interface TransactionPromise<T> extends Promise<T> {
+	/** The server's commit position, if reported for a confirmed write. */
+	commitTimestamp(): VirtualTimestamp | undefined
+}
+
+type TransactionSummary = Pick<QuerySummary, 'commitTimestamp'>
+
+export function transactionPromise<T>(
+	run: (summary: TransactionSummary) => Promise<T>
+): TransactionPromise<T> {
+	let summary: TransactionSummary = {}
+	return Object.assign(run(summary), { commitTimestamp: () => summary.commitTimestamp })
 }
 
 export interface QueryClientOptions {
@@ -104,6 +127,8 @@ export interface QueryExecutor {
 
 export interface Transaction extends QueryExecutor {
 	readonly transactionId: string
+	/** Available in onClose if the server confirmed a write in this attempt. */
+	readonly commitTimestamp?: VirtualTimestamp | undefined
 	execute<T extends ResultTypes = ResultTypes>(
 		text: string,
 		parameters?: QueryParameters,
@@ -153,6 +178,14 @@ class StreamClosedError extends Error {
 	}
 }
 
+export class MetadataObserverError extends Error {
+	commitTimestamp?: VirtualTimestamp
+
+	constructor(cause: unknown) {
+		super('Query metadata observer failed.', { cause })
+	}
+}
+
 type PreparedQuery = {
 	text: string
 	bytes: Uint8Array
@@ -186,17 +219,7 @@ export function prepareQuery(
 		throw new TypeError('rowMode must be object or array.')
 	}
 
-	if (
-		options.isolation !== undefined &&
-		![
-			'implicit',
-			'serializableReadWrite',
-			'snapshotReadOnly',
-			'snapshotReadWrite',
-			'onlineReadOnly',
-			'staleReadOnly',
-		].includes(options.isolation)
-	) {
+	if (options.isolation !== undefined && !statementModes.includes(options.isolation)) {
 		throw new TypeError('Unsupported query isolation.')
 	}
 
@@ -363,6 +386,7 @@ class Attempt implements Transaction {
 		if (this.#sealed) throw new Error('Transaction has ended; its executor is closed.')
 		if (this.#failed) throw this.#failure
 		this.signal.throwIfAborted()
+		this.#session.assertUsable()
 	}
 
 	beforeCommit(fn: (signal?: AbortSignal) => void | Promise<void>): void {
@@ -424,7 +448,7 @@ class Attempt implements Transaction {
 	open<Row>(prepared: PreparedQuery): QueryStream<Row> {
 		let timeout = timeoutSignal(prepared.options)
 		let stream: QueryStream<Row> = new QueryStream<Row>(
-			(signal, complete) => this.#read<Row>(prepared, signal, complete),
+			(signal) => this.#read<Row>(prepared, signal),
 			[
 				this.signal,
 				...(prepared.options.signal ? [prepared.options.signal] : []),
@@ -444,21 +468,20 @@ class Attempt implements Transaction {
 
 	async *#read<Row>(
 		prepared: PreparedQuery,
-		signal: AbortSignal,
-		complete: (summary: QuerySummary) => void
-	): AsyncGenerator<QueryPart<Row>> {
+		signal: AbortSignal
+	): AsyncGenerator<QueryPart<Row>, QuerySummary> {
 		this.check()
 		let finished = false
 		try {
-			yield* readQuery<Row>(
+			let summary = yield* readQuery<Row>(
 				this.#driver,
 				this.#session,
 				prepared,
 				signal,
-				complete,
 				this.idempotent
 			)
 			finished = true
+			return summary
 		} catch (error) {
 			this.#failed = true
 			this.#failure =
@@ -531,11 +554,14 @@ function executorScope(attempt: Attempt): QueryExecutor {
 	return executor
 }
 
-function transactionScope(attempt: Attempt): Transaction {
+function transactionScope(attempt: Attempt, summary: TransactionSummary): Transaction {
 	let beforeCommit = attempt.beforeCommit.bind(attempt)
 	return Object.freeze({
 		...executorScope(attempt),
 		transactionId: attempt.transactionId,
+		get commitTimestamp() {
+			return attempt.committed ? summary.commitTimestamp : undefined
+		},
 		beforeCommit,
 		onCommit: beforeCommit,
 		onRollback: attempt.onRollback.bind(attempt),
@@ -610,12 +636,24 @@ export class QueryClient implements AsyncDisposable, Disposable {
 
 	retryTransaction<T>(
 		callback: (transaction: Transaction, signal: AbortSignal) => Promise<T>
-	): Promise<T>
+	): RetryTransactionPromise<T>
 	retryTransaction<T>(
 		options: TransactionOptions,
 		callback: (transaction: Transaction, signal: AbortSignal) => Promise<T>
-	): Promise<T>
-	async retryTransaction<T>(
+	): RetryTransactionPromise<T>
+	retryTransaction<T>(
+		optionsOrCallback:
+			| TransactionOptions
+			| ((transaction: Transaction, signal: AbortSignal) => Promise<T>),
+		callback?: (transaction: Transaction, signal: AbortSignal) => Promise<T>
+	): TransactionPromise<T> {
+		return transactionPromise((summary) =>
+			this.#retryTransaction(summary, optionsOrCallback, callback)
+		)
+	}
+
+	async #retryTransaction<T>(
+		summary: TransactionSummary,
 		optionsOrCallback:
 			| TransactionOptions
 			| ((transaction: Transaction, signal: AbortSignal) => Promise<T>),
@@ -629,7 +667,7 @@ export class QueryClient implements AsyncDisposable, Disposable {
 			throw new TypeError('retryTransaction() requires an async callback.')
 		validateOperation(options)
 		let isolation = options.isolation ?? 'serializableReadWrite'
-		if (!['serializableReadWrite', 'snapshotReadOnly', 'snapshotReadWrite'].includes(isolation))
+		if (!transactionModes.includes(isolation))
 			throw new TypeError('Unsupported transaction isolation.')
 		return transactionCh.tracePromise(
 			() =>
@@ -677,12 +715,13 @@ export class QueryClient implements AsyncDisposable, Disposable {
 					let failure: unknown
 					let result: T | undefined
 					try {
-						signal.throwIfAborted()
+						attempt.check()
 						result = await abortable(
 							attempt.cancellationSignal,
-							Promise.resolve(caller(transactionScope(attempt), signal))
+							Promise.resolve(caller(transactionScope(attempt, summary), signal))
 						)
 						attempt.assertConsumed()
+						attempt.check()
 						await Promise.all(
 							// Capture synchronous throws so every started hook remains observed.
 							attempt.takeCommitHooks().map(async (hook) => {
@@ -693,6 +732,7 @@ export class QueryClient implements AsyncDisposable, Disposable {
 							})
 						)
 						attempt.assertConsumed()
+						attempt.check()
 						attempt.seal()
 						let response = await commitCh
 							.tracePromise(
@@ -719,6 +759,12 @@ export class QueryClient implements AsyncDisposable, Disposable {
 						}
 						committed = true
 						attempt.committed = true
+						if (response.commitTimestamp) {
+							summary.commitTimestamp = new VirtualTimestamp(
+								response.commitTimestamp,
+								this.#driver.identity
+							)
+						}
 					} catch (cause) {
 						attempt.seal()
 						let error = attempt.failure(cause)
@@ -902,9 +948,8 @@ async function* readQuery<Row>(
 	session: Session,
 	prepared: PreparedQuery,
 	signal: AbortSignal,
-	complete: (summary: QuerySummary) => void,
 	idempotent: boolean
-): AsyncGenerator<QueryPart<Row>> {
+): AsyncGenerator<QueryPart<Row>, QuerySummary> {
 	// oxlint-disable-next-line no-underscore-dangle
 	using _claim = session.claim()
 	let { text, bytes, options } = prepared
@@ -913,7 +958,7 @@ async function* readQuery<Row>(
 	let columns = new Map<number, readonly Column[]>()
 	let finished = false
 	let serverError: YDBError | undefined
-	let observerError: Error | undefined
+	let observerError: MetadataObserverError | undefined
 	let context: ExecuteContext = {
 		driver: driver.identity,
 		text,
@@ -943,6 +988,7 @@ async function* readQuery<Row>(
 		void traced.catch(() => {})
 	}
 	try {
+		let commitTimestamp: ExecuteQueryResponsePart['commitTimestamp']
 		let stream = rpc.executeQuery([session.encodedId, bytes], {
 			signal,
 			onTrailer: (metadata) => {
@@ -951,7 +997,7 @@ async function* readQuery<Row>(
 					try {
 						options.onMetadata(metadata)
 					} catch (cause) {
-						observerError = new Error('Query metadata observer failed.', { cause })
+						observerError = new MetadataObserverError(cause)
 					}
 				}
 			},
@@ -962,8 +1008,11 @@ async function* readQuery<Row>(
 				serverError = new YDBError(part.status, part.issues)
 				continue
 			}
-			if (observerError) throw observerError
 			if (serverError) continue
+			// Only the final part carries a commit position, including when YQL chose the mode.
+			commitTimestamp = part.commitTimestamp
+			// Trailers can arrive before buffered parts. Drain to EOF to verify the final status.
+			if (observerError) continue
 			if (part.execStats) summary.stats = part.execStats
 			if (!part.resultSet) continue
 			let index = Number(part.resultSetIndex)
@@ -1004,9 +1053,14 @@ async function* readQuery<Row>(
 			if (fatalSessionStatus(serverError.code)) session.invalidate()
 			throw serverError
 		}
-		if (observerError) throw observerError
-		complete(summary)
+		if (commitTimestamp)
+			summary.commitTimestamp = new VirtualTimestamp(commitTimestamp, driver.identity)
+		if (observerError) {
+			if (summary.commitTimestamp) observerError.commitTimestamp = summary.commitTimestamp
+			throw observerError
+		}
 		done?.resolve()
+		return summary
 	} catch (error) {
 		let reason = !finished && signal.aborted ? signal.reason : error
 		done?.reject(reason)
