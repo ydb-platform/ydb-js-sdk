@@ -45,7 +45,7 @@ jobs:
       - name: Update deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libatomic1
+          sudo apt-get install -y libatomic1 rsync
 
       - name: Install dependencies
         run: |
@@ -96,7 +96,7 @@ jobs:
         with:
           node-version: '26.14.0'
 
-      - name: Build both revisions with the same workload source
+      - name: Copy the current workload source to the baseline
         run: |
           current="$GITHUB_WORKSPACE/current/tests/slo"
           baseline="$GITHUB_WORKSPACE/baseline/tests/slo"
