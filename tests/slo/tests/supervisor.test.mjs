@@ -17,12 +17,15 @@ async function metricsEndpoint(t) {
 			response.end()
 		})
 	})
+
 	collector.listen(0, '127.0.0.1')
 	await once(collector, 'listening')
+
 	t.after(async () => {
 		collector.closeAllConnections()
 		await new Promise((resolve) => collector.close(resolve))
 	})
+
 	return `http://127.0.0.1:${collector.address().port}/v1/metrics`
 }
 
@@ -36,8 +39,10 @@ for (let [name, seconds, workerCode, expected] of [
 	test(name, { timeout: 15_000 }, async (t) => {
 		let dir = await mkdtemp(join(tmpdir(), 'slo-supervisor-'))
 		t.after(() => rm(dir, { recursive: true, force: true }))
+
 		await copyFile(new URL('../dist/index.js', import.meta.url), join(dir, 'index.js'))
 		await writeFile(join(dir, 'package.json'), '{"type":"module"}')
+
 		let worker = workerCode === 'restart' ? 'kv.probe' : 'probe'
 		await writeFile(
 			join(dir, `${worker}.js`),
@@ -47,14 +52,20 @@ for (let [name, seconds, workerCode, expected] of [
 				writeFileSync('restarted', '')
 				process.exit(7)
 			}
-			if (Number(process.env.PROBE_EXIT) === 65) process.exit(65)
+
+			if (Number(process.env.PROBE_EXIT) === 65) {
+				process.exit(65)
+			}
+
 			let { parentPort } = await import('node:worker_threads')
+
 			parentPort.on('message', (data) => {
 				if (data.type === 'stop') {
 					parentPort.close()
 					process.exit(process.env.PROBE_EXIT === 'restart' ? 0 : Number(process.env.PROBE_EXIT))
 				}
 			})
+
 			console.log('WORKER_READY')
 		`
 		)
@@ -72,26 +83,36 @@ for (let [name, seconds, workerCode, expected] of [
 			stdio: ['ignore', 'pipe', 'pipe'],
 			signal: t.signal,
 		})
+
 		let sent = false
 		let stdout = '',
 			stderr = ''
+
 		proc.stdout.on('data', (chunk) => {
 			stdout += chunk
+
 			if (seconds === '0' && !sent && stdout.includes('WORKER_READY')) {
 				sent = true
 				proc.kill('SIGTERM')
 			}
 		})
+
 		proc.stderr.on('data', (chunk) => {
 			stderr += chunk
 		})
+
 		let [exitCode] = await once(proc, 'close')
 		assert.equal(exitCode, expected, stdout + stderr)
-		if (seconds === '0') assert.doesNotMatch(stdout, /duration elapsed/)
+
+		if (seconds === '0') {
+			assert.doesNotMatch(stdout, /duration elapsed/)
+		}
+
 		if (workerCode === 'restart') {
 			assert.match(stderr, /restart 1\/3/)
 			assert.match(stdout, /duration elapsed/)
 		}
+
 		if (workerCode === 65) {
 			assert.match(stderr, /reported an integrity failure/)
 			assert.doesNotMatch(stderr, /restart/)
@@ -106,17 +127,17 @@ test(
 		let endpoint = await metricsEndpoint(t)
 		let index = fileURLToPath(new URL('../dist/index.js', import.meta.url))
 		await assert.rejects(
-			promisify(execFile)(
-				process.execPath,
-				[index, '--setup=topic.setup', '--topic.setup.partitions=0'],
-				{
-					env: { ...process.env, OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: endpoint },
-					timeout: 8000,
-				}
-			),
+			promisify(execFile)(process.execPath, [index, '--setup=topic.setup'], {
+				env: {
+					...process.env,
+					YDB_CONNECTION_STRING: '',
+					OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: endpoint,
+				},
+				timeout: 8000,
+			}),
 			{
 				code: 1,
-				stderr: /partitions must be a positive integer[\s\S]*setup failed with code 1/,
+				stderr: /Invalid connection string[\s\S]*setup failed with code 1/,
 			}
 		)
 	}

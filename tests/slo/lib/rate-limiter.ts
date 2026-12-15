@@ -11,18 +11,26 @@ export class RateLimiter {
 
 	async wait(signal: AbortSignal): Promise<void> {
 		signal.throwIfAborted()
-		if (this.#intervalMs === 0) return
+
+		if (this.#intervalMs === 0) {
+			return
+		}
 
 		let now = performance.now()
 		let reservedAt: number
+
 		if (now >= this.#next) {
 			reservedAt = now
 		} else {
 			reservedAt = this.#next
 		}
+
 		this.#next = reservedAt + this.#intervalMs
 
 		let delay = reservedAt - now
-		if (delay > 0) await sleep(delay, undefined, { signal })
+
+		if (delay > 0) {
+			await sleep(delay, undefined, { signal })
+		}
 	}
 }

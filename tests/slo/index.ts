@@ -33,6 +33,7 @@ function parseArgv(args: string[]) {
 	for (let token of tokens) {
 		assert(token.kind === 'option' && token.value !== undefined, 'Expected --key=value')
 		let { name, value } = token
+
 		switch (name) {
 			case 'setup':
 				setup = value
@@ -46,6 +47,7 @@ function parseArgv(args: string[]) {
 			default: {
 				let dot = name.lastIndexOf('.')
 				assert(dot > 0, `Expected a worker option, got --${name}`)
+
 				let worker = name.slice(0, dot)
 				let options = params.get(worker) ?? {}
 				options[name.slice(dot + 1)] = value
@@ -53,6 +55,7 @@ function parseArgv(args: string[]) {
 			}
 		}
 	}
+
 	return { setup, teardown, workers, params }
 }
 
@@ -60,8 +63,10 @@ let cli = parseArgv(process.argv.slice(2))
 
 process.env['SLO_KV_NAMESPACE'] ??= randomUUID().replaceAll('-', '')
 let duration = parseInt(process.env['WORKLOAD_DURATION'] || '60', 10)
+
 let ctrl = new AbortController()
 let failure: string | undefined
+
 function fail(message: string) {
 	failure ??= message
 	console.error('[index]', message)
@@ -86,10 +91,12 @@ function workerData(name: string) {
 
 async function runPhase(name: string): Promise<number> {
 	await using group = new WorkerGroup()
+
 	try {
 		return await runWorker(group, name, workerData(name))
 	} catch (error) {
 		console.error('[index] %s failed:', name, error)
+
 		return 1
 	}
 }
@@ -100,26 +107,39 @@ async function runContinuous(group: WorkerGroup, name: string) {
 
 	while (!ctrl.signal.aborted) {
 		console.log('[index] spawned %s', name)
+
 		// oxlint-disable-next-line no-await-in-loop
 		let code = await runWorker(group, name, data, { signal: ctrl.signal })
+
 		if (code === INTEGRITY_FAILURE) {
 			fail(`${name} reported an integrity failure, aborting run`)
 			ctrl.abort()
+
 			return
 		}
-		if (code !== 0) fail(`verification incomplete: ${name} exited with code ${code}`)
-		if (ctrl.signal.aborted) return
+
+		if (code !== 0) {
+			fail(`verification incomplete: ${name} exited with code ${code}`)
+		}
+
+		if (ctrl.signal.aborted) {
+			return
+		}
 
 		let now = Date.now()
 		restarts = restarts.filter((when) => now - when < 60_000)
+
 		if (restarts.length === 3) {
 			fail(`${name} exceeded restart cap, aborting run`)
 			ctrl.abort()
+
 			return
 		}
+
 		restarts.push(now)
 		sdk_workload_restarts_total.add(1, { worker: name })
 		console.error('[index] %s exited unexpectedly (restart %d/3)', name, restarts.length)
+
 		// oxlint-disable-next-line no-await-in-loop
 		await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** (restarts.length - 1)))
 	}
@@ -129,35 +149,42 @@ if (cli.setup) {
 	console.log('[index] setup: %s', cli.setup)
 	let code = await runPhase(cli.setup)
 
-	if (code !== 0) fail(`setup failed with code ${code}`)
+	if (code !== 0) {
+		fail(`setup failed with code ${code}`)
+	}
 }
 
 if (failure === undefined && !ctrl.signal.aborted && cli.workers.length > 0) {
 	console.log('[index] run: duration=%ds, workers=%s', duration, cli.workers.join(','))
-	let timer = duration
+
+	await using group = new WorkerGroup()
+	using timer = duration
 		? setTimeout(() => {
 				console.log('[index] duration elapsed, stopping workers')
 				ctrl.abort()
 			}, duration * 1000)
 		: undefined
 	timer?.unref()
-	await using group = new WorkerGroup()
+
 	let running = cli.workers.map((name) => runContinuous(group, name))
+
 	try {
 		await Promise.all(running)
 	} catch (error) {
 		fail(String(error))
 		ctrl.abort()
+
 		await Promise.allSettled(running)
-	} finally {
-		clearTimeout(timer)
 	}
 }
 
 if (cli.teardown) {
 	console.log('[index] teardown: %s', cli.teardown)
 	let code = await runPhase(cli.teardown)
-	if (code !== 0) fail(`teardown failed with code ${code}`)
+
+	if (code !== 0) {
+		fail(`teardown failed with code ${code}`)
+	}
 }
 
 await shutdownTelemetry('index')
