@@ -63,7 +63,11 @@ Set the read keyspace within the prefilled range. A successful read must return 
 
 ## Run the topic workload under chaos
 
-The reader checks the sequence numbers it observes for each producer. Its first observation establishes a baseline. Lower values are counted as redeliveries. A forward jump fails the run: the supervisor stops the other workers, runs teardown and exits nonzero. The `telemetry` profile is optional for this check. Bring the stack up detached, then use `docker wait` to capture the workload's exit code.
+`start:topic` distributes 100 messages per second across ten producers, one per partition. A write measures one message through `flush()`. A read measures processing and committing a non-empty batch. The reader counts each producer sequence once. A gap such as 1, 2, 4 fails the run.
+
+The writer and reader stop independently. A reader can finish behind the writer. The SLO report shows `topic_read_lag_messages` over time and `topic_final_read_lag_messages` at shutdown. Lag is the number of acknowledged messages minus unique deliveries, floored at zero because the workers export independently. It does not measure committed offsets.
+
+At 100 messages/s the report warns above 100 messages and marks values above 500 as critical. The range check uses the report's trimmed mean. The final check uses the last sample. These thresholds do not change the workload exit code.
 
 ```bash
 cd tests/slo
@@ -76,7 +80,7 @@ docker compose logs -f workload-current &   # follow the run (optional)
 docker wait ydb-workload-current             # blocks, prints the exit code
 ```
 
-Exit zero covers the observed sequences. A restarted reader establishes a new baseline. Messages before each first observation and the unread tail at shutdown lie outside this check. Setup and teardown recreate and drop the workload's topic; use a disposable database or a dedicated topic name for each concurrent run.
+Run against a disposable single-database YDB instance. Each run creates a topic with a unique suffix and drops it on teardown.
 
 Select the runtime with `IMAGE=oven/bun` to exercise the Bun build instead of Node.
 

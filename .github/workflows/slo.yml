@@ -29,6 +29,36 @@ jobs:
             command: >-
               --setup=kv.setup --teardown=kv.teardown --worker=kv.read --worker=kv.write
               --kv.read.rps=1000 --kv.write.rps=100
+          - name: node-topic
+            image: node:26.14.0
+            command: &topic-command >-
+              --setup=topic.setup --worker=topic.write --worker=topic.read --teardown=topic.teardown
+              --topic.setup.partitions=10 --topic.write.rps=100
+            metrics: &topic-metrics |
+              metrics:
+                - name: topic_read_lag_messages
+                  unit: messages
+                  query: &lag |
+                    clamp_min(
+                      sum by (ref) (sdk_topic_messages{state="acknowledged"})
+                      - sum by (ref) (sdk_topic_messages{state="delivered"}),
+                      0
+                    )
+                - name: topic_final_read_lag_messages
+                  type: instant
+                  unit: messages
+                  query: *lag
+            thresholds: &topic-thresholds |
+              metrics:
+                - pattern: "topic_*lag_messages"
+                  direction: lower_is_better
+                  warning_max: 100
+                  critical_max: 500
+          - name: bun-topic
+            image: oven/bun
+            command: *topic-command
+            metrics: *topic-metrics
+            thresholds: *topic-thresholds
         topology:
           - name: regular
             workload_suffix: ''
@@ -134,6 +164,8 @@ jobs:
           workload_name: ${{ format('{0}{1}', matrix.sdk.name, matrix.topology.workload_suffix) }}
           workload_duration: '900'
           fail_on_workload_error: true
+          metrics_yaml: ${{ matrix.sdk.metrics }}
+          thresholds_yaml: ${{ matrix.sdk.thresholds }}
           workload_current_ref: ${{ github.head_ref || github.ref_name }}
           workload_current_image: ydb-app-current
           workload_current_command: ${{ matrix.sdk.command }}
