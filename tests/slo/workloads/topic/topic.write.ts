@@ -2,64 +2,48 @@ import { workerData } from 'node:worker_threads'
 
 import { Driver } from '@ydbjs/core'
 import { TopicWriter } from '@ydbjs/topic'
+import { GZIP_CODEC, RAW_CODEC, ZSTD_CODEC } from '@ydbjs/topic/codec'
 
-import { installSafetyHandlers } from '../../lib/safety.ts'
-import { meterProvider, registerMemoryUsage } from '../../lib/telemetry.ts'
-import { RateLimiter } from '../../lib/rate-limiter.ts'
-import { type WorkerData, abortOnStop } from '../../lib/worker-api.ts'
-
-installSafetyHandlers()
+import { openTopicMetrics } from '../../lib/telemetry.ts'
+import { type WorkerData, abortOnStop, runPaced } from '../../lib/worker-api.ts'
 
 let { name, params } = workerData as WorkerData
-let rps = Number(params['rps'] ?? 100)
-let size = Number(params['size'] ?? 128)
 let topic = params['topic'] ?? 'slo-topic'
 let partitions = Number(params['partitions'] ?? 10)
-
-registerMemoryUsage(meterProvider.getMeter('topic-write-meter'), name)
+let rps = Number(params['rps'] ?? 100)
+let payload = new Uint8Array(Number(params['size'] ?? 1024))
+let codecs = [RAW_CODEC, GZIP_CODEC, ZSTD_CODEC]
 
 {
-	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
-	await driver.ready()
-
+	await using metrics = openTopicMetrics(name, 'write')
 	using stop = abortOnStop()
+	using driver = new Driver(process.env['YDB_CONNECTION_STRING']!)
+	await driver.ready(stop.signal)
+
 	using stack = new DisposableStack()
 	let writers = new Array<TopicWriter>(partitions)
-
-	// Pin each producer to a single partition so its sequence can be checked in read order.
 	for (let i = 0; i < partitions; i++) {
 		let writer = new TopicWriter(driver, {
 			topic,
 			producer: `w-${i}`,
 			partitionId: BigInt(i),
+			codec: params['codec'] === 'raw' ? RAW_CODEC : codecs[i % codecs.length]!,
 		})
-
 		writers[i] = stack.use(writer)
 	}
 
-	let limiter = new RateLimiter(rps)
-	let payload = new Uint8Array(size)
-
-	console.info('[topic.write] %d producers at %d RPS total (topic=%s)', partitions, rps, topic)
-
 	let next = 0
-
-	while (!stop.signal.aborted) {
-		try {
-			// oxlint-disable-next-line no-await-in-loop -- One pacing permit admits one write across all producers.
-			await limiter.wait(stop.signal)
-		} catch (error) {
-			if (stop.signal.aborted) {
-				break
-			}
-
-			throw error
-		}
-
-		writers[next]!.write(payload)
-		next = (next + 1) % writers.length
+	async function write() {
+		let writer = writers[next++ % partitions]!
+		using operation = metrics.start()
+		writer.write(payload)
+		await writer.flush()
+		metrics.message()
+		operation.outcome = 'success'
 	}
 
+	console.info('[topic.write] %d producers at %d RPS total (topic=%s)', partitions, rps, topic)
+	await runPaced(rps, write, stop.signal)
 	await Promise.all(writers.map((writer) => writer.close()))
 }
 

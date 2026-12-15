@@ -1,3 +1,5 @@
+import { channel } from 'node:diagnostics_channel'
+
 import { type Meter, type ObservableGauge, ValueType } from '@opentelemetry/api'
 import {
 	AggregationTemporalityPreference,
@@ -100,6 +102,36 @@ export function registerOperationCounter(meter: Meter, attributes: OpAttrs) {
 	return operations
 }
 
+export function openTopicMetrics(
+	worker: string,
+	operation: OpAttrs['operation_type'],
+	provider = meterProvider
+) {
+	let metrics = openKvMetrics(worker, operation, provider)
+	let state = operation === 'read' ? 'delivered' : 'acknowledged'
+	let messages = 0
+	let meter = provider.getMeter(worker.replace('.', '-') + '-meter')
+	meter.createObservableGauge('sdk_topic_messages').addCallback((result) => {
+		result.observe(messages, { state })
+	})
+
+	let reconnect = channel(
+		operation === 'read' ? 'ydb:topic.reader.reconnecting' : 'ydb:topic.writer.reconnecting'
+	)
+	reconnect.subscribe(metrics.retry)
+
+	return {
+		start: metrics.start,
+		message() {
+			messages++
+		},
+		[Symbol.asyncDispose]() {
+			reconnect.unsubscribe(metrics.retry)
+			return metrics[Symbol.asyncDispose]()
+		},
+	}
+}
+
 export function openKvMetrics(
 	worker: string,
 	operationType: OpAttrs['operation_type'],
@@ -153,6 +185,10 @@ export function openKvMetrics(
 	}
 
 	return {
+		retry() {
+			retryAttempts.add(1, attributes)
+		},
+
 		start(attempts = 1): Disposable & { attempts: number; outcome: OperationOutcome } {
 			return new Measurement(attempts)
 		},
