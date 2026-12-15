@@ -72,13 +72,20 @@ export async function setup(project: TestProject) {
 		})
 	}
 
-	let signal = AbortSignal.timeout(30 * 1000)
-	while (
-		(await $`docker inspect -f {{.State.Health.Status}} ${containerID}`.text()).trim() !==
-		'healthy'
-	) {
-		signal.throwIfAborted()
-		await $`sleep 1`
+	try {
+		let signal = AbortSignal.timeout(30 * 1000)
+		while (
+			(await $`docker inspect -f {{.State.Health.Status}} ${containerID}`.text()).trim() !==
+			'healthy'
+		) {
+			signal.throwIfAborted()
+			await $`sleep 1`
+		}
+
+		await $`bash ${import.meta.dirname}/scripts/configure-test-ydb.sh ${containerID} ${grpcPort}`
+	} catch (error) {
+		await teardown()
+		throw error
 	}
 
 	project.provide('connectionString', `grpc://localhost:${grpcPort}/local`)
@@ -92,5 +99,7 @@ export async function teardown() {
 		return
 	}
 
-	await $`docker rm -f ${containerID}`
+	let id = containerID
+	containerID = null
+	await $`docker rm -f ${id}`
 }
