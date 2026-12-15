@@ -5,9 +5,20 @@ import type { ControlMessage, WorkerData } from './worker-api.ts'
 
 export class WorkerGroup implements AsyncDisposable {
 	#running = new Set<Worker>()
+	#results: Map<string, unknown> | undefined
+
+	constructor(results?: Map<string, unknown>) {
+		this.#results = results
+	}
 
 	start(entry: string, data: WorkerData): Worker {
 		let worker = new Worker(new URL(`./${entry}.js`, import.meta.url), { workerData: data })
+
+		let results = this.#results
+		if (results) {
+			results.delete(entry)
+			worker.once('message', (result) => results.set(entry, result))
+		}
 
 		this.#running.add(worker)
 		worker.once('exit', () => this.#running.delete(worker))

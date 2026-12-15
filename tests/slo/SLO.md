@@ -1,6 +1,6 @@
 # Local Topic workload
 
-Run against a disposable single-database YDB instance. Each run creates a topic with a unique suffix and drops it on teardown.
+Run against a disposable single-database YDB instance. Each run creates a topic with a unique suffix. Teardown drops the topic after verification succeeds. A failed verification leaves the topic available for inspection.
 
 Use Node.js 24 or newer for local SLO runs. From the repository root:
 
@@ -18,6 +18,8 @@ WORKLOAD_DURATION=30 npm run start:topic
 `start:topic` distributes 100 messages per second across ten producers, one per partition. A write measures one message through `flush()`. A read measures processing and committing a non-empty batch. The reader counts each producer sequence once. A gap such as 1, 2, 4 fails the run.
 
 The writer and reader stop independently. A reader can finish behind the writer. The SLO report shows `topic_read_lag_messages` over time and `topic_final_read_lag_messages` at shutdown. Lag is the number of acknowledged messages minus unique deliveries, floored at zero because the workers export independently. It does not measure committed offsets.
+
+After both workers stop, teardown compares the reader’s committed positions with `DescribeConsumer`. Each partition is checked against the offset following the last message it committed. An unread tail adds to lag and requires no further commits. A missing confirmation within the teardown deadline fails verification.
 
 At 100 messages/s the report warns above 100 messages and marks values above 500 as critical. The range check uses the report's trimmed mean. The final check uses the last sample. These thresholds do not change the workload exit code.
 

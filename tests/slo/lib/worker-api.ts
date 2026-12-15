@@ -5,6 +5,7 @@ import { RateLimiter } from './rate-limiter.ts'
 export type WorkerData = {
 	name: string
 	params: Record<string, string>
+	results?: Map<string, unknown> | undefined
 }
 
 export type ControlMessage = { type: 'stop' }

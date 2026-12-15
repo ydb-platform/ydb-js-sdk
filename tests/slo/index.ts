@@ -60,6 +60,10 @@ function parseArgv(args: string[]) {
 }
 
 let cli = parseArgv(process.argv.slice(2))
+let results =
+	cli.workers.includes('topic.write') && cli.workers.includes('topic.read')
+		? new Map<string, unknown>()
+		: undefined
 
 if (cli.setup === 'topic.setup' && cli.workers.length) {
 	let params = {
@@ -99,7 +103,11 @@ installSafetyHandlers('log', (kind, error) => {
 })
 
 function workerData(name: string) {
-	return { name, params: cli.params.get(name) ?? {} }
+	return {
+		name,
+		params: cli.params.get(name) ?? {},
+		results: name === cli.teardown ? results : undefined,
+	}
 }
 
 async function runPhase(name: string): Promise<number> {
@@ -170,7 +178,7 @@ if (cli.setup) {
 if (failure === undefined && !ctrl.signal.aborted && cli.workers.length > 0) {
 	console.log('[index] run: duration=%ds, workers=%s', duration, cli.workers.join(','))
 
-	await using group = new WorkerGroup()
+	await using group = new WorkerGroup(results)
 	using timer = duration
 		? setTimeout(() => {
 				console.log('[index] duration elapsed, stopping workers')
@@ -191,7 +199,7 @@ if (failure === undefined && !ctrl.signal.aborted && cli.workers.length > 0) {
 	}
 }
 
-if (cli.teardown) {
+if (cli.teardown && (cli.teardown !== 'topic.teardown' || failure === undefined)) {
 	console.log('[index] teardown: %s', cli.teardown)
 	let code = await runPhase(cli.teardown)
 
