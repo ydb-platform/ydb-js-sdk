@@ -1,4 +1,4 @@
-import { workerData } from 'node:worker_threads'
+import { parentPort, workerData } from 'node:worker_threads'
 
 import { Driver } from '@ydbjs/core'
 import { TopicWriter } from '@ydbjs/topic'
@@ -32,12 +32,15 @@ let codecs = [RAW_CODEC, GZIP_CODEC, ZSTD_CODEC]
 		writers[i] = stack.use(writer)
 	}
 
+	let acknowledged = Array<bigint>(partitions).fill(0n)
 	let next = 0
 	async function write() {
-		let writer = writers[next++ % partitions]!
+		let partition = next++ % partitions
+		let writer = writers[partition]!
 		using operation = metrics.start()
 		writer.write(payload)
 		await writer.flush()
+		acknowledged[partition]!++
 		metrics.message()
 		operation.outcome = 'success'
 	}
@@ -45,6 +48,7 @@ let codecs = [RAW_CODEC, GZIP_CODEC, ZSTD_CODEC]
 	console.info('[topic.write] %d producers at %d RPS total (topic=%s)', partitions, rps, topic)
 	await runPaced(rps, write, stop.signal)
 	await Promise.all(writers.map((writer) => writer.close()))
+	parentPort!.postMessage(acknowledged)
 }
 
 process.exit(0)
