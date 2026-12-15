@@ -44,8 +44,8 @@ jobs:
     steps:
       - name: Update deps
         run: |
-          sudo apt update
-          sudo apt install libatomic1
+          sudo apt-get update
+          sudo apt-get install -y libatomic1
 
       - name: Install dependencies
         run: |
