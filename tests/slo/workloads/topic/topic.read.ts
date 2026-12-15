@@ -1,4 +1,4 @@
-import { workerData } from 'node:worker_threads'
+import { parentPort, workerData } from 'node:worker_threads'
 
 import { Driver } from '@ydbjs/core'
 import { createTopicReader } from '@ydbjs/topic/reader'
@@ -9,7 +9,8 @@ import { INTEGRITY_FAILURE, type WorkerData, abortOnStop } from '../../lib/worke
 let { name, params } = workerData as WorkerData
 let topic = params['topic'] ?? 'slo-topic'
 let consumer = params['consumer'] ?? 'slo-consumer'
-let expected = new Map<string, bigint>()
+let delivered = new Map<string, bigint>()
+let offsets: (bigint | undefined)[] = []
 let exitCode = 0
 
 {
@@ -26,7 +27,11 @@ let exitCode = 0
 
 			using operation = metrics.start()
 			for (let message of batch) {
-				let want = expected.get(message.producer) ?? 1n
+				let partition = Number(message.partitionSession.deref()!.partitionId)
+				if (message.offset! >= (offsets[partition] ?? 0n))
+					offsets[partition] = message.offset! + 1n
+
+				let want = (delivered.get(message.producer) ?? 0n) + 1n
 				if (message.seqNo < want) continue
 
 				if (message.seqNo > want) {
@@ -40,7 +45,7 @@ let exitCode = 0
 					break reading
 				}
 
-				expected.set(message.producer, want + 1n)
+				delivered.set(message.producer, message.seqNo)
 				metrics.message()
 			}
 
@@ -52,6 +57,7 @@ let exitCode = 0
 	}
 
 	await reader.close()
+	if (!exitCode) parentPort!.postMessage({ delivered, offsets })
 }
 
 process.exit(exitCode)
