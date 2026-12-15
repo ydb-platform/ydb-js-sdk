@@ -255,7 +255,7 @@ An absent timestamp alone does not establish whether the transaction committed.
 
 Use `timestamp.compare(otherTimestamp)` to order commits from the same `Driver`. It compares `planStep` first, then `txId`. Both fields are `bigint` values preserving the full unsigned 64-bit range. Comparison throws if the timestamps come from different drivers.
 
-The server must have strict serializable isolation enabled. To run the integration test locally, start a `ydbplatform/local-ydb:trunk` container with `YDB_ENABLE_STRICT_SERIALIZABLE_ISOLATION=true` and set `YDB_STRICT_RW_CONNECTION_STRING` to its connection string.
+The server must have strict serializable isolation enabled (`EnableStrictSerializableIsolation`).
 
 ### Advanced: Multiple Result Sets, Streaming, and Events
 

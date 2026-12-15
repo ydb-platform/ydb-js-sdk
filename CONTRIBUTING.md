@@ -72,6 +72,8 @@ Key envs:
 
 - `YDB_CONNECTION_STRING`, `YDB_STATIC_CREDENTIALS_*`
 
+Vitest and CI enable strict serializable isolation on the containers they start. If you supply `YDB_CONNECTION_STRING`, your instance must already have `TableServiceConfig.EnableStrictSerializableIsolation` enabled. The test setup leaves its configuration unchanged.
+
 See `vitest.setup.ydb.ts` for details.
 
 ## Code Style
