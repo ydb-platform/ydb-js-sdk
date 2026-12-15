@@ -217,7 +217,7 @@ let timestamp = write.commitTimestamp()
 
 Для неявной транзакции режим можно задать и в тексте запроса через `PRAGMA ydb.DefaultTxMode="StrictSerializableRW";`. В низкоуровневом Query API поле `commitTimestamp` доступно в результате `session.execute()` или в `stream.summary` после полного чтения потока.
 
-Для явной транзакции сохраните исходный промис, который возвращает `sql.begin()`, `sql.transaction()` или `client.retryTransaction()`. Через `await` вы получите результат callback. Чтобы прочитать метку, вызовите `commitTimestamp()` у самого промиса.
+Для явной транзакции сохраните исходный промис, который возвращает `sql.begin()` или `sql.transaction()`. Через `await` вы получите результат callback. Чтобы прочитать метку, вызовите `commitTimestamp()` у самого промиса.
 
 ```ts
 let op = sql.begin({ isolation: 'strictSerializableReadWrite' }, async (tx) => {
@@ -228,7 +228,12 @@ let result = await op
 let ts = op.commitTimestamp()
 ```
 
-Если вызвать `op.then(...)` или вернуть `op` из `async`-функции, получится новый промис без метода `commitTimestamp()`.
+При работе напрямую с `QueryClient` вызывайте `op.commitTimestamp?.()` у промиса, который вернул `client.retryTransaction()`.
+Если переопределить метод через `async` или вызвать `.then()`, получится обычный промис без этого метода.
+В обработчике `onClose` поле `tx.commitTimestamp` содержит метку только этой попытки транзакции.
+`query(client)` получает метку из самой транзакции, поэтому `sql.begin()` сохраняет её и при вызове `super.retryTransaction()` через `async`-обёртку.
+
+Если обработчик `metadata` выбросит исключение после коммита одиночного запроса, запрос завершится с ошибкой. Исходное исключение будет доступно в `cause`, а подтверждённая метка сохранится.
 Если после подтверждённого коммита обработчик `onClose` выбросит ошибку, исходный промис завершится с `TransactionCompletionError` и сохранит полученную метку.
 По отсутствию метки нельзя судить, зафиксировалась ли транзакция.
 

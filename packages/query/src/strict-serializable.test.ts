@@ -4,9 +4,16 @@ import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { CommitTransactionResponseSchema, ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
 import { Driver } from '@ydbjs/core'
 import { CommitError, type YDBError } from '@ydbjs/error'
+import { RpcError, Status as RpcStatus } from '@ydbjs/grpc'
 
 import { resultPart, startClientServer, statusPart } from './client.fixtures.ts'
-import { QueryClient, type QueryStream, query } from './index.ts'
+import {
+	QueryClient,
+	type QueryStream,
+	type Transaction,
+	type TransactionOptions,
+	query,
+} from './index.ts'
 
 let isolation = 'strictSerializableReadWrite' as const
 let write = 'UPSERT INTO t (id) VALUES (1)'
@@ -57,17 +64,63 @@ test('retryTransaction returns the result and timestamp of the committed attempt
 		},
 	})
 	await using client = new QueryClient(server.driver)
+	let attempts: Transaction[] = []
 	let op = client.retryTransaction(
 		{ isolation, signal, retry: { budget: 2, strategy: 0 } },
 		async (tx) => {
+			attempts.push(tx)
 			await tx.execute(write)
 			return tx.transactionId
 		}
 	)
 	expect(op).toBeInstanceOf(Promise)
-	expect(op.commitTimestamp()).toBeUndefined()
+	expect(op.commitTimestamp?.()).toBeUndefined()
 	expect(await op).toBe(server.commits[1]?.txId)
-	expect(op.commitTimestamp()).toMatchObject(position)
+	expect(op.commitTimestamp?.()).toMatchObject(position)
+	expect(attempts[0]?.commitTimestamp).toBeUndefined()
+	expect(attempts[1]?.commitTimestamp).toBe(op.commitTimestamp?.())
+})
+
+test('tagged transactions retain their own commit position through an async client override', async ({
+	signal,
+}) => {
+	type Callback<T> = (tx: Transaction, signal: AbortSignal) => Promise<T>
+	class WrappedClient extends QueryClient {
+		calls = 0
+		override async retryTransaction<T>(
+			options: TransactionOptions | Callback<T>,
+			callback?: Callback<T>
+		): Promise<T> {
+			this.calls++
+			return typeof options === 'function'
+				? super.retryTransaction(options)
+				: super.retryTransaction(options, callback!)
+		}
+	}
+
+	let commits = 0
+	using server = await startClientServer({
+		commitTransaction() {
+			if (++commits === 1)
+				return create(CommitTransactionResponseSchema, { status: Status.ABORTED })
+			return create(CommitTransactionResponseSchema, {
+				status: Status.SUCCESS,
+				commitTimestamp: { planStep: BigInt(commits), txId: position.txId },
+			})
+		},
+	})
+	let client = new WrappedClient(server.driver)
+	await using sql = query(client)
+	let first = sql.begin({ isolation, signal, retry: { budget: 2, strategy: 0 } }, async (tx) => {
+		await tx(write)
+		return tx.transactionId
+	})
+	expect(await first).toBe(server.commits[1]?.txId)
+	let second = sql.transaction({ isolation, signal }, async (tx) => tx(write))
+	await second
+	expect(client.calls).toBe(2)
+	expect(first.commitTimestamp()?.planStep).toBe(2n)
+	expect(second.commitTimestamp()?.planStep).toBe(3n)
 })
 
 test('a rejected commit has no timestamp', async ({ signal }) => {
@@ -109,7 +162,7 @@ test('a successful read-only transaction can omit the timestamp', async ({ signa
 	await using client = new QueryClient(server.driver)
 	let op = client.retryTransaction({ signal, isolation }, (tx) => tx.execute('SELECT 1'))
 	await op
-	expect(op.commitTimestamp()).toBeUndefined()
+	expect(op.commitTimestamp?.()).toBeUndefined()
 })
 
 test('stream.summary exposes a commit timestamp only after the last part', async ({ signal }) => {
@@ -152,6 +205,26 @@ test.for([Status.SUCCESS, Status.BAD_REQUEST])(
 		expect(stream?.summary?.commitTimestamp).toBeUndefined()
 	}
 )
+
+test('a metadata failure cannot publish a timestamp before gRPC confirms success', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield timestampPart()
+			throw new RpcError(RpcStatus.INVALID_ARGUMENT, 'stream failed')
+		},
+	})
+	await using sql = query(server.driver)
+	let statement = sql(write).isolation(isolation).signal(signal)
+	statement.on('metadata', () => {
+		throw new Error('listener failed')
+	})
+	await expect(Promise.resolve(statement)).rejects.toMatchObject({
+		code: RpcStatus.INVALID_ARGUMENT,
+	})
+	expect(statement.commitTimestamp()).toBeUndefined()
+})
 
 test('execute compares immutable uint64 positions only within one driver', async ({ signal }) => {
 	let commitTimestamp = position
