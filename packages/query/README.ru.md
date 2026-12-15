@@ -201,6 +201,41 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 })
 ```
 
+### Метки коммита StrictSerializableRW
+
+В режиме `strictSerializableReadWrite` YDB сохраняет порядок транзакций, которые не пересекаются во времени, даже если они обращаются к разным ключам. Метку коммита можно получить только после успешной записи в этом режиме. Если сервер не прислал метку, `commitTimestamp()` вернёт `undefined`.
+
+Для одиночного запроса сохраните объект `Query` и прочитайте метку после выполнения запроса.
+
+```ts
+let write = sql`UPSERT INTO users (id, name) VALUES (1, 'Alice')`.isolation(
+  'strictSerializableReadWrite'
+)
+await write
+let timestamp = write.commitTimestamp()
+```
+
+Для неявной транзакции режим можно задать и в тексте запроса через `PRAGMA ydb.DefaultTxMode="StrictSerializableRW";`. В низкоуровневом Query API поле `commitTimestamp` доступно в результате `session.execute()` или в `stream.summary` после полного чтения потока.
+
+Для явной транзакции сохраните исходный промис, который возвращает `sql.begin()`, `sql.transaction()` или `client.retryTransaction()`. Через `await` вы получите результат callback. Чтобы прочитать метку, вызовите `commitTimestamp()` у самого промиса.
+
+```ts
+let op = sql.begin({ isolation: 'strictSerializableReadWrite' }, async (tx) => {
+  await tx`UPSERT INTO users (id, name) VALUES (2, 'Bob')`
+  return 'saved'
+})
+let result = await op
+let ts = op.commitTimestamp()
+```
+
+Если вызвать `op.then(...)` или вернуть `op` из `async`-функции, получится новый промис без метода `commitTimestamp()`.
+Если после подтверждённого коммита обработчик `onClose` выбросит ошибку, исходный промис завершится с `TransactionCompletionError` и сохранит полученную метку.
+По отсутствию метки нельзя судить, зафиксировалась ли транзакция.
+
+Чтобы определить порядок коммитов, вызовите `timestamp.compare(otherTimestamp)`. Метод сравнивает сначала `planStep`, затем `txId`. Оба поля имеют тип `bigint` и сохраняют полный диапазон `uint64`. Если метки получены через разные экземпляры `Driver`, метод выбросит исключение.
+
+На сервере должна быть включена строгая сериализуемость. Чтобы запустить интеграционный тест локально, запустите контейнер `ydbplatform/local-ydb:trunk` с `YDB_ENABLE_STRICT_SERIALIZABLE_ISOLATION=true` и укажите его строку подключения в `YDB_STRICT_RW_CONNECTION_STRING`.
+
 ### Продвинутое: несколько наборов результатов, стриминг и события
 
 ```ts

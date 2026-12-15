@@ -8,6 +8,8 @@ import {
 	type QueryExecutor,
 	type Transaction,
 	type TransactionOptions,
+	type TransactionPromise,
+	transactionPromise,
 } from './client.js'
 import { Query } from './query.js'
 import type { ResultTypes } from './result.js'
@@ -54,17 +56,17 @@ export interface SQLClient extends SQL, AsyncDisposable, Disposable {
 	do<T = unknown>(fn: SessionContextCallback<T>): Promise<T>
 	do<T = unknown>(options: OperationOptions, fn: SessionContextCallback<T>): Promise<T>
 
-	begin<T = unknown>(fn: TransactionContextCallback<T>): Promise<T>
+	begin<T = unknown>(fn: TransactionContextCallback<T>): TransactionPromise<T>
 	begin<T = unknown>(
 		options: TransactionExecuteOptions,
 		fn: TransactionContextCallback<T>
-	): Promise<T>
+	): TransactionPromise<T>
 
-	transaction<T = unknown>(fn: TransactionContextCallback<T>): Promise<T>
+	transaction<T = unknown>(fn: TransactionContextCallback<T>): TransactionPromise<T>
 	transaction<T = unknown>(
 		options: TransactionExecuteOptions,
 		fn: TransactionContextCallback<T>
-	): Promise<T>
+	): TransactionPromise<T>
 
 	/**
 	 * Create an UnsafeString that represents a DB identifier (table, column).
@@ -141,25 +143,25 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 		})
 	}
 
-	function transact<T>(callback: TransactionContextCallback<T>): Promise<T>
+	function transact<T>(callback: TransactionContextCallback<T>): TransactionPromise<T>
 	function transact<T>(
 		options: TransactionExecuteOptions,
 		callback: TransactionContextCallback<T>
-	): Promise<T>
-	async function transact<T>(
+	): TransactionPromise<T>
+	function transact<T>(
 		optionsOrCallback: TransactionExecuteOptions | TransactionContextCallback<T>,
 		callback?: TransactionContextCallback<T>
-	): Promise<T> {
-		if (typeof optionsOrCallback === 'function' && callback !== undefined)
-			throw new TypeError('Use transaction(options, callback) when passing options.')
-		let options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback
-		let caller = typeof optionsOrCallback === 'function' ? optionsOrCallback : callback
-		if (typeof caller !== 'function')
-			throw new TypeError('transaction() requires an async callback.')
-		let callbackFailed = false
-		let callbackError: unknown
-		return client
-			.retryTransaction(options, (transaction, signal) =>
+	): TransactionPromise<T> {
+		return transactionPromise(async (summary) => {
+			if (typeof optionsOrCallback === 'function' && callback !== undefined)
+				throw new TypeError('Use transaction(options, callback) when passing options.')
+			let options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback
+			let caller = typeof optionsOrCallback === 'function' ? optionsOrCallback : callback
+			if (typeof caller !== 'function')
+				throw new TypeError('transaction() requires an async callback.')
+			let callbackFailed = false
+			let callbackError: unknown
+			let operation = client.retryTransaction(options, (transaction, signal) =>
 				ctx.run({ client, executor: transaction, signal }, async () => {
 					callbackFailed = false
 					try {
@@ -171,7 +173,9 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 					}
 				})
 			)
-			.catch((error) => {
+			try {
+				return await operation
+			} catch (error) {
 				if (
 					callbackFailed &&
 					error === callbackError &&
@@ -179,7 +183,10 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 				)
 					throw new Error('Transaction failed.', { cause: error })
 				throw error
-			})
+			} finally {
+				summary.commitTimestamp = operation.commitTimestamp?.()
+			}
+		})
 	}
 
 	function run<T>(callback: SessionContextCallback<T>): Promise<T>
@@ -213,6 +220,7 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 	})
 }
 
+export type { VirtualTimestamp } from './virtual-timestamp.js'
 export { type Query } from './query.js'
 export { identifier, unsafe, UnsafeString, fragment, join, Fragment } from './yql.js'
 export {
@@ -237,6 +245,7 @@ export type {
 	TransactionStatementOptions,
 	OperationOptions,
 	TransactionOptions,
+	TransactionPromise,
 	Transaction,
 	Isolation,
 } from './client.js'

@@ -222,6 +222,41 @@ await sql.begin({ isolation: 'snapshotReadOnly', idempotent: true }, async (tx) 
 })
 ```
 
+### StrictSerializableRW commit timestamps
+
+`strictSerializableReadWrite` preserves the real-time order of non-overlapping transactions, even when they access different keys. YDB can return a commit timestamp only for successful writes in this mode. If the server omits the timestamp, `commitTimestamp()` returns `undefined`.
+
+For a single query, keep the `Query` object and read its timestamp after execution.
+
+```ts
+let write = sql`UPSERT INTO users (id, name) VALUES (1, 'Alice')`.isolation(
+  'strictSerializableReadWrite'
+)
+await write
+let timestamp = write.commitTimestamp()
+```
+
+For an implicit transaction, you can also set `PRAGMA ydb.DefaultTxMode="StrictSerializableRW";` in the query text. With the raw Query API, read `commitTimestamp` on the result of `session.execute()` or on `stream.summary` after fully consuming the stream.
+
+For an explicit transaction, keep the original promise returned by `sql.begin()`, `sql.transaction()` or `client.retryTransaction()`. Awaiting it gives you the callback result. Read the timestamp on the promise itself.
+
+```ts
+let op = sql.begin({ isolation: 'strictSerializableReadWrite' }, async (tx) => {
+  await tx`UPSERT INTO users (id, name) VALUES (2, 'Bob')`
+  return 'saved'
+})
+let result = await op
+let ts = op.commitTimestamp()
+```
+
+Calling `op.then(...)` or returning `op` from an `async` function creates a new promise without `commitTimestamp()`.
+If an `onClose` hook fails after a confirmed commit, the original promise rejects with `TransactionCompletionError` and keeps the reported timestamp.
+An absent timestamp alone does not establish whether the transaction committed.
+
+Use `timestamp.compare(otherTimestamp)` to order commits from the same `Driver`. It compares `planStep` first, then `txId`. Both fields are `bigint` values preserving the full unsigned 64-bit range. Comparison throws if the timestamps come from different drivers.
+
+The server must have strict serializable isolation enabled. To run the integration test locally, start a `ydbplatform/local-ydb:trunk` container with `YDB_ENABLE_STRICT_SERIALIZABLE_ISOLATION=true` and set `YDB_STRICT_RW_CONNECTION_STRING` to its connection string.
+
 ### Advanced: Multiple Result Sets, Streaming, and Events
 
 ```ts
