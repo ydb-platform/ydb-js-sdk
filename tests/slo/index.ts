@@ -61,6 +61,19 @@ function parseArgv(args: string[]) {
 
 let cli = parseArgv(process.argv.slice(2))
 
+if (cli.setup === 'topic.setup' && cli.workers.length) {
+	let params = {
+		...cli.params.get('topic.setup'),
+		...cli.params.get('topic.write'),
+		...cli.params.get('topic.read'),
+	}
+	params['topic'] = (params['topic'] ?? 'slo-topic') + '-' + randomUUID()
+
+	for (let name of ['topic.setup', 'topic.write', 'topic.read', 'topic.teardown']) {
+		cli.params.set(name, params)
+	}
+}
+
 process.env['SLO_KV_NAMESPACE'] ??= randomUUID().replaceAll('-', '')
 let duration = parseInt(process.env['WORKLOAD_DURATION'] || '60', 10)
 
