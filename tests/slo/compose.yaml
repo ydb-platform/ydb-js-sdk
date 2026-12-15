@@ -1,5 +1,5 @@
 # Full SLO/chaos stack (multi-node YDB cluster + chaos monkey + telemetry),
-# pulled straight from ydb-slo-action so a local run is identical to CI.
+# using the regular topology from ydb-slo-action.
 # The workload image itself is built by compose.override.yaml.
 #
 # See SLO.md for the one-command runs. For a lightweight single-node stack

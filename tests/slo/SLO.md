@@ -6,10 +6,12 @@ into `compose.yaml` via a remote `include:`. `compose.override.yaml` builds the 
 image from this checkout. Nothing extra to clone: `docker compose` fetches the upstream
 stack on first run.
 
-This is the same stack CI runs, so a green local run means a green CI run.
+Local Compose runs the regular topology. Add the `SLO` label to a pull request to run the [CI matrix](../../.github/workflows/slo.yml) on Node.js and Bun in both regular and 2DC (bridge) topologies.
+Each job runs the same workload against the PR and base SDKs. The 2DC results have a `-2dc` suffix.
 
 ## Prerequisites
 
+- Use Node.js 24 or newer when running the workload directly with Node.js. The supervisor uses `DisposableStack`.
 - Docker with Compose v2.20+ (remote git `include:` support).
 - Build the workload bundle once (the image copies `dist/`, it does not build inside):
 
@@ -54,6 +56,8 @@ WORKLOAD_DURATION=600 docker compose \
 The workload reports integrity through its exit code. The SLO report shows operation errors, successful throughput and latency against the configured thresholds.
 
 KV setup, workers and teardown use one table per supervisor. If you run the phases as separate processes, set the same `SLO_KV_NAMESPACE` for those processes and a different value for each concurrent run. Setup recreates `test_<namespace>`; teardown drops it.
+
+Setup fills IDs from zero up to `--kv.setup.prefill` (exclusive) in sequential batches of up to 1000 rows. The default 1000 rows fit in one request.
 
 Set the read keyspace within the prefilled range. A successful read must return the requested row. The writer issues one UPSERT per logical write and counts success when the SDK confirms the commit. During the load window, errors and timeouts contribute to the SLO metrics. On shutdown, workers wait for in-flight requests on their original deadlines; a missing final reply or expiry of the shutdown budget leaves the run incomplete.
 
