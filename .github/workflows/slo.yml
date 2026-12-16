@@ -19,6 +19,28 @@ jobs:
       fail-fast: false
       matrix:
         sdk:
+          - name: node-kv-rmw
+            image: node:26.14.0
+            command: &rmw-command --setup=kv-rmw.setup --worker=kv-rmw.write --teardown=kv-rmw.teardown
+            metrics: &rmw-metrics |
+              metrics:
+                - name: rmw_commits_without_ack_per_10k
+                  type: instant
+                  unit: commits/10k
+                  query: |
+                    10000 * sum by (ref) (sdk_rmw_commits_without_ack)
+                    / sum by (ref) (sdk_operations_total{operation_type="write"})
+            thresholds: &rmw-thresholds |
+              metrics:
+                - pattern: rmw_commits_without_ack_per_10k
+                  direction: lower_is_better
+                  warning_max: 1
+                  critical_max: 10
+          - name: bun-kv-rmw
+            image: oven/bun
+            command: *rmw-command
+            metrics: *rmw-metrics
+            thresholds: *rmw-thresholds
           - name: node-kv
             image: node:26.14.0
             command: >-
