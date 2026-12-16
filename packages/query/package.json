@@ -1,6 +1,6 @@
 {
 	"name": "@ydbjs/query",
-	"version": "6.4.0",
+	"version": "6.4.1",
 	"description": "High-level, type-safe YQL query and transaction client for YDB. Supports tagged template syntax, parameter binding, transactions, and statistics.",
 	"keywords": [
 		"database",
@@ -50,7 +50,7 @@
 	"dependencies": {
 		"@bufbuild/protobuf": "^2.12.0",
 		"@ydbjs/api": "^6.1.0",
-		"@ydbjs/abortable": "^6.2.0",
+		"@ydbjs/abortable": "^6.2.1",
 		"@ydbjs/core": "^6.3.2",
 		"@ydbjs/debug": "^6.0.6",
 		"@ydbjs/fsm": "^6.2.0",
