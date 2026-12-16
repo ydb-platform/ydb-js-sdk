@@ -1,0 +1,255 @@
+import { randomUUID } from 'node:crypto'
+import { test as base, expect, inject } from 'vitest'
+import { Driver } from '@ydbjs/core'
+import { QueryClient, identifier } from '@ydbjs/query'
+import { SearchCollection } from '@ydbjs/search'
+import { Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
+
+let test = base.extend<{ db: { client: QueryClient; table: string } }>({
+	db: async ({ signal }, use) => {
+		using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
+		await driver.ready(signal)
+		await using client = new QueryClient(driver, { poolOptions: { maxSize: 1 } })
+		let table = 'search_' + randomUUID().replaceAll('-', '')
+
+		try {
+			await use({ client, table })
+		} finally {
+			await client.retrySession({ signal: AbortSignal.timeout(10_000) }, (session) => {
+				return session.execute(`DROP TABLE IF EXISTS ${identifier(table)}`)
+			})
+		}
+	},
+})
+
+let fields = {
+	title: new Utf8Type(),
+	language: new Utf8Type(),
+	year: new Uint32Type(),
+	embedding: { vector: Float32Vector, dimensions: 3 },
+}
+
+let semantic = {
+	kind: 'vector',
+	field: 'embedding',
+	similarity: 'cosine',
+	prefix: ['language'],
+	clusters: 2,
+	levels: 1,
+} as const
+
+let articles = [
+	{ id: 1n, title: 'storage', language: 'ru', year: 2020, embedding: [0, 0, 1] },
+	{ id: 2n, title: 'queries', language: 'ru', year: 2021, embedding: [4, 3, 0] },
+	{ id: 3n, title: 'transactions', language: 'ru', year: 2024, embedding: [0, 1, 0] },
+	{ id: 4n, title: 'storage', language: 'en', year: 2025, embedding: [1, 0, 0] },
+	{ id: 5n, title: 'queries', language: 'en', year: 2023, embedding: [0, 1, 0] },
+]
+
+test('preserves unsigned IDs and vector views across replacement, lookup and deletion', async ({
+	db: { client, table },
+	signal,
+}) => {
+	let definition = { table, id: new Uint64Type(), fields }
+	let id = 2n ** 63n + 1n
+	let original = { id, title: 'first', language: 'ru', year: 2024, embedding: [1, 0, 0] }
+	let replacement = {
+		...original,
+		title: "O'Reilly",
+		year: 0xffff_ffff,
+		embedding: Float32Array.of(99, 0, 1, 0, 99).subarray(1, 4),
+	}
+
+	{
+		await using collection = new SearchCollection(client, definition)
+		await collection.create(signal)
+		await collection.upsert([original, { ...original, id: 1n }], signal)
+		await collection.upsert([replacement], signal)
+
+		expect(await collection.get([id, 1n, id, 42n], signal)).toEqual([
+			replacement,
+			{ ...original, id: 1n, embedding: Float32Array.of(1, 0, 0) },
+		])
+		await collection.delete([id], signal)
+	}
+
+	await using reopened = new SearchCollection(client, definition)
+	await reopened.validate(signal)
+	expect(await reopened.get([id, 1n], signal)).toEqual([
+		{ ...original, id: 1n, embedding: Float32Array.of(1, 0, 0) },
+	])
+})
+
+test('transaction reads its own writes and the outer rollback discards them', async ({
+	db: { client, table },
+	signal,
+}) => {
+	await using collection = new SearchCollection(client, {
+		table,
+		id: new Utf8Type(),
+		fields: { title: new Utf8Type() },
+	})
+	await collection.create(signal)
+	let row = { id: 'draft', title: 'private draft' }
+	let rollback = new Error('discard draft')
+
+	await expect(
+		client.retryTransaction({ signal }, async (tx) => {
+			let scoped = collection.withTransaction(tx)
+			await scoped.upsert([row])
+			expect(await scoped.get([row.id])).toEqual([row])
+			throw rollback
+		})
+	).rejects.toBe(rollback)
+
+	expect(await collection.get([row.id], signal)).toEqual([])
+})
+
+test('exact search filters before limiting and projects only selected fields', async ({
+	db: { client, table },
+	signal,
+}) => {
+	await using collection = new SearchCollection(client, { table, id: new Uint64Type(), fields })
+	await collection.create(signal)
+	await collection.upsert(articles, signal)
+
+	let hits = await collection.knn(
+		{
+			field: 'embedding',
+			vector: [1, 0, 0],
+			distance: 'euclidean',
+			filter: {
+				language: 'ru',
+				$or: [{ year: { gte: 2024 } }, { title: 'queries' }],
+			},
+			select: ['title', 'year'],
+			limit: 2,
+		},
+		signal
+	)
+
+	expect(hits.map((hit) => hit.id)).toEqual([3n, 2n])
+	expect(hits[0]!.fields).toEqual({ title: 'transactions', year: 2024 })
+	expect(hits[0]!.score).toBeCloseTo(Math.sqrt(2))
+	expect(hits[1]!.score).toBeCloseTo(Math.sqrt(18))
+})
+
+test('ANN searches the bound prefix and validation catches changed dimensions', async ({
+	db: { client, table },
+	signal,
+}) => {
+	let definition = { table, id: new Uint64Type(), fields, indexes: { semantic } }
+	await using collection = new SearchCollection(client, definition)
+	await collection.create(signal)
+	await collection.upsert(articles, signal)
+	await collection.createIndex('semantic', signal)
+	await collection.validate(signal)
+
+	let hits = await collection.ann(
+		{
+			index: 'semantic',
+			vector: [1, 0, 0],
+			prefix: { language: 'ru' },
+			searchTopSize: 2,
+			limit: 1,
+		},
+		signal
+	)
+
+	expect(hits).toHaveLength(1)
+	expect(hits[0]!.id).toBe(2n)
+	expect(hits[0]!.score).toBeCloseTo(0.8)
+	expect(hits[0]!.fields).toEqual({ language: 'ru', title: 'queries', year: 2021 })
+
+	await using incompatible = new SearchCollection(client, {
+		...definition,
+		fields: { ...fields, embedding: { vector: Float32Vector, dimensions: 4 } },
+	})
+	await expect(incompatible.validate(signal)).rejects.toThrow(/semantic.*4-dimensional/)
+})
+
+let main = process.env.YDB_SEARCH_HYBRID === '1'
+
+test.runIf(main)(
+	'BM25 combines text relevance with typed filters without vectors',
+	async ({ db: { client, table }, signal }) => {
+		await using collection = new SearchCollection(client, {
+			table,
+			id: new Uint64Type(),
+			fields: { title: new Utf8Type(), language: new Utf8Type(), year: new Uint32Type() },
+			indexes: { lexical: { kind: 'fulltext', field: 'title', ranking: 'bm25' } },
+		})
+		await collection.create(signal)
+		await collection.upsert(
+			articles.map(({ id, title, language, year }) => {
+				return { id, title, language, year }
+			}),
+			signal
+		)
+		await collection.createIndex('lexical', signal)
+		await collection.validate(signal)
+
+		let hits = await collection.fulltext(
+			{
+				index: 'lexical',
+				text: 'storage',
+				filter: { $and: [{ year: { gte: 2020 } }, { $not: { language: 'en' } }] },
+				select: ['title'],
+				limit: 5,
+			},
+			signal
+		)
+		expect(hits).toHaveLength(1)
+		expect(hits[0]!.id).toBe(1n)
+		expect(hits[0]!.fields).toEqual({ title: 'storage' })
+		expect(hits[0]!.score).toBeGreaterThan(0)
+	}
+)
+
+test.runIf(main)(
+	'hybrid binds both index prefixes and only filters the fused candidates',
+	async ({ db: { client, table }, signal }) => {
+		await using collection = new SearchCollection(client, {
+			table,
+			id: new Uint64Type(),
+			fields,
+			indexes: {
+				lexical: {
+					kind: 'fulltext',
+					field: 'title',
+					ranking: 'bm25',
+					prefix: ['language'],
+				},
+				semantic,
+			},
+		})
+		await collection.create(signal)
+		await collection.upsert(articles, signal)
+		await collection.createIndex('lexical', signal)
+		await collection.createIndex('semantic', signal)
+		await collection.validate(signal)
+
+		// Visit both leaves. The text and vector winners tie under RRF, so their order is unspecified.
+		let query = {
+			text: { index: 'lexical', text: 'storage', candidates: 1 },
+			vector: { index: 'semantic', vector: [1, 0, 0], candidates: 1, searchTopSize: 2 },
+			prefix: { language: 'ru' },
+			select: ['title'],
+			limit: 2,
+		} as const
+		let hits = await collection.hybrid(query, signal)
+		expect(hits).toHaveLength(2)
+		expect(hits).toEqual(
+			expect.arrayContaining([
+				{ id: 1n, fields: { title: 'storage' } },
+				{ id: 2n, fields: { title: 'queries' } },
+			])
+		)
+
+		// Document 3 satisfies the year predicate but was outside both one-document pools.
+		expect(
+			await collection.hybrid({ ...query, candidateFilter: { year: { gte: 2024 } } }, signal)
+		).toEqual([])
+	}
+)
