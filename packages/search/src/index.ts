@@ -1,6 +1,11 @@
 import { abortable } from '@ydbjs/abortable'
 import { kRegisterLibrary } from '@ydbjs/core'
-import type { QueryClient, QueryExecutor, Transaction } from '@ydbjs/query'
+import {
+	type QueryClient,
+	type QueryExecutor,
+	SessionPoolClosedError,
+	type Transaction,
+} from '@ydbjs/query'
 import { List, ListType } from '@ydbjs/value/list'
 import { typeToString } from '@ydbjs/value/print'
 
@@ -72,15 +77,21 @@ class Documents<K extends Key, F extends Fields> {
 		idempotent: boolean,
 		action: (executor: QueryExecutor) => Promise<T>
 	) {
-		if (this.#tx) return action(this.#tx)
+		if (this.#tx) {
+			return action(this.#tx)
+		}
 		return this.#client.retrySession({ signal, idempotent }, action)
 	}
 
 	/** All declared columns are required. One invocation commits one batch, or joins the caller's transaction. */
 	upsert(records: readonly RecordInput<K, F>[], signal?: AbortSignal): Promise<void> {
 		return this.#run(signal, async (operation) => {
-			if (!Array.isArray(records)) throw new TypeError('Expected an array of records')
-			if (!records.length) return
+			if (!Array.isArray(records)) {
+				throw new TypeError('Expected an array of records')
+			}
+			if (!records.length) {
+				return
+			}
 			let schema = this.#schema
 			let rows = batch(schema, records)
 			await this.#execute(operation, false, (executor) => {
@@ -95,8 +106,13 @@ class Documents<K extends Key, F extends Fields> {
 
 	delete(ids: readonly Input<K>[], signal?: AbortSignal): Promise<void> {
 		return this.#run(signal, async (operation) => {
-			if (!Array.isArray(ids)) throw new TypeError('Expected an array of IDs')
-			if (!ids.length) return
+			if (!Array.isArray(ids)) {
+				throw new TypeError('Expected an array of IDs')
+			}
+			if (!ids.length) {
+				return
+			}
+			positive(ids.length, 'Number of IDs', 4096)
 			let schema = this.#schema
 			let keys = new List(
 				Array.from(ids, (id) => {
@@ -105,7 +121,7 @@ class Documents<K extends Key, F extends Fields> {
 				new ListType(schema.id)
 			)
 			let sql = `DECLARE $ids AS ${typeToString(keys.type)};
-   DELETE FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+				DELETE FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
 					sql,
@@ -119,8 +135,13 @@ class Documents<K extends Key, F extends Fields> {
 	/** Return found records in first-requested order, skipping duplicate and missing IDs. */
 	get(ids: readonly Input<K>[], signal?: AbortSignal): Promise<Row<K, F>[]> {
 		return this.#run(signal, async (operation) => {
-			if (!Array.isArray(ids)) throw new TypeError('Expected an array of IDs')
-			if (!ids.length) return []
+			if (!Array.isArray(ids)) {
+				throw new TypeError('Expected an array of IDs')
+			}
+			if (!ids.length) {
+				return []
+			}
+			positive(ids.length, 'Number of IDs', 4096)
 			let schema = this.#schema
 			let unique = new Map<unknown, ReturnType<typeof scalar>>()
 			for (let id of ids) {
@@ -130,7 +151,7 @@ class Documents<K extends Key, F extends Fields> {
 			let keys = new List([...unique.values()], new ListType(schema.id))
 			let names = [...schema.columns.keys()]
 			let sql = `DECLARE $ids AS ${typeToString(keys.type)};
-   SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+				SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
 			let found = await this.#execute(operation, true, async (executor) => {
 				let rows = new Map<unknown, Row<K, F>>()
 				let stream = executor.stream<unknown[]>(
@@ -139,16 +160,21 @@ class Documents<K extends Key, F extends Fields> {
 					{ rowMode: 'array', signal: operation }
 				)
 				for await (let part of stream) {
-					if (part.truncated) throw new Error('YDB truncated the lookup result')
-					for (let row of part.rows)
+					if (part.truncated) {
+						throw new Error('YDB truncated the lookup result')
+					}
+					for (let row of part.rows) {
 						rows.set(row[0], decode(schema, names, row, 0) as Row<K, F>)
+					}
 				}
 				return rows
 			})
 			let ordered: Row<K, F>[] = []
 			for (let id of unique.keys()) {
 				let record = found.get(id)
-				if (record) ordered.push(record)
+				if (record) {
+					ordered.push(record)
+				}
 			}
 			return ordered
 		})
@@ -162,7 +188,8 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	#client: QueryClient
 	#schema: Schema
 	#lifetime = new AbortController()
-	#pending = new Set<Promise<unknown>>()
+	#active = 0
+	#drain?: PromiseWithResolvers<void>
 	#closed = false
 
 	constructor(client: QueryClient, definition: Definition<K, F, I>) {
@@ -179,19 +206,30 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		signal: AbortSignal | undefined,
 		action: (signal: AbortSignal) => Promise<T>
 	): Promise<T> {
-		if (this.#closed) throw new Error('Search collection is disposed')
+		if (this.#closed) {
+			throw new Error('Search collection is disposed')
+		}
 		let operation = AbortSignal.any(
 			signal
 				? [this.#client.signal, this.#lifetime.signal, signal]
 				: [this.#client.signal, this.#lifetime.signal]
 		)
-		operation.throwIfAborted()
-		let work = action(operation)
-		this.#pending.add(work)
+		if (operation.aborted) {
+			// A database error used as a cancellation reason must not replay an enclosing transaction.
+			if (operation.reason instanceof DOMException) {
+				throw operation.reason
+			}
+			let error = new Error('Search operation cancelled', { cause: operation.reason })
+			error.name = 'AbortError'
+			throw error
+		}
+		this.#active++
 		try {
-			return await work
+			return await action(operation)
 		} finally {
-			this.#pending.delete(work)
+			if (--this.#active === 0) {
+				this.#drain?.resolve()
+			}
 		}
 	}
 
@@ -204,22 +242,30 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	/** Let already accepted operations finish before leaving the scope. */
 	async [Symbol.asyncDispose]() {
 		this.#closed = true
-		await Promise.allSettled(this.#pending)
+		if (this.#active) {
+			this.#drain ??= Promise.withResolvers<void>()
+			await this.#drain.promise
+		}
 	}
 
-	/** Consume a source once, committing bounded batches sequentially. Returns the confirmed count. */
+	/** Pull the source once and commit each batch separately. SearchImportError.completed excludes any unconfirmed batch. */
 	import(
 		source: AsyncIterable<RecordInput<K, F>> | Iterable<RecordInput<K, F>>,
-		settings: { batchSize?: number } = {},
+		settings: { batchSize?: number } | AbortSignal = {},
 		signal?: AbortSignal
 	): Promise<number> {
-		return this.#run(signal, async (operation) => {
-			options(settings, ['batchSize'], 'import')
-			let size = positive(settings.batchSize ?? 128, 'batchSize', 4096)
-			let iterator =
-				Symbol.asyncIterator in source
-					? source[Symbol.asyncIterator]()
-					: source[Symbol.iterator]()
+		let config = settings instanceof AbortSignal ? {} : settings
+		return this.#run(settings instanceof AbortSignal ? settings : signal, async (operation) => {
+			if (settings instanceof AbortSignal && signal !== undefined) {
+				throw new TypeError('Provide only one import signal')
+			}
+			options(config, ['batchSize'], 'import')
+			let size = positive(
+				config.batchSize === undefined ? 128 : config.batchSize,
+				'batchSize',
+				4096
+			)
+			let iterator: AsyncIterator<RecordInput<K, F>> | Iterator<RecordInput<K, F>> | undefined
 			let completed = 0
 			let current = new Batch(this.#schema)
 			let flush = async () => {
@@ -235,41 +281,62 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				current = new Batch(this.#schema)
 			}
 			try {
-				// The producer is pulled only after the previous write has been acknowledged.
+				if (this.#client.closed) {
+					throw new SessionPoolClosedError()
+				}
+				iterator =
+					Symbol.asyncIterator in source
+						? source[Symbol.asyncIterator]()
+						: source[Symbol.iterator]()
+				// Do not pull another item while a write is in flight.
 				/* oxlint-disable no-await-in-loop */
 				for (;;) {
 					operation.throwIfAborted()
+					if (this.#client.closed) {
+						throw new SessionPoolClosedError()
+					}
 					let next = await abortable(operation, Promise.resolve(iterator.next()))
-					if (next.done) break
+					if (next.done) {
+						break
+					}
 					let row = encodeRow(this.#schema, next.value)
 					if (!current.append(row)) {
 						await flush()
 						current.append(row)
 					}
-					if (current.rows.length === size) await flush()
+					if (current.rows.length === size) {
+						await flush()
+					}
 				}
 				/* oxlint-enable no-await-in-loop */
-				if (current.rows.length) await flush()
+				if (current.rows.length) {
+					await flush()
+				}
 				return completed
 			} catch (cause) {
 				try {
-					if (iterator.return)
-						await abortable(operation, Promise.resolve(iterator.return()))
+					if (iterator?.return) {
+						let cleanupSignal = AbortSignal.any([operation, AbortSignal.timeout(5000)])
+						await abortable(cleanupSignal, Promise.resolve(iterator.return()))
+					}
 				} catch (cleanup) {
-					if (cleanup !== cause)
+					if (cleanup !== cause) {
 						throw new SearchImportError(
 							completed,
 							new AggregateError([cause, cleanup], 'Source cleanup failed', { cause })
 						)
+					}
 				}
 				throw new SearchImportError(completed, cause)
 			}
 		})
 	}
 
+	/** Bind get, upsert and delete to this attempt. Only the caller commits or retries. */
 	withTransaction(tx: Transaction) {
-		if (!this.#client.ownsTransaction(tx))
+		if (!this.#client.ownsTransaction(tx)) {
 			throw new TypeError("Expected a transaction from this collection's QueryClient")
+		}
 		return new Documents<K, F>(
 			this.#client,
 			this.#schema,
@@ -286,19 +353,21 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		})
 	}
 
+	/** Create the table only. Load representative vectors before building an ANN index. */
 	create(signal?: AbortSignal) {
 		return this.#run(signal, (operation) => {
 			return this.#ddl(this.#schema.create(), operation)
 		})
 	}
 
+	/** Wait for ADD INDEX. Cancellation stops waiting and does not establish whether the server finished. */
 	createIndex(name: keyof I & string, signal?: AbortSignal) {
 		return this.#run(signal, (operation) => {
 			return this.#ddl(this.#schema.createIndex(name), operation)
 		})
 	}
 
-	/** Check the table, columns, and ready indexes when opening a collection or after a schema change. */
+	/** Check an existing table at startup or after DDL. This inspects schema and index readiness, not stored records. */
 	validate(signal?: AbortSignal) {
 		return this.#run(signal, (operation) => {
 			return validate(this.#client, this.#schema, operation)
@@ -313,15 +382,18 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				isolation: 'snapshotReadOnly',
 			})
 			for await (let part of stream) {
-				if (part.truncated) throw new Error('YDB truncated the search result')
+				if (part.truncated) {
+					throw new Error('YDB truncated the search result')
+				}
 				for (let row of part.rows) {
 					let fields = decode(this.#schema, plan.names, row, plan.scored ? 2 : 1)
 					if (plan.scored) {
 						let score = row[1]
-						if (typeof score !== 'number' || !Number.isFinite(score))
+						if (typeof score !== 'number' || !Number.isFinite(score)) {
 							throw new Error(
 								'YDB returned an invalid score. Check stored vectors and index settings.'
 							)
+						}
 						result.push({ id: row[0], fields, score } as T)
 					} else {
 						result.push({ id: row[0], fields } as T)
@@ -332,6 +404,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		})
 	}
 
+	/** Rank all matching rows. Cosine queries exclude stored zero vectors. */
 	knn<const S extends Projection<F> = undefined>(
 		query: Knn<F, S>,
 		signal?: AbortSignal
@@ -341,6 +414,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		})
 	}
 
+	/** Approximate search within the index prefix. The result may contain fewer than limit hits. */
 	ann<const S extends Projection<F> = undefined>(
 		query: Ann<F, I, S>,
 		signal?: AbortSignal
@@ -350,6 +424,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		})
 	}
 
+	/** Rank by BM25 with the selected index's analyzer and corpus statistics. */
 	fulltext<const S extends Projection<F> = undefined>(
 		query: Fulltext<F, I, S>,
 		signal?: AbortSignal

@@ -27,18 +27,21 @@ function json(value: unknown) {
 			typeof entry === 'symbol' ||
 			typeof entry === 'bigint' ||
 			(typeof entry === 'number' && !Number.isFinite(entry))
-		)
+		) {
 			throw new TypeError('Expected JSON data')
-		if (entry !== null && typeof entry === 'object' && !Array.isArray(entry))
+		}
+		if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
 			object(entry, 'JSON value')
+		}
 		return entry
 	})
 }
 
 export function scalar(type: Type, input: unknown): Primitive {
 	if (input instanceof Primitive) {
-		if (input.type.id !== type.encode().type.value)
+		if (input.type.id !== type.encode().type.value) {
 			throw new TypeError(`Expected ${typeToString(type)}`)
+		}
 		let value = input.encode().value.value
 		if (typeToString(type) === 'Json') {
 			JSON.parse(value as string)
@@ -60,7 +63,9 @@ export function scalar(type: Type, input: unknown): Primitive {
 		case 'Bool':
 			return new Bool(input as boolean)
 		case 'Double':
-			if (!Number.isFinite(input)) throw new TypeError('Expected a finite Double')
+			if (!Number.isFinite(input)) {
+				throw new TypeError('Expected a finite Double')
+			}
 			return new Double(input as number)
 		case 'Json':
 			return new Json(json(input))
@@ -73,25 +78,32 @@ export function vector(field: VectorField, input: unknown, cosine: boolean) {
 	let Codec = field.vector
 	let packed: InstanceType<typeof Codec>
 	if (input instanceof Codec) {
+		if (input.dimension !== field.dimensions) {
+			throw new RangeError(`Expected ${field.dimensions} coordinates`)
+		}
 		// fromBytes borrows its buffer. A retry must see the same bytes even if the caller reuses it.
 		packed = Codec.fromBytes(new Uint8Array(input.value))
 	} else {
-		if (!Array.isArray(input) && !ArrayBuffer.isView(input))
+		if (!Array.isArray(input) && !ArrayBuffer.isView(input)) {
 			throw new TypeError('Expected vector coordinates or a matching vector Value')
-		if (!('length' in input) || input.length !== field.dimensions)
+		}
+		if (!('length' in input) || input.length !== field.dimensions) {
 			throw new RangeError(`Expected ${field.dimensions} coordinates`)
+		}
 		packed = new Codec(input as ArrayLike<number>)
 	}
-	if (packed.dimension !== field.dimensions)
-		throw new RangeError(`Expected ${field.dimensions} coordinates`)
 	let nonzero = false
 	let bytes = packed.value
 	if (packed instanceof Float32Vector) {
 		let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 		for (let i = 0; i < packed.dimension; i++) {
 			let x = view.getFloat32(i * 4, true)
-			if (!Number.isFinite(x)) throw new RangeError(`Vector coordinate ${i} must be finite`)
-			if (x !== 0) nonzero = true
+			if (!Number.isFinite(x)) {
+				throw new RangeError(`Vector coordinate ${i} must be finite`)
+			}
+			if (x !== 0) {
+				nonzero = true
+			}
 		}
 	} else if (cosine) {
 		let end = bytes.length - (packed instanceof BitVector ? 2 : 1)
@@ -102,7 +114,9 @@ export function vector(field: VectorField, input: unknown, cosine: boolean) {
 			}
 		}
 	}
-	if (cosine && !nonzero) throw new RangeError('Cosine search requires a nonzero vector')
+	if (cosine && !nonzero) {
+		throw new RangeError('Cosine search requires a nonzero vector')
+	}
 	return packed
 }
 
@@ -110,21 +124,27 @@ export function encodeRow(schema: Schema, input: unknown) {
 	object(input, 'record')
 	let result: Record<string, Value> = Object.create(null)
 	for (let name of Object.keys(input)) {
-		if (!schema.columns.has(name)) throw new TypeError(`Unknown record field "${name}"`)
+		if (!schema.columns.has(name)) {
+			throw new TypeError(`Unknown record field "${name}"`)
+		}
 	}
 	for (let [name, type] of schema.columns) {
-		if (!Object.hasOwn(input, name) || input[name] === undefined)
+		if (!Object.hasOwn(input, name) || input[name] === undefined) {
 			throw new TypeError(`Missing field "${name}"`)
+		}
 		let value = input[name]
 		let field = schema.vectors.get(name)
 		try {
-			if (field) result[name] = vector(field, value, schema.cosine.has(name))
-			else if (type instanceof OptionalType)
+			if (field) {
+				result[name] = vector(field, value, schema.cosine.has(name))
+			} else if (type instanceof OptionalType) {
 				result[name] = new Optional(
 					value === null ? null : scalar(type.itemType, value),
 					type.itemType
 				)
-			else result[name] = scalar(type, value)
+			} else {
+				result[name] = scalar(type, value)
+			}
 		} catch (cause) {
 			throw new TypeError(
 				`Invalid field "${name}": ${cause instanceof Error ? cause.message : 'invalid value'}`,
@@ -159,11 +179,16 @@ export class Batch {
 						? value.byteLength
 						: 0)
 		}
-		if (bytes > maxBatchBytes)
+		if (bytes > maxBatchBytes) {
 			throw new RangeError('One record exceeds the 8 MiB batch payload limit')
-		if (bytes + this.#bytes > maxBatchBytes || this.rows.length >= 4096) return false
+		}
+		if (bytes + this.#bytes > maxBatchBytes || this.rows.length >= 4096) {
+			return false
+		}
 		let id = (row.items[this.#schema.idPosition] as Primitive).value
-		if (this.#ids.has(id)) throw new TypeError('Duplicate id in upsert batch')
+		if (this.#ids.has(id)) {
+			throw new TypeError('Duplicate id in upsert batch')
+		}
 		this.#ids.add(id)
 		this.#bytes += bytes
 		this.rows.push(row)
@@ -177,8 +202,9 @@ export class Batch {
 export function batch(schema: Schema, records: readonly unknown[]) {
 	let result = new Batch(schema)
 	for (let record of records) {
-		if (!result.append(encodeRow(schema, record)))
+		if (!result.append(encodeRow(schema, record))) {
 			throw new RangeError('Batch too large. Use import() to commit multiple batches.')
+		}
 	}
 	return result.value()
 }
@@ -191,8 +217,9 @@ export function decode(schema: Schema, names: readonly string[], row: unknown[],
 		let field = schema.vectors.get(name)
 		if (field) {
 			let packed = field.vector.fromBytes(value as Uint8Array)
-			if (packed.dimension !== field.dimensions)
+			if (packed.dimension !== field.dimensions) {
 				throw new Error(`Invalid vector dimension for "${name}"`)
+			}
 			value = packed.toTypedArray()
 		}
 		fields[name] = value
