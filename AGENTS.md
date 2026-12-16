@@ -56,6 +56,8 @@ Introduce abstractions when they clarify a stable responsibility or invariant. D
 
 Keep changes focused, but not artificially small: include what is necessary for a coherent fix. Do not preserve a known defect merely to minimize the diff.
 
+For PR reviews, use the [SDK review guidance](.agents/skills/ydb-sdk-review/SKILL.md). Before approving, test the strongest simplification you can identify against the same caller and failure case. Report avoidable maintenance work with a concrete example and the smaller design that preserves the contract. Separate suggestions from defects that should block the change.
+
 ## Deliver changes in reviewable units
 
 Split substantial work into pull requests by coherent purpose, not by file count or arbitrary size. Each PR should have a clear reason to exist, an understandable diff, and the tests and documentation needed to establish its own guarantees. Keep intermediate states valid; do not separate a behavior change from the evidence needed to review it.
