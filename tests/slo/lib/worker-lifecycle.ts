@@ -67,7 +67,7 @@ export async function runWorker(
 	group: WorkerGroup,
 	name: string,
 	data: WorkerData,
-	options: { signal?: AbortSignal; stopGraceMs?: number; timeoutMs?: number } = {}
+	options: { signal?: AbortSignal; timeoutMs?: number } = {}
 ): Promise<number> {
 	let worker = group.start(name, data)
 	let timedOut = false
@@ -85,11 +85,11 @@ export async function runWorker(
 			: resources.use(setTimeout(terminate, options.timeoutMs, options.timeoutMs))
 
 	let stop = () => {
-		let grace = options.stopGraceMs ?? 5000
+		let graceMs = 30_000
 		worker.postMessage({ type: 'stop' } satisfies ControlMessage)
 
 		clearTimeout(deadline)
-		resources.use(setTimeout(terminate, grace, grace).unref())
+		resources.use(setTimeout(terminate, graceMs, graceMs).unref())
 	}
 
 	if (options.signal?.aborted) {
