@@ -3,3 +3,10 @@ plugins:
   - local: ['node', '--experimental-strip-types', './plugins/protoc-gen-grpc.ts']
     opt: target=ts,import_extension=js
     out: ./src/gen
+inputs:
+  - git_repo: https://github.com/ydb-platform/ydb-api-protos.git
+    ref: e0334c9c9bceb5229559da7d3c3d2333ce36998b
+    depth: 1
+    exclude_paths:
+      - draft
+      - protos
