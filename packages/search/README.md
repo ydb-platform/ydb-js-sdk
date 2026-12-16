@@ -1,0 +1,101 @@
+# @ydbjs/search
+
+Search a YDB row table using a V7 `QueryClient` and application-supplied records.
+The alpha targets the [YDB main build exercised in CI](../../.github/workflows/search.yml).
+The [catalog](../../examples/search/src/catalog.ts) and [knowledge base](../../examples/search/src/knowledge.ts) examples create temporary tables and remove them on exit.
+
+## Open a collection
+
+```ts
+import { SearchCollection } from '@ydbjs/search'
+import { Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
+
+await using docs = new SearchCollection(client, {
+  table: 'docs',
+  id: new Uint64Type(),
+  fields: {
+    title: new Utf8Type(),
+    language: new Utf8Type(),
+    embedding: { vector: Float32Vector, dimensions: 3 },
+  },
+  indexes: {
+    titles: { kind: 'fulltext', field: 'title', ranking: 'bm25' },
+    nearby: { kind: 'vector', field: 'embedding', similarity: 'cosine' },
+  },
+})
+```
+
+Construction checks the definition locally.
+The collection borrows the client. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave the client usable.
+Supply an optional final `AbortSignal` to bound the operation, including retries.
+
+## Provision a new table
+
+Run schema changes once in the application’s provisioning step.
+Load representative vectors before building a k-means index. Building on an empty table can leave one cluster and the tree does not retrain on each write.
+Use a server with consistent vector index builds enabled or pause writers during the build.
+
+```ts
+await docs.create(signal)
+await docs.import(source, { batchSize: 128 }, signal)
+await docs.createIndex('titles', signal)
+await docs.createIndex('nearby', signal)
+await docs.validate(signal)
+```
+
+Each DDL statement is independent. Cancellation stops waiting and the server may finish the build.
+After a lost response, inspect the table and index state before retrying DDL. There is no background polling or automatic drop.
+
+## Check an existing table
+
+Call `await docs.validate(signal)` at startup before serving traffic, after deploying a changed definition, or to confirm that provisioning finished.
+It reads `DescribeTable` once per attempt and checks the primary key, column types and nullability, required extra columns, index readiness, key order, vector settings and BM25 analyzer.
+On failure, inspect the named column or index and the underlying YDB error. Fix the mismatch or wait for the pending build before checking again.
+No data is sampled. A successful check does not establish vector quality, concurrent build consistency or whether HybridRank is enabled.
+Normal operations do not run this check or change the schema.
+
+## Write records
+
+`id` is the only primary key and must be unique across the collection. Prefixes group index entries and do not provide tenant isolation.
+Supply every field, including explicit `null` for absent `OptionalType` values. Keep exact numeric IDs in typed columns because JSON uses JavaScript number precision.
+
+```ts
+await docs.upsert(
+  [{ id: 1n, title: 'Query retries', language: 'en', embedding: [1, 0, 0] }],
+  signal
+)
+```
+
+One `upsert` writes one atomic batch. The alpha accepts at most 4,096 rows and budgets 8 MiB per batch, counting UTF-8 text, packed bytes and 16 bytes per field. Server limits still apply.
+`import` pulls a sync or async iterable once, committing batches sequentially. IDs must be unique within each batch.
+On failure, `SearchImportError.completed` counts acknowledged records. The last write may have committed even if the caller cancelled. Do not blindly replay a write over concurrent updates.
+Pass the same signal to producers that perform their own I/O.
+Inside `client.retryTransaction`, use `docs.withTransaction(tx)` for `get`, `delete` and `upsert`. The outer callback owns commit and may run again.
+
+## Choose a search
+
+```ts
+let hits = await docs.knn(
+  {
+    field: 'embedding',
+    vector: [1, 0, 0],
+    similarity: 'cosine',
+    filter: { language: 'en', $or: [{ title: 'Query retries' }, { title: 'Sessions' }] },
+    select: ['title'],
+    limit: 10,
+  },
+  signal
+)
+```
+
+- `knn` ranks matching rows exactly. Cosine queries exclude zero vectors.
+- `ann` searches a named vector index. Bind every declared prefix column by equality. An approximate search can miss neighbors or return fewer hits.
+- `fulltext` uses BM25 with standard tokenization and lowercase normalization by default. A prefixed index computes statistics separately per group.
+- `hybrid` uses native reciprocal rank fusion. Both indexes must have the same prefix fields. Each branch admits up to its own `candidates` count (1–65,536). The optional `candidateFilter` runs after fusion, before the final limit.
+
+Filters combine scalar comparisons by AND. Use `$and`, `$or` and `$not` for groups, `in` and `ne` for membership and inequality, and `gt`, `gte`, `lt`, `lte` for ranges.
+Use `null` and `{ ne: null }` to test nullable columns explicitly. Other comparisons follow YQL null semantics.
+Search returns up to `limit` hits (1–4,096) in best-first order, with `id` and selected `fields`. Vector and text searches also return the raw `score`. Lower distances and higher similarities or BM25 scores rank first.
+The default projection omits vectors. Select only the fields you need because the result is materialized in memory.
+`get(ids)` returns full records in input order, omitting duplicates and missing IDs. Both `get` and `delete` accept up to 4,096 IDs.
