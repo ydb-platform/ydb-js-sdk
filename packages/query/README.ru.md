@@ -46,7 +46,8 @@ npm install @ydbjs/core @ydbjs/query
 
 Пакеты поиска и ORM могут получить исходный клиент и транзакцию через `queryClientOf(sql)` и `transactionOf(tx)` из `@ydbjs/query/interop`.
 Метод `client.ownsTransaction(tx)` проверяет, что транзакцию выдал этот клиент.
-Внутри callback того же клиента `inQueryScope(client)` возвращает `true`. Попытка занять ещё одну сессию может привести к ожиданию собственной сессии или отдельному коммиту.
+При вложенных вызовах `sql.do()` и `sql.begin()` каждый SQL-тег использует ближайшую сессию или транзакцию своего клиента. Явно переданный тег `tx` всегда привязан к исходной транзакции.
+`inQueryScope(client)` видит и внешний callback, даже если внутренний принадлежит другому клиенту. Попытка занять ещё одну сессию может привести к ожиданию собственной сессии или отдельному коммиту.
 
 В V7 класс `QueryClient` экспортируется из `@ydbjs/query`. Его методы запуска — `retrySession(options, callback)` и `retryTransaction(options, callback)`, либо `retrySession(callback)` и `retryTransaction(callback)` с настройками по умолчанию. Callback всегда передаётся последним. Также доступны `close()`, `destroy()` и structured disposal. Callback получает `(session, signal)` для текущей попытки. У корневого клиента нет методов `execute()`, `stream()`, `do()` и `transaction()`.
 

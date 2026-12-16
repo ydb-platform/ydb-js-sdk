@@ -117,7 +117,8 @@ let result = await client.retryTransaction(
 ```
 
 Packages such as search and ORMs can use `queryClientOf(sql)` and `transactionOf(tx)` from `@ydbjs/query/interop` to borrow the original client and transaction.
-Check `inQueryScope(client)` before opening independent work inside a tagged callback, where another session could block or commit separately.
+Inside nested `sql.do()` and `sql.begin()` callbacks, each SQL tag uses the nearest enclosing session or transaction for its own client. An explicit transaction tag always uses its original transaction.
+Check `inQueryScope(client)` before starting independent work. It also detects an outer callback when the inner one belongs to a different client.
 Use `client.ownsTransaction(tx)` to check that a transaction passed to a helper came from this client's `retryTransaction()` callback.
 Only the original transaction object passes the check, even when two clients share a driver.
 Ownership stays the same after the attempt ends, but the transaction can no longer execute queries.

@@ -13,7 +13,7 @@ import {
 } from './client.js'
 import { Query } from './query.js'
 import type { ResultTypes } from './result.js'
-import { clients, ctx, transactions } from './ctx.js'
+import { clients, runInScope, transactions } from './ctx.js'
 import { Fragment, UnsafeString, fragment, identifier, join, unsafe, yql } from './yql.js'
 
 export type QueryOptions = QueryClientOptions
@@ -165,7 +165,7 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 			let callbackError: unknown
 			let lastTransaction: Transaction | undefined
 			let operation = client.retryTransaction(options, (transaction, signal) =>
-				ctx.run({ client, executor: transaction, signal }, async () => {
+				runInScope(client, transaction, async () => {
 					lastTransaction = transaction
 					callbackFailed = false
 					try {
@@ -205,7 +205,7 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 		let caller = typeof optionsOrCallback === 'function' ? optionsOrCallback : callback
 		if (typeof caller !== 'function') throw new TypeError('do() requires an async callback.')
 		return client.retrySession(options, (executor, signal) =>
-			ctx.run({ client, executor, signal }, () => caller(signal))
+			runInScope(client, executor, () => caller(signal))
 		)
 	}
 
