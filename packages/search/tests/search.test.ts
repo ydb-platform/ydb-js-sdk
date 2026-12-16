@@ -3,7 +3,7 @@ import { test as base, expect, inject } from 'vitest'
 import { Driver } from '@ydbjs/core'
 import { QueryClient, identifier } from '@ydbjs/query'
 import { SearchCollection } from '@ydbjs/search'
-import { Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
+import { Uint32Type, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 let test = base.extend<{ db: { client: QueryClient; table: string } }>({
@@ -67,7 +67,7 @@ test('preserves unsigned IDs and vector views across replacement, lookup and del
 		await collection.upsert([original, { ...original, id: 1n }], signal)
 		await collection.upsert([replacement], signal)
 
-		expect(await collection.get([id, 1n, id, 42n], signal)).toEqual([
+		expect(await collection.get([new Uint64(id), 1n, id, 42n], signal)).toEqual([
 			replacement,
 			{ ...original, id: 1n, embedding: Float32Array.of(1, 0, 0) },
 		])
@@ -167,6 +167,44 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 		fields: { ...fields, embedding: { vector: Float32Vector, dimensions: 4 } },
 	})
 	await expect(incompatible.validate(signal)).rejects.toThrow(/semantic.*4-dimensional/)
+})
+
+test('keywords and score-like column names retain their meaning in exact cosine search', async ({
+	db: { client, table },
+	signal,
+}) => {
+	await using docs = new SearchCollection(client, {
+		table,
+		id: new Uint64Type(),
+		fields: {
+			list: new Utf8Type(),
+			_search_score: { vector: Float32Vector, dimensions: 2 },
+			_f0: new Utf8Type(),
+		},
+	})
+	await docs.create(signal)
+	let count = await docs.import(
+		[
+			{ id: 1n, list: 'zero', _search_score: [0, 0], _f0: 'empty' },
+			{ id: 2n, list: 'actual', _search_score: [1, 1], _f0: 'selected' },
+		],
+		{ batchSize: 1 },
+		signal
+	)
+	expect(count).toBe(2)
+	let hits = await docs.knn(
+		{
+			field: '_search_score',
+			vector: [0, 1],
+			similarity: 'cosine',
+			select: ['list', '_f0'],
+			limit: 2,
+		},
+		signal
+	)
+	expect(hits).toHaveLength(1)
+	expect(hits[0]!.fields).toEqual({ list: 'actual', _f0: 'selected' })
+	expect(hits[0]!.score).toBeCloseTo(Math.SQRT1_2)
 })
 
 let main = process.env.YDB_SEARCH_HYBRID === '1'

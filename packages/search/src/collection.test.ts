@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
+import { YDBError } from '@ydbjs/error'
 import { QueryClient } from '@ydbjs/query'
 import { OptionalType } from '@ydbjs/value/optional'
 import {
@@ -165,7 +166,9 @@ test('a failed attempt cannot leak hits into a later result or return truncated 
 			let part = resultPart([++calls])
 			part.resultSet!.truncated = calls === 3
 			yield part
-			if (calls === 1) yield statusPart(Status.OVERLOADED)
+			if (calls === 1) {
+				yield statusPart(Status.OVERLOADED)
+			}
 		},
 	})
 	await using client = new QueryClient(server.driver)
@@ -211,19 +214,77 @@ test('synchronous disposal cancels an active operation and leaves the pool usabl
 	expect(server.executions).toHaveLength(1)
 })
 
+test('cancellation cannot replay an enclosing transaction and a foreign handle cannot write', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	await using other = new QueryClient(server.driver)
+	await using db = new SearchCollection(client, definition)
+	let reason = new YDBError(Status.ABORTED, [])
+	let attempts = 0
+	await expect(
+		client.retryTransaction({ signal, retry: { budget: 2, strategy: 0 } }, async (tx) => {
+			attempts++
+			await db.withTransaction(tx).upsert([doc], AbortSignal.abort(reason))
+		})
+	).rejects.toMatchObject({ name: 'AbortError', cause: reason })
+	expect(attempts).toBe(1)
+	await other.retryTransaction({ signal }, async (tx) => {
+		expect(() => {
+			db.withTransaction(tx)
+		}).toThrow(/QueryClient/)
+	})
+	expect(server.executions).toHaveLength(0)
+})
+
+test('import checks the client before opening a one-shot source and reports open failures', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	await using db = new SearchCollection(client, definition)
+	let opens = 0
+	let failure = new Error('source unavailable')
+	let source = {
+		[Symbol.iterator](): Iterator<typeof doc> {
+			opens++
+			throw failure
+		},
+	}
+	await expect(db.import(source, {}, signal)).rejects.toMatchObject({
+		completed: 0,
+		cause: failure,
+	})
+	await client.close()
+	await expect(db.import(source, {}, signal)).rejects.toMatchObject({
+		completed: 0,
+		cause: { name: 'SessionPoolClosedError' },
+	})
+	expect(opens).toBe(1)
+})
+
 test('async disposal drains accepted imports and prevents new requests', async ({ signal }) => {
 	using server = await startClientServer()
 	await using client = new QueryClient(server.driver)
 	let db = new SearchCollection(client, definition)
 	let release = Promise.withResolvers<void>()
+	let drained: Promise<void> | undefined
+	let finished = false
 	async function* source() {
+		drained = db[Symbol.asyncDispose]().then(() => {
+			finished = true
+			return undefined
+		})
 		await abortable(signal, release.promise)
 		yield doc
 	}
 	let active = db.import(source(), {}, signal)
-	let drained = db[Symbol.asyncDispose]()
+	await Promise.resolve()
+	expect(finished).toBe(false)
 	release.resolve()
 	await drained
+	expect(finished).toBe(true)
 	expect(await active).toBe(1)
 	expect(server.executions).toHaveLength(1)
 	await expect(db.get([doc.id])).rejects.toThrow(/disposed/)
