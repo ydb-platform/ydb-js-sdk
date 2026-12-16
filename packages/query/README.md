@@ -39,7 +39,10 @@ For help writing queries with `@ydbjs/query`, install the `ydb-table` skill for 
 
 ## Usage
 
-### Plain SQL and streaming
+For application code, start with [tagged SQL](#quick-start) and pass the same `sql` to packages that work with YDB.
+Use `sql.begin()` to group application queries and package operations in one transaction.
+
+### Plain SQL and streaming for integrations
 
 V7 exports the raw `QueryClient` class from `@ydbjs/query`. Its execution entry points are `retrySession(options, callback)` and `retryTransaction(options, callback)`, or `retrySession(callback)` and `retryTransaction(callback)` with default options. The callback is always the last argument. The client also owns `close()`, `destroy()` and structured disposal. Each callback receives `(session, signal)` for one attempt. The executor accepts SQL text unchanged, a named parameter object, and statement options. Use explicit YQL `DECLARE` statements when the database does not enable implicit parameter types.
 
@@ -113,6 +116,8 @@ let result = await client.retryTransaction(
 )
 ```
 
+Packages such as search and ORMs can use `queryClientOf(sql)` and `transactionOf(tx)` from `@ydbjs/query/interop` to borrow the original client and transaction.
+Check `inQueryScope(client)` before opening independent work inside a tagged callback, where another session could block or commit separately.
 Use `client.ownsTransaction(tx)` to check that a transaction passed to a helper came from this client's `retryTransaction()` callback.
 Only the original transaction object passes the check, even when two clients share a driver.
 Ownership stays the same after the attempt ends, but the transaction can no longer execute queries.

@@ -13,7 +13,7 @@ import {
 } from './client.js'
 import { Query } from './query.js'
 import type { ResultTypes } from './result.js'
-import { ctx } from './ctx.js'
+import { clients, ctx, transactions } from './ctx.js'
 import { Fragment, UnsafeString, fragment, identifier, join, unsafe, yql } from './yql.js'
 
 export type QueryOptions = QueryClientOptions
@@ -133,7 +133,7 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 	}
 
 	function transactionSQL(transaction: Transaction): TX {
-		return Object.assign(executorSQL(transaction), {
+		let tx = Object.assign(executorSQL(transaction), {
 			nodeId: transaction.nodeId,
 			sessionId: transaction.sessionId,
 			transactionId: transaction.transactionId,
@@ -141,6 +141,8 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 			onRollback: transaction.onRollback.bind(transaction),
 			onClose: transaction.onClose.bind(transaction),
 		})
+		transactions.set(tx, transaction)
+		return tx
 	}
 
 	function transact<T>(callback: TransactionContextCallback<T>): TransactionPromise<T>
@@ -207,7 +209,7 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 		)
 	}
 
-	return Object.assign(executorSQL(), {
+	let sql = Object.assign(executorSQL(), {
 		close: () => client.close(),
 		destroy: () => client.destroy(),
 		[Symbol.dispose]: () => client.destroy(),
@@ -220,6 +222,8 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 		fragment,
 		join,
 	})
+	clients.set(sql, client)
+	return sql
 }
 
 export type { VirtualTimestamp } from './virtual-timestamp.js'
