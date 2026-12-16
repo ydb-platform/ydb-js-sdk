@@ -35,7 +35,8 @@ export class Tuple<T extends Value = Value> implements Value<TupleType> {
 	readonly items: T[] = []
 	#valueInstance?: Ydb.Value
 
-	constructor(...items: T[]) {
+	// Infer the union of heterogeneous items instead of inferring T from the first argument.
+	constructor(...items: T[] & Value[]) {
 		let elements: Type[] = []
 
 		for (let item of items) {
