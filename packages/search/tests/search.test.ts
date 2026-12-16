@@ -6,7 +6,7 @@ import { SearchCollection } from '@ydbjs/search'
 import { Uint32Type, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
-let test = base.extend<{ db: { sql: SQLClient; table: string } }>({
+let test = base.extend<{ db: { sql: SQLClient; driver: Driver; table: string } }>({
 	db: async ({ signal }, use) => {
 		using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 		await driver.ready(signal)
@@ -14,7 +14,7 @@ let test = base.extend<{ db: { sql: SQLClient; table: string } }>({
 		let table = 'search_' + randomUUID().replaceAll('-', '')
 
 		try {
-			await use({ sql, table })
+			await use({ sql, driver, table })
 		} finally {
 			await sql`DROP TABLE IF EXISTS ${sql.identifier(table)}`.signal(
 				AbortSignal.timeout(10_000)
@@ -105,6 +105,36 @@ test('transaction reads its own writes and the outer rollback discards them', as
 	).rejects.toMatchObject({ cause: rollback })
 
 	expect(await collection.get([row.id], signal)).toEqual([])
+})
+
+test('a nested SQL client cannot make a collection escape an outer rollback', async ({
+	db: { sql, driver, table },
+	signal,
+}) => {
+	await using other = query(driver, { poolOptions: { maxSize: 1 } })
+	await using docs = new SearchCollection(sql, {
+		table,
+		id: new Utf8Type(),
+		fields: { title: new Utf8Type() },
+	})
+	await docs.create(signal)
+	let row = { id: 'draft', title: 'Private draft' }
+	let rollback = new Error('discard draft')
+
+	await expect(
+		sql.begin({ signal }, async (tx) => {
+			await other.do({ signal }, async () => {
+				await expect(docs.upsert([row], signal)).rejects.toThrow(/withTransaction/)
+				await docs.withTransaction(tx).upsert([row])
+				let [rows] = await sql`
+					SELECT title FROM ${sql.identifier(table)} WHERE id = ${row.id}
+				`
+				expect(rows).toEqual([{ title: row.title }])
+			})
+			throw rollback
+		})
+	).rejects.toMatchObject({ cause: rollback })
+	expect(await docs.get([row.id], signal)).toEqual([])
 })
 
 test('exact search filters before limiting and projects only selected fields', async ({
