@@ -39,7 +39,14 @@ npm install @ydbjs/core@alpha @ydbjs/query@alpha
 
 ## Использование
 
-### SQL строкой, поток и повтор callback
+В приложениях используйте [тег SQL](#быстрый-старт) и передавайте тот же `sql` пакетам, которые работают с YDB.
+Объединяйте запросы приложения и операции пакетов в одну транзакцию через `sql.begin()`.
+
+### SQL строкой и потоковое чтение для интеграций
+
+Пакеты поиска и ORM могут получить исходный клиент и транзакцию через `queryClientOf(sql)` и `transactionOf(tx)` из `@ydbjs/query/interop`.
+Метод `client.ownsTransaction(tx)` проверяет, что транзакцию выдал этот клиент.
+Внутри callback того же клиента `inQueryScope(client)` возвращает `true`. Попытка занять ещё одну сессию может привести к ожиданию собственной сессии или отдельному коммиту.
 
 В V7 класс `QueryClient` экспортируется из `@ydbjs/query`. Его методы запуска — `retrySession(options, callback)` и `retryTransaction(options, callback)`, либо `retrySession(callback)` и `retryTransaction(callback)` с настройками по умолчанию. Callback всегда передаётся последним. Также доступны `close()`, `destroy()` и structured disposal. Callback получает `(session, signal)` для текущей попытки. У корневого клиента нет методов `execute()`, `stream()`, `do()` и `transaction()`.
 
