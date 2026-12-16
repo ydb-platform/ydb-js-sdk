@@ -113,6 +113,10 @@ let result = await client.retryTransaction(
 )
 ```
 
+Use `client.ownsTransaction(tx)` to check that a transaction passed to a helper came from this client's `retryTransaction()` callback.
+Only the original transaction object passes the check, even when two clients share a driver.
+Ownership stays the same after the attempt ends, but the transaction can no longer execute queries.
+
 `retryTransaction()` retries the complete transaction callback when the failure policy permits it. `beforeCommit()` runs before the commit RPC, including transactional Topic preparation; the historical `onCommit()` spelling remains as a compatibility alias. `onClose()` runs during completion cleanup, and a failure there never replays a confirmed commit. Its `committed: false` argument means that commit was not confirmed; it does not prove rollback when the outcome is unknown. The original uncertain commit error is preserved even when rollback returns `NOT_FOUND`.
 
 Commit hooks must be registered before preparation starts. A hook may execute statements, but registering another commit hook from it throws instead of silently skipping that work.
