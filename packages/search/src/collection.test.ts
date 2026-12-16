@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
-import { QueryClient } from '@ydbjs/query'
+import { QueryClient, query } from '@ydbjs/query'
 import { OptionalType } from '@ydbjs/value/optional'
 import {
 	Int32Type,
@@ -212,6 +212,37 @@ test('synchronous disposal cancels an active operation and leaves the pool usabl
 		expect(session.sessionId).toBeTruthy()
 	})
 	expect(server.executions).toHaveLength(1)
+})
+
+test('SQL and search share one session and cannot commit unbound work during a transaction', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
+	await using other = query(server.driver)
+	{
+		await using db = new SearchCollection(sql, definition)
+		await other.begin({ signal }, async (tx) => {
+			expect(() => {
+				db.withTransaction(tx)
+			}).toThrow(/QueryClient/)
+		})
+		let txId = await sql.begin({ signal }, async (tx) => {
+			await expect(db.upsert([doc], signal)).rejects.toThrow(/withTransaction/)
+			await tx`UPDATE prices SET price = ${10}`
+			await db.withTransaction(tx).upsert([doc])
+			return tx.transactionId
+		})
+		expect(server.executions).toHaveLength(2)
+		for (let request of server.executions) {
+			expect(request.txControl?.txSelector).toEqual({ case: 'txId', value: txId })
+		}
+		await sql.do({ signal }, async () => {
+			await expect(db.get([1n], signal)).rejects.toThrow(/SQL callback/)
+		})
+	}
+	await sql`SELECT 1`.signal(signal)
+	expect(server.executions[2]!.sessionId).toBe(server.executions[0]!.sessionId)
 })
 
 test('cancellation cannot replay an enclosing transaction and a foreign handle cannot write', async ({

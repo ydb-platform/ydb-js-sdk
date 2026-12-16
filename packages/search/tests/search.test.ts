@@ -1,24 +1,24 @@
 import { randomUUID } from 'node:crypto'
 import { test as base, expect, inject } from 'vitest'
 import { Driver } from '@ydbjs/core'
-import { QueryClient, identifier } from '@ydbjs/query'
+import { type SQLClient, query } from '@ydbjs/query'
 import { SearchCollection } from '@ydbjs/search'
 import { Uint32Type, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
-let test = base.extend<{ db: { client: QueryClient; table: string } }>({
+let test = base.extend<{ db: { sql: SQLClient; table: string } }>({
 	db: async ({ signal }, use) => {
 		using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 		await driver.ready(signal)
-		await using client = new QueryClient(driver, { poolOptions: { maxSize: 1 } })
+		await using sql = query(driver, { poolOptions: { maxSize: 1 } })
 		let table = 'search_' + randomUUID().replaceAll('-', '')
 
 		try {
-			await use({ client, table })
+			await use({ sql, table })
 		} finally {
-			await client.retrySession({ signal: AbortSignal.timeout(10_000) }, (session) => {
-				return session.execute(`DROP TABLE IF EXISTS ${identifier(table)}`)
-			})
+			await sql`DROP TABLE IF EXISTS ${sql.identifier(table)}`.signal(
+				AbortSignal.timeout(10_000)
+			)
 		}
 	},
 })
@@ -48,7 +48,7 @@ let articles = [
 ]
 
 test('preserves unsigned IDs and vector views across replacement, lookup and deletion', async ({
-	db: { client, table },
+	db: { sql, table },
 	signal,
 }) => {
 	let definition = { table, id: new Uint64Type(), fields }
@@ -62,7 +62,7 @@ test('preserves unsigned IDs and vector views across replacement, lookup and del
 	}
 
 	{
-		await using collection = new SearchCollection(client, definition)
+		await using collection = new SearchCollection(sql, definition)
 		await collection.create(signal)
 		await collection.upsert([original, { ...original, id: 1n }], signal)
 		await collection.upsert([replacement], signal)
@@ -74,7 +74,7 @@ test('preserves unsigned IDs and vector views across replacement, lookup and del
 		await collection.delete([id], signal)
 	}
 
-	await using reopened = new SearchCollection(client, definition)
+	await using reopened = new SearchCollection(sql, definition)
 	await reopened.validate(signal)
 	expect(await reopened.get([id, 1n], signal)).toEqual([
 		{ ...original, id: 1n, embedding: Float32Array.of(1, 0, 0) },
@@ -82,10 +82,10 @@ test('preserves unsigned IDs and vector views across replacement, lookup and del
 })
 
 test('transaction reads its own writes and the outer rollback discards them', async ({
-	db: { client, table },
+	db: { sql, table },
 	signal,
 }) => {
-	await using collection = new SearchCollection(client, {
+	await using collection = new SearchCollection(sql, {
 		table,
 		id: new Utf8Type(),
 		fields: { title: new Utf8Type() },
@@ -95,22 +95,23 @@ test('transaction reads its own writes and the outer rollback discards them', as
 	let rollback = new Error('discard draft')
 
 	await expect(
-		client.retryTransaction({ signal }, async (tx) => {
+		sql.begin({ signal }, async (tx) => {
 			let scoped = collection.withTransaction(tx)
 			await scoped.upsert([row])
-			expect(await scoped.get([row.id])).toEqual([row])
+			await tx`UPDATE ${sql.identifier(table)} SET title = ${'edited'} WHERE id = ${row.id}`
+			expect(await scoped.get([row.id])).toEqual([{ ...row, title: 'edited' }])
 			throw rollback
 		})
-	).rejects.toBe(rollback)
+	).rejects.toMatchObject({ cause: rollback })
 
 	expect(await collection.get([row.id], signal)).toEqual([])
 })
 
 test('exact search filters before limiting and projects only selected fields', async ({
-	db: { client, table },
+	db: { sql, table },
 	signal,
 }) => {
-	await using collection = new SearchCollection(client, { table, id: new Uint64Type(), fields })
+	await using collection = new SearchCollection(sql, { table, id: new Uint64Type(), fields })
 	await collection.create(signal)
 	await collection.upsert(articles, signal)
 
@@ -136,11 +137,11 @@ test('exact search filters before limiting and projects only selected fields', a
 })
 
 test('ANN searches the bound prefix and validation catches changed dimensions', async ({
-	db: { client, table },
+	db: { sql, table },
 	signal,
 }) => {
 	let definition = { table, id: new Uint64Type(), fields, indexes: { semantic } }
-	await using collection = new SearchCollection(client, definition)
+	await using collection = new SearchCollection(sql, definition)
 	await collection.create(signal)
 	await collection.upsert(articles, signal)
 	await collection.createIndex('semantic', signal)
@@ -162,7 +163,7 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 	expect(hits[0]!.score).toBeCloseTo(0.8)
 	expect(hits[0]!.fields).toEqual({ language: 'ru', title: 'queries', year: 2021 })
 
-	await using incompatible = new SearchCollection(client, {
+	await using incompatible = new SearchCollection(sql, {
 		...definition,
 		fields: { ...fields, embedding: { vector: Float32Vector, dimensions: 4 } },
 	})
@@ -170,10 +171,10 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 })
 
 test('keywords and score-like column names retain their meaning in exact cosine search', async ({
-	db: { client, table },
+	db: { sql, table },
 	signal,
 }) => {
-	await using docs = new SearchCollection(client, {
+	await using docs = new SearchCollection(sql, {
 		table,
 		id: new Uint64Type(),
 		fields: {
@@ -211,8 +212,8 @@ let main = process.env.YDB_SEARCH_HYBRID === '1'
 
 test.runIf(main)(
 	'BM25 combines text relevance with typed filters without vectors',
-	async ({ db: { client, table }, signal }) => {
-		await using collection = new SearchCollection(client, {
+	async ({ db: { sql, table }, signal }) => {
+		await using collection = new SearchCollection(sql, {
 			table,
 			id: new Uint64Type(),
 			fields: { title: new Utf8Type(), language: new Utf8Type(), year: new Uint32Type() },
@@ -247,8 +248,8 @@ test.runIf(main)(
 
 test.runIf(main)(
 	'BM25 preserves application Utf8 keys across index backfill, replacement and deletion',
-	async ({ db: { client, table }, signal }) => {
-		await using docs = new SearchCollection(client, {
+	async ({ db: { sql, table }, signal }) => {
+		await using docs = new SearchCollection(sql, {
 			table,
 			id: new Utf8Type(),
 			fields: { title: new Utf8Type(), category: new Utf8Type() },
@@ -260,13 +261,13 @@ test.runIf(main)(
 		await docs.createIndex('titles', signal)
 		await docs.validate(signal)
 
-		let query = {
+		let request = {
 			index: 'titles',
 			text: 'query retries',
 			filter: { $or: [{ category: 'sdk' }, { category: 'operations' }] },
 			limit: 10,
 		} as const
-		let before = await docs.fulltext(query, signal)
+		let before = await docs.fulltext(request, signal)
 		expect(
 			before.map((hit) => {
 				return hit.id
@@ -281,21 +282,21 @@ test.runIf(main)(
 			],
 			signal
 		)
-		let after = await docs.fulltext(query, signal)
+		let after = await docs.fulltext(request, signal)
 		expect(
 			after.map((hit) => {
 				return hit.id
 			})
 		).toEqual(['manual:43'])
 		await docs.delete(['manual:43'], signal)
-		expect(await docs.fulltext(query, signal)).toEqual([])
+		expect(await docs.fulltext(request, signal)).toEqual([])
 	}
 )
 
 test.runIf(main)(
 	'hybrid binds both index prefixes and only filters the fused candidates',
-	async ({ db: { client, table }, signal }) => {
-		await using collection = new SearchCollection(client, {
+	async ({ db: { sql, table }, signal }) => {
+		await using collection = new SearchCollection(sql, {
 			table,
 			id: new Uint64Type(),
 			fields,
@@ -316,14 +317,14 @@ test.runIf(main)(
 		await collection.validate(signal)
 
 		// Visit both leaves. The text and vector winners tie under RRF, so their order is unspecified.
-		let query = {
+		let request = {
 			text: { index: 'lexical', text: 'storage', candidates: 1 },
 			vector: { index: 'semantic', vector: [1, 0, 0], candidates: 1, searchTopSize: 2 },
 			prefix: { language: 'ru' },
 			select: ['title'],
 			limit: 2,
 		} as const
-		let hits = await collection.hybrid(query, signal)
+		let hits = await collection.hybrid(request, signal)
 		expect(hits).toHaveLength(2)
 		expect(hits).toEqual(
 			expect.arrayContaining([
@@ -334,7 +335,10 @@ test.runIf(main)(
 
 		// Document 3 satisfies the year predicate but was outside both one-document pools.
 		expect(
-			await collection.hybrid({ ...query, candidateFilter: { year: { gte: 2024 } } }, signal)
+			await collection.hybrid(
+				{ ...request, candidateFilter: { year: { gte: 2024 } } },
+				signal
+			)
 		).toEqual([])
 	}
 )

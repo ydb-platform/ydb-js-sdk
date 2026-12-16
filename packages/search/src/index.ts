@@ -3,9 +3,12 @@ import { kRegisterLibrary } from '@ydbjs/core'
 import {
 	type QueryClient,
 	type QueryExecutor,
+	type SQLClient,
 	SessionPoolClosedError,
+	type TX,
 	type Transaction,
 } from '@ydbjs/query'
+import { inQueryScope, queryClientOf, transactionOf } from '@ydbjs/query/interop'
 import { List, ListType } from '@ydbjs/value/list'
 import { typeToString } from '@ydbjs/value/print'
 
@@ -192,7 +195,8 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	#drain?: PromiseWithResolvers<void>
 	#closed = false
 
-	constructor(client: QueryClient, definition: Definition<K, F, I>) {
+	constructor(source: SQLClient | QueryClient, definition: Definition<K, F, I>) {
+		let client = typeof source === 'function' ? queryClientOf(source) : source
 		let schema = new Schema(definition)
 		super(client, schema, (signal, action) => {
 			return this.#run(signal, action)
@@ -204,10 +208,16 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 
 	async #run<T>(
 		signal: AbortSignal | undefined,
-		action: (signal: AbortSignal) => Promise<T>
+		action: (signal: AbortSignal) => Promise<T>,
+		bound = false
 	): Promise<T> {
 		if (this.#closed) {
 			throw new Error('Search collection is disposed')
+		}
+		if (!bound && inQueryScope(this.#client)) {
+			throw new Error(
+				'Independent collection operations cannot run inside a SQL callback. Use collection.withTransaction(tx) for records in sql.begin().'
+			)
 		}
 		let operation = AbortSignal.any(
 			signal
@@ -333,7 +343,8 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Bind get, upsert and delete to this attempt. Only the caller commits or retries. */
-	withTransaction(tx: Transaction) {
+	withTransaction(handle: TX | Transaction) {
+		let tx = typeof handle === 'function' ? transactionOf(handle) : handle
 		if (!this.#client.ownsTransaction(tx)) {
 			throw new TypeError("Expected a transaction from this collection's QueryClient")
 		}
@@ -341,7 +352,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 			this.#client,
 			this.#schema,
 			(signal, action) => {
-				return this.#run(signal, action)
+				return this.#run(signal, action, true)
 			},
 			tx
 		)

@@ -1,17 +1,21 @@
 # @ydbjs/search
 
-Search a YDB row table using a V7 `QueryClient` and application-supplied records.
+Use the same SQL tag for application queries and search over a YDB row table.
 The alpha targets the [YDB main build exercised in CI](../../.github/workflows/search.yml).
 The [catalog](../../examples/search/src/catalog.ts) and [knowledge base](../../examples/search/src/knowledge.ts) examples create temporary tables and remove them on exit.
 
 ## Open a collection
 
 ```ts
+import { Driver } from '@ydbjs/core'
+import { query } from '@ydbjs/query'
 import { SearchCollection } from '@ydbjs/search'
 import { Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
-await using docs = new SearchCollection(client, {
+using driver = new Driver('grpc://localhost:2136/local')
+await using sql = query(driver)
+await using docs = new SearchCollection(sql, {
   table: 'docs',
   id: new Uint64Type(),
   fields: {
@@ -27,7 +31,7 @@ await using docs = new SearchCollection(client, {
 ```
 
 Construction checks the definition locally.
-The collection borrows the client. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave the client usable.
+The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
 Supply an optional final `AbortSignal` to bound the operation, including retries.
 
 ## Provision a new table
@@ -63,17 +67,30 @@ For [full-text indexes](https://ydb.tech/docs/en/dev/fulltext-indexes?version=ma
 Supply every field, including explicit `null` for absent `OptionalType` values. Keep exact numeric IDs in typed columns because JSON uses JavaScript number precision.
 
 ```ts
-await docs.upsert(
-  [{ id: 1n, title: 'Query retries', language: 'en', embedding: [1, 0, 0] }],
-  signal
-)
+let article = { id: 1n, title: 'Query retries', language: 'en', embedding: [1, 0, 0] }
+await docs.upsert([article], signal)
 ```
 
 One `upsert` writes one atomic batch. The alpha accepts at most 4,096 rows and budgets 8 MiB per batch, counting UTF-8 text, packed bytes and 16 bytes per field. Server limits still apply.
 `import` pulls a sync or async iterable once, committing batches sequentially. IDs must be unique within each batch.
 On failure, `SearchImportError.completed` counts acknowledged records. The last write may have committed even if the caller cancelled. Do not blindly replay a write over concurrent updates.
 Pass the same signal to producers that perform their own I/O.
-Inside `client.retryTransaction`, use `docs.withTransaction(tx)` for `get`, `delete` and `upsert`. The outer callback owns commit and may run again.
+
+## Combine search records and application SQL
+
+Pass the transaction tag from `sql.begin()` to `docs.withTransaction(tx)` for `get`, `delete` and `upsert`.
+The [catalog example](../../examples/search/src/catalog.ts) updates a price and adds a product in the same transaction.
+The outer callback owns commit and may run again, so prepare external inputs before entering it.
+
+```ts
+await sql.begin({ signal }, async (tx) => {
+  let records = docs.withTransaction(tx)
+  await tx`UPDATE docs SET language = ${'en'} WHERE language = ${'eng'}`
+  await records.upsert([article])
+})
+```
+
+Standalone collection methods reject calls inside a callback of the same SQL client to prevent an independent commit or a wait on the session already in use.
 
 ## Choose a search
 
