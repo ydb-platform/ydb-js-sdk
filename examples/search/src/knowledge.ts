@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
 import { Driver } from '@ydbjs/core'
-import { QueryClient, identifier } from '@ydbjs/query'
+import { query } from '@ydbjs/query'
 import { SearchCollection } from '@ydbjs/search'
 import { Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
@@ -11,12 +11,12 @@ let connectionString = process.env['YDB_CONNECTION_STRING']
 assert(connectionString, 'Set YDB_CONNECTION_STRING to a YDB database with schema write access.')
 
 using driver = new Driver(connectionString)
-await using client = new QueryClient(driver)
+await using sql = query(driver)
 let table = `knowledge_${randomUUID().replaceAll('-', '')}`
 let signal = AbortSignal.timeout(120_000)
 
 // Requires HybridRank and full-text indexes with prefix columns.
-await using articles = new SearchCollection(client, {
+await using articles = new SearchCollection(sql, {
 	table,
 	id: new Uint64Type(),
 	fields: {
@@ -103,7 +103,5 @@ try {
 	}
 	console.log('Hybrid ranking', hybrid)
 } finally {
-	await client.retrySession({ signal: AbortSignal.timeout(15_000) }, (session) => {
-		return session.execute(`DROP TABLE ${identifier(table)}`)
-	})
+	await sql`DROP TABLE ${sql.identifier(table)}`.signal(AbortSignal.timeout(15_000))
 }
