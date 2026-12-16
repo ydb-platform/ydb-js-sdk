@@ -35,6 +35,7 @@ Supply an optional final `AbortSignal` to bound the operation, including retries
 Run schema changes once in the application’s provisioning step.
 Load representative vectors before building a k-means index. Building on an empty table can leave one cluster and the tree does not retrain on each write.
 Use a server with consistent vector index builds enabled or pause writers during the build.
+The [vector index guide](https://ydb.tech/docs/en/dev/vector-indexes?version=main) explains how to choose training data and when to rebuild.
 
 ```ts
 await docs.create(signal)
@@ -58,6 +59,7 @@ Normal operations do not run this check or change the schema.
 ## Write records
 
 `id` is the only primary key and must be unique across the collection. Prefixes group index entries and do not provide tenant isolation.
+For [full-text indexes](https://ydb.tech/docs/en/dev/fulltext-indexes?version=main#relevance), integer IDs map directly to document IDs. With a Utf8 key, YDB main manages an extra row ID and unique index. Keep using your own string IDs for writes, lookups and deletes.
 Supply every field, including explicit `null` for absent `OptionalType` values. Keep exact numeric IDs in typed columns because JSON uses JavaScript number precision.
 
 ```ts
@@ -93,6 +95,10 @@ let hits = await docs.knn(
 - `ann` searches a named vector index. Bind every declared prefix column by equality. An approximate search can miss neighbors or return fewer hits.
 - `fulltext` uses BM25 with standard tokenization and lowercase normalization by default. A prefixed index computes statistics separately per group.
 - `hybrid` uses native reciprocal rank fusion. Both indexes must have the same prefix fields. Each branch admits up to its own `candidates` count (1–65,536). The optional `candidateFilter` runs after fusion, before the final limit.
+
+The alpha uses [FulltextScore](https://ydb.tech/docs/en/yql/reference/builtins/fulltext?version=main) on a relevance index. All search terms must match by default. The collection uses the standard tokenizer and an explicit lowercase filter, without the stop-word removal of the standard analyzer preset.
+Logical groups in `filter` apply to other columns. For example, `text: 'query retries'` with `filter: { $or: [{ category: 'sdk' }, { category: 'operations' }] }` still requires both terms.
+For [HybridRank](https://ydb.tech/docs/en/yql/reference/syntax/select/hybrid_search?version=main), a row can also qualify through the vector branch alone.
 
 Filters combine scalar comparisons by AND. Use `$and`, `$or` and `$not` for groups, `in` and `ne` for membership and inequality, and `gt`, `gte`, `lt`, `lte` for ranges.
 Use `null` and `{ ne: null }` to test nullable columns explicitly. Other comparisons follow YQL null semantics.
