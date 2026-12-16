@@ -14,7 +14,7 @@
 		"resource-management": "npm run build --silent && node dist/resource-management.js"
 	},
 	"dependencies": {
-		"@ydbjs/coordination": "^6.3.0",
+		"@ydbjs/coordination": "^6.3.1",
 		"@ydbjs/core": "^6.3.2"
 	},
 	"devDependencies": {
