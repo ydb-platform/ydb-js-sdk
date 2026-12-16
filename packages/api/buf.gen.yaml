@@ -6,3 +6,9 @@ plugins:
     out: ./src/gen
     include_imports: true
     include_wkt: true
+inputs:
+  - git_repo: https://github.com/ydb-platform/ydb-api-protos.git
+    ref: e0334c9c9bceb5229559da7d3c3d2333ce36998b
+    depth: 1
+    paths:
+      - protos
