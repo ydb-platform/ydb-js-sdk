@@ -1,11 +1,11 @@
-import type { QueryClient, Transaction } from '@ydbjs/query'
+import type { SQLClient, TX } from '@ydbjs/query'
 import { SearchCollection } from '@ydbjs/search'
 import { OptionalType } from '@ydbjs/value/optional'
 import { BoolType, JsonType, Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector, Int8Vector } from '@ydbjs/value/vector'
 
-declare let client: QueryClient
-declare let tx: Transaction
+declare let sql: SQLClient
+declare let tx: TX
 declare let signal: AbortSignal
 
 let manual = {
@@ -14,13 +14,13 @@ let manual = {
 	fields: { title: new Utf8Type(), year: new Uint32Type() },
 }
 
-let manuals = new SearchCollection(client, manual)
+let manuals = new SearchCollection(sql, manual)
 await manuals.upsert([{ id: 1n, title: 'Recovery', year: 2025 }])
 
 // @ts-expect-error A collection without indexes cannot select an undeclared one.
 await manuals.createIndex('byTitle')
 
-void new SearchCollection(client, {
+void new SearchCollection(sql, {
 	...manual,
 	indexes: {
 		// @ts-expect-error Full-text indexes require a text column.
@@ -28,7 +28,7 @@ void new SearchCollection(client, {
 	},
 })
 
-void new SearchCollection(client, {
+void new SearchCollection(sql, {
 	...manual,
 	indexes: {
 		// @ts-expect-error A text column cannot be used as a vector.
@@ -36,7 +36,7 @@ void new SearchCollection(client, {
 	},
 })
 
-let articles = new SearchCollection(client, {
+let articles = new SearchCollection(sql, {
 	table: 'articles',
 	id: new Uint64Type(),
 	fields: {
