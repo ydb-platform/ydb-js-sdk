@@ -23,6 +23,14 @@ Consider retaining the current implementation, removing the mechanism, or moving
 
 Test runtime assumptions on the supported versions they depend on. Listener counts and retained memory measure different things. For a performance proposal, exercise a representative caller and check whether work moved elsewhere.
 
+## Check what a maintainer has to reconstruct
+
+Before approving, walk through one ordinary operation and one failure using the real caller. Start a workload at its workflow command. Write down who owns the operation ID, retry budget, completion decision and reported metric. Compare the nearest existing path and the other supported SDK line when applicable. Explain any extra adapter, observer, stored field or coordination step by the behavior that would break without it.
+
+Try a concrete removal. Check whether a supported SDK callback already observes the event a new diagnostics subscriber reconstructs. Compare the counts for a retry before the callback body, a replay after a lost reply and cancellation during backoff. Check whether two stored values can ever differ under the actual producer. Keep independent evidence when it detects an error that deriving both values from one source would hide.
+
+Trace a small maintenance change through production code and its tests. Look for duplicated decisions, wrappers that only forward values and fakes that implement the algorithm under test. Report a simplification when you can identify the exact work or conflicting state it removes and demonstrate equivalent behavior. A passing suite alone does not answer that question. Keep a design suggestion separate from a correctness failure.
+
 ## Give the engineering judgment
 
 Answer the original question with the observed behavior, its consequence for callers, the source location and a check another maintainer can repeat. Explain the preferred design and its tradeoff when a choice is needed. Identify the observation that could change an uncertain conclusion. Keeping the current code is a valid outcome.
