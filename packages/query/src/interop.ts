@@ -1,5 +1,5 @@
 import type { QueryClient, Transaction } from './client.js'
-import { clients, ctx, transactions } from './ctx.js'
+import { clients, scopedExecutor, transactions } from './ctx.js'
 import type { SQLClient, TX } from './index.js'
 
 /** Borrow the pool behind a SQL tag. Its creator retains ownership. */
@@ -22,5 +22,5 @@ export function transactionOf(tx: TX): Transaction {
 
 /** Starting an independent retry here could commit separately or wait on the caller's own lease. */
 export function inQueryScope(client: QueryClient): boolean {
-	return ctx.getStore()?.client === client
+	return scopedExecutor(client) !== undefined
 }
