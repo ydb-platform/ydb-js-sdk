@@ -3,7 +3,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"generate": "cd .. && node --experimental-strip-types ./plugins/generate.ts"
+		"generate": "cd .. && buf generate --template buf.gen.yaml && buf generate --template buf.gen.grpc.yaml"
 	},
 	"devDependencies": {
 		"@bufbuild/buf": "1.75.0",
