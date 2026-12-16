@@ -246,6 +246,53 @@ test.runIf(main)(
 )
 
 test.runIf(main)(
+	'BM25 preserves application Utf8 keys across index backfill, replacement and deletion',
+	async ({ db: { client, table }, signal }) => {
+		await using docs = new SearchCollection(client, {
+			table,
+			id: new Utf8Type(),
+			fields: { title: new Utf8Type(), category: new Utf8Type() },
+			indexes: { titles: { kind: 'fulltext', field: 'title', ranking: 'bm25' } },
+		})
+		await docs.create(signal)
+		let original = { id: 'manual:42', title: 'Query retries', category: 'sdk' }
+		await docs.upsert([original], signal)
+		await docs.createIndex('titles', signal)
+		await docs.validate(signal)
+
+		let query = {
+			index: 'titles',
+			text: 'query retries',
+			filter: { $or: [{ category: 'sdk' }, { category: 'operations' }] },
+			limit: 10,
+		} as const
+		let before = await docs.fulltext(query, signal)
+		expect(
+			before.map((hit) => {
+				return hit.id
+			})
+		).toEqual([original.id])
+
+		await docs.upsert(
+			[
+				{ ...original, title: 'Query planning' },
+				{ id: 'manual:43', title: 'Retries for a query', category: 'operations' },
+				{ id: 'manual:44', title: 'Query retries', category: 'archived' },
+			],
+			signal
+		)
+		let after = await docs.fulltext(query, signal)
+		expect(
+			after.map((hit) => {
+				return hit.id
+			})
+		).toEqual(['manual:43'])
+		await docs.delete(['manual:43'], signal)
+		expect(await docs.fulltext(query, signal)).toEqual([])
+	}
+)
+
+test.runIf(main)(
 	'hybrid binds both index prefixes and only filters the fused candidates',
 	async ({ db: { client, table }, signal }) => {
 		await using collection = new SearchCollection(client, {
