@@ -1,0 +1,166 @@
+import type { OptionalType } from '@ydbjs/value/optional'
+import type {
+	BoolType,
+	DoubleType,
+	Int32Type,
+	Int64Type,
+	JsonType,
+	Primitive,
+	Uint32Type,
+	Uint64Type,
+	Utf8Type,
+} from '@ydbjs/value/primitive'
+import type { BitVector, Float32Vector, Int8Vector, Uint8Vector } from '@ydbjs/value/vector'
+
+export type Key = Utf8Type | Uint64Type | Int64Type | Uint32Type | Int32Type
+export type Scalar = Key | BoolType | DoubleType | JsonType
+type Codec = typeof Float32Vector | typeof Int8Vector | typeof Uint8Vector | typeof BitVector
+export type VectorField = { vector: Codec; dimensions: number }
+export type Field = Scalar | OptionalType<Scalar> | VectorField
+export type Fields = Record<string, Field>
+export type Metric =
+	| { distance: 'cosine' | 'euclidean' | 'manhattan'; similarity?: never }
+	| { similarity: 'cosine' | 'inner_product'; distance?: never }
+
+export type Index = {
+	field: string
+	prefix?: readonly string[]
+} & (
+	| ({ kind: 'vector'; levels?: number; clusters?: number } & Metric)
+	| {
+			kind: 'fulltext'
+			ranking: 'bm25'
+			tokenizer?: 'standard'
+			lowercase?: boolean
+			stemming?: 'english' | 'russian'
+	  }
+)
+export type Indexes = Record<string, Index>
+export type Names<F, T> = { [K in keyof F]: F[K] extends T ? K : never }[keyof F] & string
+type Filterable = Exclude<Scalar, JsonType>
+type FilterKey<F> = Names<F, Filterable | OptionalType<Filterable>>
+type IndexKeys<F> = Names<F, Key | BoolType>
+export type Definition<K extends Key, F extends Fields, I extends Indexes> = {
+	table: string
+	id: K
+	fields: F & { id?: never }
+	indexes?: I & {
+		[N in keyof I]: {
+			field: I[N] extends { kind: 'vector' }
+				? Names<F, VectorField>
+				: Names<F, Utf8Type | OptionalType<Utf8Type>>
+			prefix?: readonly Exclude<IndexKeys<F>, I[N]['field']>[]
+		}
+	}
+}
+
+export type JsonData =
+	| null
+	| boolean
+	| number
+	| string
+	| readonly JsonData[]
+	| { readonly [name: string]: JsonData }
+export type Native<T> =
+	T extends OptionalType<infer U>
+		? Native<U> | null
+		: T extends Utf8Type
+			? string
+			: T extends BoolType
+				? boolean
+				: T extends Uint64Type | Int64Type
+					? bigint
+					: T extends JsonType
+						? JsonData
+						: T extends VectorField
+							? ReturnType<InstanceType<T['vector']>['toTypedArray']>
+							: number
+export type Input<T> = T extends VectorField
+	? | readonly number[]
+		| Float32Array
+		| Float64Array
+		| Int8Array
+		| Uint8Array
+		| InstanceType<T['vector']>
+	: T extends OptionalType<infer U>
+		? Input<U> | null
+		: T extends Scalar
+			? Native<T> | Primitive<T>
+			: never
+export type RecordInput<K, F> = { id: Input<K> } & { [P in keyof F]: Input<F[P]> }
+export type Row<K, F> = { id: Native<K> } & { [P in keyof F]: Native<F[P]> }
+type Predicate<T> =
+	| T
+	| { in: readonly NonNullable<T>[] }
+	| { ne: T }
+	| (NonNullable<T> extends number | bigint | string
+			? {
+					gt?: NonNullable<T>
+					gte?: NonNullable<T>
+					lt?: NonNullable<T>
+					lte?: NonNullable<T>
+				}
+			: never)
+export type Filter<F> = {
+	[P in FilterKey<F>]?: Predicate<Native<F[P]>> | Input<F[P]>
+} & {
+	$and?: readonly Filter<F>[]
+	$or?: readonly Filter<F>[]
+	$not?: Filter<F>
+}
+type PrefixKeys<I> = I extends { prefix: readonly (infer N)[] } ? N : never
+type Prefix<F, I> = [PrefixKeys<I>] extends [never]
+	? { prefix?: never }
+	: { prefix: { [P in PrefixKeys<I> & keyof F]: Input<F[P]> } }
+export type Projection<F> = readonly (keyof F & string)[] | undefined
+type Options<S> = { limit: number; select?: S }
+// A runtime list or a union-valued tuple slot can omit any one of its possible names.
+type SingleName<N, All = N> = N extends string ? ([All] extends [N] ? N : never) : never
+type FixedNames<S extends readonly string[]> = {
+	[I in keyof S]: I extends `${number}` ? SingleName<S[I]> : never
+}[number]
+type SelectedFields<F, S> = S extends readonly string[]
+	? { [P in FixedNames<S> & keyof F]: Native<F[P]> } & {
+			[P in Exclude<S[number], FixedNames<S>> & keyof F]?: Native<F[P]>
+		}
+	: { [P in Exclude<keyof F, Names<F, VectorField>>]: Native<F[P]> }
+export type Hit<K, F, S> = {
+	id: Native<K>
+	fields: SelectedFields<F, S>
+}
+export type ScoredHit<K, F, S> = Hit<K, F, S> & { score: number }
+export type Knn<F, S> = {
+	[P in Names<F, VectorField>]: { field: P; vector: Input<F[P]>; filter?: Filter<F> } & Metric &
+		Options<S>
+}[Names<F, VectorField>]
+type VectorQuery<F, I extends Indexes, N extends keyof I> = {
+	index: N
+	vector: Input<F[I[N]['field'] & keyof F]>
+	searchTopSize?: number
+}
+export type Ann<F, I extends Indexes, S> = {
+	[N in Names<I, { kind: 'vector' }>]: VectorQuery<F, I, N> & Prefix<F, I[N]> & Options<S>
+}[Names<I, { kind: 'vector' }>]
+export type Fulltext<F, I extends Indexes, S> = {
+	[N in Names<I, { kind: 'fulltext' }>]: {
+		index: N
+		text: string
+		filter?: Filter<Omit<F, (PrefixKeys<I[N]> & string) | I[N]['field']>>
+	} & Prefix<F, I[N]> &
+		Options<S>
+}[Names<I, { kind: 'fulltext' }>]
+export type Hybrid<F, I extends Indexes, S> = {
+	[T in Names<I, { kind: 'fulltext' }>]: {
+		[V in Names<I, { kind: 'vector' }>]: [PrefixKeys<I[T]> | PrefixKeys<I[V]>] extends [
+			PrefixKeys<I[T]> & PrefixKeys<I[V]>,
+		]
+			? {
+					text: { index: T; text: string; candidates: number }
+					vector: VectorQuery<F, I, V> & { candidates: number }
+					candidateFilter?: Filter<Omit<F, (PrefixKeys<I[T]> & string) | I[T]['field']>>
+					fusion?: { kind: 'rrf' }
+				} & Prefix<F, I[T]> &
+					Options<S>
+			: never
+	}[Names<I, { kind: 'vector' }>]
+}[Names<I, { kind: 'fulltext' }>]
