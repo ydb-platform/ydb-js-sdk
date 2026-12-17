@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { test as base, expect, inject } from 'vitest'
 import { Driver } from '@ydbjs/core'
 import { type SQLClient, query } from '@ydbjs/query'
-import { SearchCollection } from '@ydbjs/search'
+import { abortable } from '@ydbjs/abortable'
+import { DocumentConflictError, DocumentStore, SearchCollection } from '@ydbjs/search'
 import { Uint32Type, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -378,5 +379,81 @@ test.runIf(main)(
 				signal
 			)
 		).toEqual([])
+	}
+)
+
+test.runIf(main)(
+	'replacing a document removes obsolete passages and preserves adjacent IDs',
+	async ({ db: { sql, table }, signal }) => {
+		await using store = new DocumentStore(sql, { table })
+		await store.create(signal)
+		let id = 'guide#0'
+		let chunks = ['one', 'two', 'three', 'obsolete', 'stale']
+		let first = await store.add({ id, chunks, ifVersion: null }, signal)
+		await store.add({ id: 'guide', text: 'unrelated' }, signal)
+		expect(await store.add({ id, chunks }, signal)).toEqual({ ...first, changed: false })
+		expect(await store.search({ text: 'obsolete', limit: 5 }, signal)).toMatchObject([
+			{ id, chunkIndex: 3 },
+		])
+		let metadata = { language: 'en' }
+		let update = await store.add(
+			{ id, chunks: chunks.slice(0, 3), metadata, ifVersion: first.version },
+			signal
+		)
+		await expect(
+			store.add({ id, text: 'stale', ifVersion: first.version }, signal)
+		).rejects.toBeInstanceOf(DocumentConflictError)
+		expect(await store.get(id, signal)).toEqual({
+			id,
+			version: update.version,
+			metadata,
+			chunks: chunks.slice(0, 3),
+		})
+		expect(await store.search({ text: 'obsolete', limit: 5 }, signal)).toEqual([])
+		expect(await store.delete(id, signal)).toBe(true)
+		expect(await store.delete(id, signal)).toBe(false)
+		expect(await store.get(id, signal)).toBeUndefined()
+		expect(await store.search({ text: 'one', limit: 5 }, signal)).toEqual([])
+		expect(await store.get('guide', signal)).toMatchObject({ chunks: ['unrelated'] })
+	}
+)
+
+test.runIf(main)(
+	'embedding uses no session and cannot overwrite a concurrent edit',
+	async ({ db: { sql, table }, signal }) => {
+		let calls = 0
+		let entered = Promise.withResolvers<void>()
+		let resume = Promise.withResolvers<void>()
+		await using store = new DocumentStore(sql, {
+			table,
+			embedding: {
+				model: 'fixture',
+				dimensions: 2,
+				embed: async (texts, operation) => {
+					calls++
+					if (texts[0] === 'slow') {
+						entered.resolve()
+						await abortable(operation, resume.promise)
+					}
+					return texts.map((text) => {
+						return text === 'recovery' ? [1, 0] : [0, 1]
+					})
+				},
+			},
+		})
+		await store.create(signal)
+		let id = 'manual'
+		let pending = store.add({ id, text: 'slow' }, signal)
+		try {
+			await abortable(signal, Promise.race([entered.promise, pending]))
+			await store.add({ id, text: 'recovery' }, signal)
+		} finally {
+			resume.resolve()
+		}
+		await expect(pending).rejects.toBeInstanceOf(DocumentConflictError)
+		expect((await store.add({ id, text: 'recovery' }, signal)).changed).toBe(false)
+		expect(calls).toBe(2)
+		let hits = await store.search({ mode: 'knn', text: 'recovery', limit: 1 }, signal)
+		expect(hits).toMatchObject([{ id, text: 'recovery', score: 1 }])
 	}
 )

@@ -19,7 +19,7 @@ import { BitVector, Float32Vector } from '@ydbjs/value/vector'
 import { type Schema, object } from './schema.js'
 import type { VectorField } from './types.js'
 
-function json(value: unknown) {
+export function json(value: unknown) {
 	return JSON.stringify(value, (_key, entry: unknown) => {
 		if (
 			entry === undefined ||
@@ -156,7 +156,7 @@ export function encodeRow(schema: Schema, input: unknown) {
 }
 
 // Bound retained payload, independently of server-specific transaction and message limits.
-let maxBatchBytes = 8 * 1024 * 1024
+export let maxBatchBytes = 8 * 1024 * 1024
 export class Batch {
 	#schema: Schema
 	#ids = new Set<unknown>()
