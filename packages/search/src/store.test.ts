@@ -206,3 +206,44 @@ test('disposal aborts a pending model call before any write and leaves the pool 
 	expect(client.closed).toBe(false)
 	expect(server.executions).toHaveLength(3)
 })
+
+test('get reads metadata once, skips embeddings and rejects an incomplete snapshot', async ({
+	signal,
+}) => {
+	let remaining = 1
+	let shared = { version: new Utf8('v1'), documentId: new Utf8('guide') }
+	using server = await startClientServer({
+		async *executeQuery(request) {
+			if (request.parameters['$id']) {
+				yield row({
+					...shared,
+					chunkCount: new Uint32(2),
+					chunkIndex: new Uint32(0),
+					text: new Utf8('one'),
+					metadata: new Json('{"language":"en"}'),
+				})
+			} else if (remaining-- > 0) {
+				yield row({ ...shared, chunkIndex: new Uint32(1), text: new Utf8('two') })
+			} else {
+				yield resultPart([])
+			}
+		},
+	})
+	await using sql = query(server.driver)
+	await using store = new DocumentStore(sql, { table: 'guides', embedding })
+	expect(await store.get('guide', signal)).toEqual({
+		id: 'guide',
+		version: 'v1',
+		chunks: ['one', 'two'],
+		metadata: { language: 'en' },
+	})
+	for (let execution of server.executions) {
+		expect(execution.query.value).not.toMatchObject({
+			text: expect.stringContaining('embedding'),
+		})
+	}
+	expect(server.executions[1]?.query.value).not.toMatchObject({
+		text: expect.stringContaining('metadata'),
+	})
+	await expect(store.get('guide', signal)).rejects.toThrow(/Missing document passages/)
+})
