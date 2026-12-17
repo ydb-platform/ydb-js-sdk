@@ -455,5 +455,13 @@ test.runIf(main)(
 		expect(calls).toBe(2)
 		let hits = await store.search({ mode: 'knn', text: 'recovery', limit: 1 }, signal)
 		expect(hits).toMatchObject([{ id, text: 'recovery', score: 1 }])
+		expect(await store.get(id, signal)).toMatchObject({ chunks: ['recovery'] })
+		await store.add({ id: 'other', chunks: ['snapshots', 'storage'] }, signal)
+		await store.createVectorIndex(signal)
+		let nearest = await store.search({ mode: 'ann', text: 'recovery', limit: 1 }, signal)
+		expect(nearest).toMatchObject([{ id, text: 'recovery' }])
+		let hybrid = await store.search({ mode: 'hybrid', text: 'recovery', limit: 1 }, signal)
+		expect(hybrid).toMatchObject([{ id, text: 'recovery' }])
+		expect(hybrid[0]).not.toHaveProperty('score')
 	}
 )
