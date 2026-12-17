@@ -1,0 +1,424 @@
+import { create } from '@bufbuild/protobuf'
+import { expect, test } from 'vitest'
+import { abortable } from '@ydbjs/abortable'
+import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
+import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
+import { YDBError } from '@ydbjs/error'
+import { QueryClient, query } from '@ydbjs/query'
+import { Optional, OptionalType } from '@ydbjs/value/optional'
+import {
+	Int32Type,
+	Json,
+	JsonType,
+	Uint32Type,
+	Uint64,
+	Uint64Type,
+	Utf8Type,
+} from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
+
+import {
+	onAbort,
+	resultPart,
+	startClientServer,
+	statusPart,
+} from '../../query/src/client.fixtures.ts'
+import { SearchCollection, SearchImportError } from './index.ts'
+
+let definition = {
+	table: 'docs',
+	id: new Uint64Type(),
+	fields: {
+		body: new Utf8Type(),
+		language: new Utf8Type(),
+		year: new Uint32Type(),
+		metadata: new JsonType(),
+		author: new OptionalType(new Utf8Type()),
+		embedding: { vector: Float32Vector, dimensions: 2 },
+	},
+	indexes: {
+		ann: { kind: 'vector', field: 'embedding', prefix: ['language'], distance: 'cosine' },
+		text: { kind: 'fulltext', field: 'body', ranking: 'bm25', prefix: ['language'] },
+	},
+} as const
+let doc = {
+	id: 2n ** 63n,
+	body: 'Article',
+	language: 'en',
+	year: 2026,
+	metadata: { tag: 'search' },
+	author: null,
+	embedding: [1, 0],
+}
+
+test('rejects malformed rows, mixed keys and query options before requesting a session', async () => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	await using db = new SearchCollection(client, definition)
+	let { author, ...partial } = doc
+	expect(author).toBeNull()
+	// @ts-expect-error Plain JavaScript can omit nullable fields.
+	await expect(db.upsert([partial])).rejects.toThrow(/author/)
+	await expect(db.upsert([doc, { ...doc, id: new Uint64(doc.id) }])).rejects.toThrow(/Duplicate/)
+	await expect(db.upsert([{ ...doc, year: -1 }])).rejects.toThrow(/year/)
+	await expect(db.upsert([{ ...doc, embedding: [1e-50, 0] }])).rejects.toThrow(/nonzero/)
+	await expect(db.upsert([{ ...doc, embedding: new Float32Vector([NaN, 0]) }])).rejects.toThrow(
+		/finite/
+	)
+	await expect(
+		db.knn({ field: 'embedding', vector: [0], distance: 'euclidean', limit: 1 })
+	).rejects.toThrow(/2 coordinates/)
+	let request = {
+		index: 'ann',
+		vector: [1, 0],
+		prefix: { language: 'en' },
+		filter: { year: 2026 },
+		limit: 1,
+	} as const
+	await expect(db.ann(request)).rejects.toThrow(/filter/)
+	// @ts-expect-error A prefix is required by this index.
+	await expect(db.ann({ index: 'ann', vector: [1, 0], limit: 1 })).rejects.toThrow(/prefix/)
+	await expect(
+		db.fulltext({
+			index: 'text',
+			text: 'article',
+			prefix: { language: 'en' },
+			filter: { $or: [] },
+			limit: 1,
+		})
+	).rejects.toThrow(/non-empty/)
+	expect(server.createCount).toBe(0)
+})
+
+test('nullable JSON survives a get followed by an upsert', async ({ signal }) => {
+	let metadata = new OptionalType(new JsonType())
+	let rows = [new Optional(new Json('null')), new Optional(null, metadata.itemType)]
+	using server = await startClientServer({
+		async *executeQuery(request) {
+			if (request.parameters['$rows']) {
+				yield statusPart(Status.SUCCESS)
+				return
+			}
+			yield create(ExecuteQueryResponsePartSchema, {
+				status: Status.SUCCESS,
+				resultSet: {
+					columns: [
+						{ name: 'id', type: new Uint64Type().encode() },
+						{ name: 'metadata', type: metadata.encode() },
+					],
+					rows: rows.map((value, i) => {
+						return { items: [new Uint64(BigInt(i)).encode(), value.encode()] }
+					}),
+				},
+			})
+		},
+	})
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, {
+		table: 'docs',
+		id: new Uint64Type(),
+		fields: { metadata },
+	})
+	let records = await docs.get([0n, 1n], signal)
+	await docs.upsert(records, signal)
+	expect(
+		server.executions[1]!.parameters['$rows']!.value!.items.map((item) => {
+			return item.items[1]!.value.case
+		})
+	).toEqual(['textValue', 'nullFlagValue'])
+	expect(records[0]!.metadata).toBeInstanceOf(Json)
+	expect(records[1]!.metadata).toBeNull()
+})
+
+test('cosine rejects unsafe Float32 norm products before requesting a session', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	await using db = new SearchCollection(client, definition)
+	await Promise.all(
+		[1e-30, 1e-12, 1e10, 1e30].map(async (x) => {
+			let vector = [x, 0]
+			await expect(
+				db.knn({ field: 'embedding', vector, similarity: 'cosine', limit: 1 }, signal)
+			).rejects.toThrow(/norm/)
+			await expect(db.upsert([{ ...doc, embedding: vector }], signal)).rejects.toThrow(/norm/)
+		})
+	)
+	expect(server.createCount).toBe(0)
+})
+
+test('replays the same declared batch after abort without observing later mutations', async ({
+	signal,
+}) => {
+	let attempt = 0
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield statusPart(++attempt === 1 ? Status.ABORTED : Status.SUCCESS)
+		},
+	})
+	await using client = new QueryClient(server.driver)
+	await using db = new SearchCollection(client, definition)
+	let embedding = new Float32Vector([1, 0])
+	let row = { ...doc, embedding }
+	let work = db.upsert([row], signal)
+	embedding.value.fill(0)
+	row.body = 'changed'
+	await work
+	expect(server.executions).toHaveLength(2)
+	let [first, second] = server.executions
+	expect(first!.parameters).toEqual(second!.parameters)
+	let batch = first!.parameters['$rows']!
+	let values = batch.value!.items[0]!.items
+	expect(
+		values.map((item) => {
+			return item.value.value
+		})
+	).toContain(doc.id)
+	expect(
+		values.map((item) => {
+			return item.value.value
+		})
+	).toContain('Article')
+	let bytes = values.find((item) => {
+		return item.value.case === 'bytesValue'
+	})!.value.value as Uint8Array
+	expect([...bytes]).toEqual([...new Float32Vector([1, 0]).value])
+	expect(first!.txControl?.commitTx).toBe(true)
+})
+
+test('import pulls sequentially, closes a stopped source and reports only acknowledged rows', async ({
+	signal,
+}) => {
+	let pulled = 0
+	let closed = false
+	let reads: number[] = []
+	using server = await startClientServer({
+		async *executeQuery() {
+			reads.push(pulled)
+			yield statusPart(reads.length === 1 ? Status.SUCCESS : Status.UNDETERMINED)
+		},
+	})
+	await using client = new QueryClient(server.driver)
+	await using db = new SearchCollection(client, definition)
+	async function* source() {
+		try {
+			for (let id = 1n; id <= 8n; id++) {
+				pulled++
+				yield { ...doc, id }
+			}
+		} finally {
+			closed = true
+		}
+	}
+	let error = await db.import(source(), { batchSize: 2 }, signal).catch((cause: unknown) => cause)
+	expect(error).toBeInstanceOf(SearchImportError)
+	expect(error).toMatchObject({ completed: 2, cause: { code: Status.UNDETERMINED } })
+	expect(reads).toEqual([2, 4])
+	expect(closed).toBe(true)
+})
+
+test('a failed attempt cannot leak hits into a later result or return truncated rows', async ({
+	signal,
+}) => {
+	let calls = 0
+	using server = await startClientServer({
+		async *executeQuery() {
+			let part = resultPart([++calls])
+			part.resultSet!.truncated = calls === 3
+			yield part
+			if (calls === 1) {
+				yield statusPart(Status.OVERLOADED)
+			}
+		},
+	})
+	await using client = new QueryClient(server.driver)
+	await using db = new SearchCollection(client, { ...definition, id: new Int32Type() })
+	let request = {
+		text: 'private input',
+		vector: [1, 0],
+		prefix: { language: 'en' },
+		fields: [],
+		limit: 1,
+	} as const
+	expect(await db.hybrid(request, signal)).toEqual([{ id: 2, fields: {} }])
+	await expect(db.hybrid(request, signal)).rejects.toThrow(/truncated/)
+	expect(server.executions[0]!.query.value).toMatchObject({
+		text: expect.stringContaining('HybridRank('),
+	})
+	expect(server.executions[0]!.query.value).not.toMatchObject({
+		text: expect.stringContaining('private input'),
+	})
+})
+
+test('synchronous disposal cancels an active operation and leaves the pool usable', async ({
+	signal,
+}) => {
+	let started = Promise.withResolvers<void>()
+	using server = await startClientServer({
+		async *executeQuery(_request, context) {
+			started.resolve()
+			await onAbort(context.signal)
+			yield statusPart(Status.CANCELLED)
+		},
+	})
+	await using client = new QueryClient(server.driver)
+	let db = new SearchCollection(client, definition)
+	let active = db.createIndex('ann', signal)
+	await abortable(signal, started.promise)
+	db[Symbol.dispose]()
+	await expect(active).rejects.toMatchObject({ name: 'AbortError' })
+	await expect(db.create(signal)).rejects.toThrow(/disposed/)
+	await client.retrySession({ signal }, async (session) => {
+		expect(session.sessionId).toBeTruthy()
+	})
+	expect(server.executions).toHaveLength(1)
+})
+
+test('SQL and search share one session and cannot commit unbound work during a transaction', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([])
+		},
+	})
+	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
+	await using other = query(server.driver)
+	{
+		await using db = new SearchCollection(sql, definition)
+		await other.begin({ signal }, async (tx) => {
+			expect(() => {
+				db.withTransaction(tx)
+			}).toThrow(/QueryClient/)
+		})
+		let txId = await sql.begin({ signal }, async (tx) => {
+			await expect(db.upsert([doc], signal)).rejects.toThrow(/withTransaction/)
+			await tx`UPDATE prices SET price = ${10}`
+			let records = db.withTransaction(tx)
+			await records.upsert([doc])
+			await records.get([doc.id])
+			await records.delete([doc.id])
+			return tx.transactionId
+		})
+		expect(server.executions).toHaveLength(4)
+		for (let request of server.executions) {
+			expect(request.txControl?.txSelector).toEqual({ case: 'txId', value: txId })
+			expect(request.txControl?.commitTx).toBe(false)
+		}
+		await sql.do({ signal }, async () => {
+			await expect(db.get([1n], signal)).rejects.toThrow(/SQL callback/)
+		})
+	}
+	await sql`SELECT 1`.signal(signal)
+	expect(server.executions[4]!.sessionId).toBe(server.executions[0]!.sessionId)
+})
+
+test('cancellation cannot replay an enclosing transaction and a foreign handle cannot write', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	await using other = new QueryClient(server.driver)
+	await using db = new SearchCollection(client, definition)
+	let reason = new YDBError(Status.ABORTED, [])
+	let attempts = 0
+	await expect(
+		client.retryTransaction({ signal, retry: { budget: 2, strategy: 0 } }, async (tx) => {
+			attempts++
+			await db.withTransaction(tx).upsert([doc], AbortSignal.abort(reason))
+		})
+	).rejects.toMatchObject({ name: 'AbortError', cause: reason })
+	expect(attempts).toBe(1)
+	await other.retryTransaction({ signal }, async (tx) => {
+		expect(() => {
+			db.withTransaction(tx)
+		}).toThrow(/QueryClient/)
+	})
+	expect(server.executions).toHaveLength(0)
+})
+
+test('import checks the client before opening a one-shot source and reports open failures', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	await using db = new SearchCollection(client, definition)
+	let opens = 0
+	let failure = new Error('source unavailable')
+	let source = {
+		[Symbol.iterator](): Iterator<typeof doc> {
+			opens++
+			throw failure
+		},
+	}
+	await expect(db.import(source, {}, signal)).rejects.toMatchObject({
+		completed: 0,
+		cause: failure,
+	})
+	await client.close()
+	await expect(db.import(source, {}, signal)).rejects.toMatchObject({
+		completed: 0,
+		cause: { name: 'SessionPoolClosedError' },
+	})
+	expect(opens).toBe(1)
+})
+
+test('import carries the first row over the byte limit into the next batch exactly once', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	await using docs = new SearchCollection(client, {
+		table: 'docs',
+		id: new Uint64Type(),
+		fields: { body: new Utf8Type() },
+	})
+	let body = 'a'.repeat(2 * 1024 * 1024)
+	let input = [1n, 2n, 3n, 4n].map((id) => {
+		return { id, body }
+	})
+	expect(await docs.import(input, { batchSize: 128 }, signal)).toBe(4)
+	let batches = server.executions.map((request) => {
+		return request.parameters['$rows']!.value!.items.map((record) => {
+			return record.items.find((item) => {
+				return item.value.case === 'uint64Value'
+			})!.value.value
+		})
+	})
+	expect(batches).toEqual([[1n, 2n, 3n], [4n]])
+})
+
+test('async disposal waits for the last import acknowledgement and prevents new requests', async ({
+	signal,
+}) => {
+	let sent = Promise.withResolvers<void>()
+	let acknowledge = Promise.withResolvers<void>()
+	using server = await startClientServer({
+		async *executeQuery() {
+			sent.resolve()
+			await abortable(signal, acknowledge.promise)
+			yield statusPart(Status.SUCCESS)
+		},
+	})
+	await using client = new QueryClient(server.driver)
+	let db = new SearchCollection(client, definition)
+	let active = db.import([doc], {}, signal)
+	let finished = false
+	let drained = db[Symbol.asyncDispose]().then(() => {
+		finished = true
+		return undefined
+	})
+	try {
+		await abortable(signal, Promise.race([sent.promise, active]))
+		expect(finished).toBe(false)
+		await expect(db.get([doc.id])).rejects.toThrow(/disposed/)
+	} finally {
+		acknowledge.resolve()
+	}
+	await drained
+	expect(finished).toBe(true)
+	expect(await active).toBe(1)
+	expect(server.executions).toHaveLength(1)
+	expect(client.closed).toBe(false)
+})

@@ -61,6 +61,10 @@ component_management:
       name: '@ydbjs/retry'
       paths:
         - packages/retry/**
+    - component_id: search
+      name: '@ydbjs/search'
+      paths:
+        - packages/search/**
     - component_id: telemetry
       name: '@ydbjs/telemetry'
       paths:

@@ -1,0 +1,249 @@
+import { create } from '@bufbuild/protobuf'
+import { expect, test } from 'vitest'
+import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
+import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
+import { QueryClient, query } from '@ydbjs/query'
+import { Double, Json, type Primitive, Uint32, Utf8 } from '@ydbjs/value/primitive'
+import { resultPart, startClientServer, statusPart } from '../../query/src/client.fixtures.ts'
+import { DocumentConflictError, DocumentStore } from './index.ts'
+
+function row(fields: Record<string, Primitive>) {
+	return create(ExecuteQueryResponsePartSchema, {
+		status: Status.SUCCESS,
+		resultSet: {
+			columns: Object.entries(fields).map(([name, value]) => {
+				return { name, type: value.type.encode() }
+			}),
+			rows: [
+				{
+					items: Object.values(fields).map((value) => {
+						return value.encode()
+					}),
+				},
+			],
+		},
+	})
+}
+
+let embedding = {
+	model: 'test',
+	dimensions: 2,
+	embed: async (texts: readonly string[]) => {
+		return texts.map(() => {
+			return [1, 0]
+		})
+	},
+}
+
+test('invalid document input and unsupported modes fail before opening a session', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	await using store = new DocumentStore(sql, { table: 'docs' })
+	await expect(store.add({ id: '', text: 'article' })).rejects.toThrow(/id/)
+	await expect(store.add({ id: 'a', chunks: [] })).rejects.toThrow(/chunk count/)
+	await expect(store.add({ id: 'a', chunks: ['text', ' '] })).rejects.toThrow(/chunk/)
+	await expect(store.add({ id: 'a', text: 'text', metadata: { rating: NaN } })).rejects.toThrow(
+		/JSON/
+	)
+	// @ts-expect-error JavaScript can supply both forms.
+	await expect(store.add({ id: 'a', text: 'a', chunks: ['b'] })).rejects.toThrow(/either/)
+	// @ts-expect-error A model is required for vector queries.
+	await expect(store.search({ text: 'a', mode: 'ann', limit: 1 })).rejects.toThrow(/model/)
+	await expect(
+		store.add({
+			id: 'a',
+			chunks: Array(2048).fill('passage'),
+			metadata: { tag: 'x'.repeat(4096) },
+		})
+	).rejects.toThrow(/8 MiB/)
+	expect(server.createCount).toBe(0)
+})
+
+test('embedding survives a transaction replay and is skipped for an unchanged version', async ({
+	signal,
+}) => {
+	let version: string | undefined
+	let attempts = 0
+	let calls = 0
+	using server = await startClientServer({
+		async *executeQuery(request) {
+			if (request.parameters['$id']) {
+				yield version
+					? row({ version: new Utf8(version), chunkCount: new Uint32(2) })
+					: resultPart([])
+			} else {
+				yield statusPart(++attempts === 1 ? Status.ABORTED : Status.SUCCESS)
+			}
+		},
+	})
+	await using client = new QueryClient(server.driver)
+	await using store = new DocumentStore(client, {
+		table: 'docs',
+		embedding: {
+			...embedding,
+			embed: async (texts) => {
+				calls++
+				return embedding.embed(texts)
+			},
+		},
+	})
+	let input = { id: 'a', chunks: ['one', 'two'] }
+	let first = await store.add(input, signal)
+	version = first.version
+	expect(attempts).toBe(2)
+	expect(first).toMatchObject({ changed: true, chunkCount: 2 })
+	expect(await store.add(input, signal)).toEqual({ ...first, changed: false })
+	await expect(store.add({ ...input, ifVersion: null }, signal)).rejects.toBeInstanceOf(
+		DocumentConflictError
+	)
+	expect(calls).toBe(1)
+	expect(server.commits).toHaveLength(1)
+})
+
+test('a failed replacement rolls back the tail deletion in the same transaction', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery(request) {
+			if (request.parameters['$id']) {
+				yield row({ version: new Utf8('original'), chunkCount: new Uint32(5) })
+			} else {
+				yield statusPart(request.parameters['$rows'] ? Status.BAD_REQUEST : Status.SUCCESS)
+			}
+		},
+	})
+	await using sql = query(server.driver)
+	await using store = new DocumentStore(sql, { table: 'docs' })
+	await expect(
+		store.add({ id: 'id', chunks: ['a', 'b', 'c'], ifVersion: 'original' }, signal)
+	).rejects.toMatchObject({ code: Status.BAD_REQUEST })
+	expect(
+		server.executions[1]?.parameters['$ids']?.value?.items.map((item) => {
+			return item.value.value
+		})
+	).toEqual(['id#3', 'id#4'])
+	expect(server.commits).toHaveLength(0)
+	expect(server.rollbacks).toHaveLength(1)
+	await expect(
+		store.add({ id: 'id', text: 'other', ifVersion: 'stale' }, signal)
+	).rejects.toBeInstanceOf(DocumentConflictError)
+	expect(await store.delete('id', signal)).toBe(true)
+	expect(server.commits).toHaveLength(1)
+})
+
+test('search preserves passage identity, exposes only native scores and never returns vectors', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery(request) {
+			let sql = request.query.value
+			if (sql && 'text' in sql && sql.text.includes('SELECT')) {
+				let fields = {
+					documentId: new Utf8('guide'),
+					chunkIndex: new Uint32(1),
+					text: new Utf8('restore'),
+					metadata: new Json('{"lang":"en"}'),
+					version: new Utf8('v'),
+				}
+				let id = new Utf8('guide#1')
+				yield sql.text.includes('HybridRank')
+					? row({ id, ...fields })
+					: row({ id, score: new Double(1), ...fields })
+			} else {
+				yield statusPart(Status.SUCCESS)
+			}
+		},
+	})
+	await using sql = query(server.driver)
+	await using store = new DocumentStore(sql, { table: 'docs', embedding })
+	await store.create(signal)
+	await store.createVectorIndex(signal)
+	let passage = {
+		id: 'guide',
+		chunkIndex: 1,
+		text: 'restore',
+		metadata: { lang: 'en' },
+		version: 'v',
+	}
+	let request = { text: 'restore', limit: 1 }
+	expect(await store.search(request, signal)).toEqual([{ ...passage, score: 1 }])
+	expect(await store.search({ ...request, mode: 'knn' }, signal)).toEqual([
+		{ ...passage, score: 1 },
+	])
+	expect(await store.search({ ...request, mode: 'ann' }, signal)).toEqual([
+		{ ...passage, score: 1 },
+	])
+	expect(await store.search({ ...request, mode: 'hybrid' }, signal)).toEqual([passage])
+})
+
+test('disposal aborts a pending model call before any write and leaves the pool open', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([])
+		},
+	})
+	await using client = new QueryClient(server.driver)
+	let entered = Promise.withResolvers<AbortSignal>()
+	using store = new DocumentStore(client, {
+		table: 'docs',
+		embedding: {
+			...embedding,
+			embed: (_texts, operation) => {
+				entered.resolve(operation)
+				return new Promise<never>(() => {})
+			},
+		},
+	})
+	expect(await store.get('x', signal)).toBeUndefined()
+	expect(await store.delete('x', signal)).toBe(false)
+	let pending = store.add({ id: 'x', text: 'hello' }, signal)
+	let operation = await entered.promise
+	store[Symbol.dispose]()
+	expect(operation.aborted).toBe(true)
+	await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+	expect(client.closed).toBe(false)
+	expect(server.executions).toHaveLength(3)
+})
+
+test('get reads metadata once, skips embeddings and rejects an incomplete snapshot', async ({
+	signal,
+}) => {
+	let remaining = 1
+	let shared = { version: new Utf8('v1'), documentId: new Utf8('guide') }
+	using server = await startClientServer({
+		async *executeQuery(request) {
+			if (request.parameters['$id']) {
+				yield row({
+					...shared,
+					chunkCount: new Uint32(2),
+					chunkIndex: new Uint32(0),
+					text: new Utf8('one'),
+					metadata: new Json('{"language":"en"}'),
+				})
+			} else if (remaining-- > 0) {
+				yield row({ ...shared, chunkIndex: new Uint32(1), text: new Utf8('two') })
+			} else {
+				yield resultPart([])
+			}
+		},
+	})
+	await using sql = query(server.driver)
+	await using store = new DocumentStore(sql, { table: 'guides', embedding })
+	expect(await store.get('guide', signal)).toEqual({
+		id: 'guide',
+		version: 'v1',
+		chunks: ['one', 'two'],
+		metadata: { language: 'en' },
+	})
+	for (let execution of server.executions) {
+		expect(execution.query.value).not.toMatchObject({
+			text: expect.stringContaining('embedding'),
+		})
+	}
+	expect(server.executions[1]?.query.value).not.toMatchObject({
+		text: expect.stringContaining('metadata'),
+	})
+	await expect(store.get('guide', signal)).rejects.toThrow(/Missing document passages/)
+})
