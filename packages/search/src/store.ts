@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { abortable } from '@ydbjs/abortable'
 import type { QueryClient, QueryExecutor, SQLClient } from '@ydbjs/query'
 import { queryClientOf } from '@ydbjs/query/interop'
+import { List, ListType } from '@ydbjs/value/list'
 import { Json, JsonType, Uint32Type, Utf8, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -35,6 +36,8 @@ export type DocumentHit = {
 	score?: number
 }
 type Header = { version: string; chunkCount: number }
+type Chunk = { documentId: string; version: string; chunkIndex: number; text: string }
+type FirstChunk = Header & Chunk & { metadata: Metadata }
 type Mode = 'fulltext' | 'knn' | 'ann' | 'hybrid'
 
 export class DocumentConflictError extends Error {
@@ -153,15 +156,14 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 {
 	#operations: Operations
 	#store: ReturnType<typeof collection>
-	#lookup: string
+	#table: string
 
 	constructor(source: SQLClient | QueryClient, config: C) {
 		options(config, ['table', 'embedding'], 'document store')
 		let client = typeof source === 'function' ? queryClientOf(source) : source
 		this.#operations = new Operations(client)
 		this.#store = collection(client, config.table, config.embedding)
-		this.#lookup = `DECLARE $id AS Utf8;
-			SELECT \`version\`, \`chunkCount\` FROM ${quote(config.table)} WHERE \`id\` = $id`
+		this.#table = quote(config.table)
 	}
 
 	[Symbol.dispose]() {
@@ -195,10 +197,15 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 		})
 	}
 
-	async #header(executor: QueryExecutor, id: string) {
+	#header(executor: QueryExecutor, id: string, read: true): Promise<FirstChunk | undefined>
+	#header(executor: QueryExecutor, id: string): Promise<Header | undefined>
+	async #header(executor: QueryExecutor, id: string, read = false) {
+		let columns = read ? ', `documentId`, `chunkIndex`, `text`, `metadata`' : ''
+		let sql = `DECLARE $id AS Utf8;
+			SELECT \`version\`, \`chunkCount\`${columns} FROM ${this.#table} WHERE \`id\` = $id`
 		let {
 			resultSets: [result],
-		} = await executor.execute<[Header]>(this.#lookup, { id: new Utf8(key(id, 0)) })
+		} = await executor.execute<[Header]>(sql, { id: new Utf8(key(id, 0)) })
 		if (!result || result.truncated) {
 			throw new Error('Incomplete document header result')
 		}
@@ -283,34 +290,47 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 			return this.#operations.client.retryTransaction(
 				{ signal: operation, isolation: 'snapshotReadOnly', idempotent: true },
 				async (tx) => {
-					let head = await this.#header(tx, id)
+					let head = await this.#header(tx, id, true)
 					if (!head) {
 						return undefined
 					}
-					let records = await this.#store.rows
-						.withTransaction(tx)
-						.get(keys(id, 0, head.chunkCount), operation)
-					if (
-						records.length !== head.chunkCount ||
-						records.some((record, i) => {
-							return (
-								record.version !== head.version ||
-								record.documentId !== id ||
-								record.chunkIndex !== i
-							)
-						})
-					) {
-						throw new Error('Incomplete or inconsistent document')
+					let { version, chunkCount, metadata } = head
+					let chunks: string[] = []
+					let append = (row: Chunk) => {
+						if (
+							row.documentId !== id ||
+							row.version !== version ||
+							row.chunkIndex !== chunks.length
+						) {
+							throw new Error('Inconsistent document passage')
+						}
+						chunks.push(row.text)
 					}
-					let chunks = records.map((record) => {
-						return record.text
-					})
-					return {
-						id,
-						version: head.version,
-						metadata: records[0]!.metadata as Metadata,
-						chunks,
+					append(head)
+					if (chunkCount > 1) {
+						// Only the first passage needs metadata. Never fetch embeddings to read a document.
+						let ids = new List(
+							Array.from({ length: chunkCount - 1 }, (_, i) => {
+								return new Utf8(key(id, i + 1))
+							}),
+							new ListType(new Utf8Type())
+						)
+						let sql = `DECLARE $ids AS List<Utf8>;
+							SELECT \`documentId\`, \`version\`, \`chunkIndex\`, \`text\` FROM ${this.#table}
+							WHERE \`id\` IN $ids ORDER BY \`chunkIndex\``
+						for await (let part of tx.stream<Chunk>(sql, { ids })) {
+							if (part.truncated) {
+								throw new Error('YDB truncated the document')
+							}
+							for (let row of part.rows) {
+								append(row)
+							}
+						}
+						if (chunks.length !== chunkCount) {
+							throw new Error('Missing document passages')
+						}
 					}
+					return { id, version, metadata, chunks }
 				}
 			)
 		})
