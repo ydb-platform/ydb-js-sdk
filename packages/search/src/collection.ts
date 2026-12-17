@@ -32,7 +32,7 @@ import type {
 	ScoredHit,
 } from './types.js'
 import { validate } from './validate.js'
-import { Batch, batch, decode, encodeRow, scalar } from './values.js'
+import { Batch, batch, decode, decodePart, encodeRow, scalar } from './values.js'
 
 /** completed counts only records in acknowledged batches. A failed write may have committed. */
 export class SearchImportError extends Error {
@@ -145,14 +145,18 @@ class Documents<K extends Key, F extends Fields> {
 				SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
 			let found = await this.#execute(operation, true, async (executor) => {
 				let rows = new Map<unknown, Row<K, F>>()
+				let raw = schema.nullableJson.size > 0
 				let stream = executor.stream<unknown[]>(
 					sql,
 					{ ids: keys },
-					{ rowMode: 'array', signal: operation }
+					{ rowMode: 'array', signal: operation, raw }
 				)
 				for await (let part of stream) {
 					if (part.truncated) {
 						throw new Error('YDB truncated the lookup result')
+					}
+					if (raw) {
+						decodePart(part)
 					}
 					for (let row of part.rows) {
 						rows.set(row[0], decode(schema, names, row, 0) as Row<K, F>)
@@ -400,13 +404,22 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	#search<T>(plan: ReturnType<typeof knn>, signal: AbortSignal): Promise<T[]> {
 		return this.#client.retrySession({ signal, idempotent: true }, async (session) => {
 			let result: T[] = []
+			let raw =
+				this.#schema.nullableJson.size > 0 &&
+				plan.names.some((name) => {
+					return this.#schema.nullableJson.has(name)
+				})
 			let stream = session.stream<unknown[]>(plan.sql, plan.parameters, {
 				rowMode: 'array',
+				raw,
 				isolation: 'snapshotReadOnly',
 			})
 			for await (let part of stream) {
 				if (part.truncated) {
 					throw new Error('YDB truncated the search result')
+				}
+				if (raw) {
+					decodePart(part)
 				}
 				for (let row of part.rows) {
 					let fields = decode(this.#schema, plan.names, row, plan.scored ? 2 : 1)
@@ -427,9 +440,9 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		})
 	}
 
-	/** Rank all matching rows. Cosine queries exclude stored zero vectors. */
+	/** Rank all matching rows. Cosine queries exclude stored vectors with unsafe norms. */
 	knn<const S extends Projection<F> = undefined>(
-		query: Knn<F, S>,
+		query: Knn<K, F, S>,
 		signal?: AbortSignal
 	): Promise<ScoredHit<K, F, S>[]> {
 		return this.#operations.run(signal, (operation) => {
