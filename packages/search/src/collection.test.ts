@@ -174,10 +174,10 @@ test('a failed attempt cannot leak hits into a later result or return truncated 
 	await using client = new QueryClient(server.driver)
 	await using db = new SearchCollection(client, { ...definition, id: new Int32Type() })
 	let request = {
-		text: { index: 'text', text: 'private input', candidates: 10 },
-		vector: { index: 'ann', vector: [1, 0], candidates: 10 },
+		text: 'private input',
+		vector: [1, 0],
 		prefix: { language: 'en' },
-		select: [],
+		fields: [],
 		limit: 1,
 	} as const
 	expect(await db.hybrid(request, signal)).toEqual([{ id: 2, fields: {} }])

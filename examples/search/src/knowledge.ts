@@ -30,9 +30,6 @@ await using articles = new SearchCollection(sql, {
 			kind: 'fulltext',
 			field: 'title',
 			prefix: ['language'],
-			ranking: 'bm25',
-			tokenizer: 'standard',
-			lowercase: true,
 		},
 		semantic: {
 			kind: 'vector',
@@ -69,11 +66,10 @@ try {
 
 	let lexical = await articles.fulltext(
 		{
-			index: 'lexical',
 			text,
 			prefix,
 			filter: recent,
-			select: ['title'],
+			fields: ['title'],
 			limit: 5,
 		},
 		signal
@@ -86,11 +82,11 @@ try {
 	// Both branches search Russian documents. The year constraint applies after fusion.
 	let hybrid = await articles.hybrid(
 		{
-			text: { index: 'lexical', text, candidates: 20 },
-			vector: { index: 'semantic', vector: [1, 0, 0], candidates: 20, searchTopSize: 2 },
+			text,
+			vector: [1, 0, 0],
 			prefix,
 			candidateFilter: recent,
-			select: ['title', 'year', 'language'],
+			fields: ['title', 'year', 'language'],
 			limit: 5,
 		},
 		signal
