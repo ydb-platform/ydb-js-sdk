@@ -1,5 +1,5 @@
 import type { SQLClient, TX } from '@ydbjs/query'
-import { SearchCollection } from '@ydbjs/search'
+import { DocumentStore, SearchCollection } from '@ydbjs/search'
 import { OptionalType } from '@ydbjs/value/optional'
 import { BoolType, JsonType, Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector, Int8Vector } from '@ydbjs/value/vector'
@@ -7,6 +7,30 @@ import { Float32Vector, Int8Vector } from '@ydbjs/value/vector'
 declare let sql: SQLClient
 declare let tx: TX
 declare let signal: AbortSignal
+
+await using documents = new DocumentStore(sql, { table: 'documents' })
+await documents.add({ id: 'guide', text: 'Sessions' })
+await documents.search({ text: 'sessions', limit: 5 })
+// @ts-expect-error Text-only stores cannot embed a query.
+await documents.search({ text: 'sessions', mode: 'hybrid', limit: 5 })
+// @ts-expect-error A text-only store has no semantic index.
+await documents.createVectorIndex()
+// @ts-expect-error Chunk boundaries have exactly one source.
+await documents.add({ id: 'guide', text: 'Sessions', chunks: ['Sessions'] })
+await using semanticStore = new DocumentStore(sql, {
+	table: 'passages',
+	embedding: {
+		model: 'example',
+		dimensions: 2,
+		embed: async (texts) => {
+			return texts.map(() => {
+				return [1, 0]
+			})
+		},
+	},
+})
+await semanticStore.createVectorIndex()
+await semanticStore.search({ mode: 'hybrid', text: 'sessions', limit: 5 })
 
 let manual = {
 	table: 'manuals',
@@ -191,10 +215,10 @@ await articles.fulltext({ index: 'lexical', text: 'backup', prefix: { language: 
 await articles.fulltext({ text, prefix, filter: { year: { gte: '2024' } }, limit: 5 })
 // @ts-expect-error Projections can only name declared fields.
 await articles.fulltext({ text, prefix, fields: ['abstract'], limit: 5 })
-// @ts-expect-error The two branches must have compatible prefixes.
 await articles.hybrid({
 	text,
 	vector,
+	// @ts-expect-error The two branches must have compatible prefixes.
 	indexes: { text: 'lexical', vector: 'global' },
 	prefix,
 	limit: 5,

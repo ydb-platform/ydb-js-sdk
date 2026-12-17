@@ -4,6 +4,62 @@ Use the same SQL tag for application queries and search over a YDB row table.
 The alpha targets the [YDB main build exercised in CI](../../.github/workflows/search.yml).
 The [catalog](../../examples/search/src/catalog.ts) and [knowledge base](../../examples/search/src/knowledge.ts) examples create temporary tables and remove them on exit.
 
+## Search documents
+
+Use `DocumentStore` for a dedicated table of documents with string IDs and JSON metadata. Use `SearchCollection` below for business columns, custom indexes, ready-made vectors, filters and writes inside an application transaction.
+
+```ts
+import { Driver } from '@ydbjs/core'
+import { query } from '@ydbjs/query'
+import { DocumentStore } from '@ydbjs/search'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using sql = query(driver)
+await using manuals = new DocumentStore(sql, { table: 'manuals' })
+let signal = AbortSignal.timeout(120_000)
+
+// Provision once. Each DDL statement can finish independently.
+await manuals.create(signal)
+
+let id = 'manual-42'
+let first = await manuals.add(
+  { id, text: 'Restore a backup.', metadata: { language: 'en' } },
+  signal
+)
+let hits = await manuals.search({ text: 'restore backup', limit: 5 }, signal)
+await manuals.add(
+  { id, chunks: ['Take a snapshot.', 'Restore a snapshot.'], ifVersion: first.version },
+  signal
+)
+let current = await manuals.get(id, signal)
+await manuals.delete(id, signal)
+```
+
+The [document example](../../examples/search/src/documents.ts) uses BM25 without an embedding model. `create()` creates the table and the text index. A failed second statement can leave the table in place.
+Supply either one non-empty `text` or an ordered array of non-empty `chunks`. The application chooses boundaries. Each passage is one row with a copy of the metadata. A document must fit in one batch (up to 4,096 passages and 8 MiB of estimated payload including vectors).
+`search` returns passages in rank order. Several can share the same document `id`. Each includes a zero-based `chunkIndex`, `text`, `metadata`, `version` and a score when available. `get` returns the ordered chunks or `undefined`. `delete` removes the entire current document by ID and returns whether it existed.
+`add` replaces the whole document including metadata and deletes obsolete passages in one serializable transaction. The content version includes ordered chunks, serialized metadata (including key order), model name and dimensions. Repeating identical input returns `changed: false`. Restoring identical content restores its version.
+Use `ifVersion: null` for create-only or pass the version from a read to reject stale edits with `DocumentConflictError`. After an uncertain commit, read the current document before retrying.
+
+### Supply embeddings
+
+```ts
+await using guides = new DocumentStore(sql, {
+  table: 'guides',
+  embedding: {
+    model: 'my-model-v1',
+    dimensions: 384,
+    embed: (texts, signal) => myModel.embed(texts, signal),
+  },
+})
+await guides.create(signal)
+await guides.add({ id: 'guide', text: 'Restore a snapshot.' }, signal)
+let nearest = await guides.search({ mode: 'knn', text: 'recover data', limit: 5 }, signal)
+```
+
+Use one model and dimension per table. Return one finite, nonzero float vector per text in order and honor the signal. Unchanged documents skip the model call. Embedding runs outside the transaction and holds no session. A concurrent change during embedding raises `DocumentConflictError`.
+The default mode stays `fulltext`. Exact cosine search (`knn`) needs no vector index. After loading representative documents, call `await guides.createVectorIndex(signal)` once to enable `ann` and `hybrid`. The same index build precautions below apply.
+
 ## Open a collection
 
 ```ts
