@@ -4,6 +4,7 @@ import type {
 	DoubleType,
 	Int32Type,
 	Int64Type,
+	Json,
 	JsonType,
 	Primitive,
 	Uint32Type,
@@ -63,7 +64,7 @@ export type JsonData =
 	| { readonly [name: string]: JsonData }
 export type Native<T> =
 	T extends OptionalType<infer U>
-		? Native<U> | null
+		? Native<U> | null | (U extends JsonType ? Json : never)
 		: T extends Utf8Type
 			? string
 			: T extends BoolType
@@ -113,7 +114,7 @@ type Prefix<F, I> = [PrefixKeys<I>] extends [never]
 	? { prefix?: never }
 	: { prefix: { [P in PrefixKeys<I> & keyof F]: Input<F[P]> } }
 export type Projection<F> = readonly (keyof F & string)[] | undefined
-type Options<S> = { limit: number; fields?: S }
+type Options<S> = { limit: number } & (undefined extends S ? { fields?: S } : { fields: S })
 // A runtime list or a union-valued tuple slot can omit any one of its possible names.
 type SingleName<N, All = N> = N extends string ? ([All] extends [N] ? N : never) : never
 type FixedNames<S extends readonly string[]> = {
@@ -129,8 +130,12 @@ export type Hit<K, F, S> = {
 	fields: SelectedFields<F, S>
 }
 export type ScoredHit<K, F, S> = Hit<K, F, S> & { score: number }
-export type Knn<F, S> = {
-	[P in Names<F, VectorField>]: { field: P; vector: Input<F[P]>; filter?: Filter<F> } & Metric &
+export type Knn<K, F, S> = {
+	[P in Names<F, VectorField>]: {
+		field: P
+		vector: Input<F[P]>
+		filter?: Filter<F & { id: K }>
+	} & Metric &
 		Options<S>
 }[Names<F, VectorField>]
 type IndexChoice<All, Name> = [Exclude<All, Name>] extends [never]

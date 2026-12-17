@@ -4,7 +4,8 @@ import { Driver } from '@ydbjs/core'
 import { type SQLClient, query } from '@ydbjs/query'
 import { abortable } from '@ydbjs/abortable'
 import { DocumentConflictError, DocumentStore, SearchCollection } from '@ydbjs/search'
-import { Uint32Type, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
+import { OptionalType } from '@ydbjs/value/optional'
+import { Json, JsonType, Uint32Type, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 let test = base.extend<{ db: { sql: SQLClient; driver: Driver; table: string } }>({
@@ -80,6 +81,42 @@ test('preserves unsigned IDs and vector views across replacement, lookup and del
 	expect(await reopened.get([id, 1n], signal)).toEqual([
 		{ ...original, id: 1n, embedding: Float32Array.of(1, 0, 0) },
 	])
+})
+
+test('get and search preserve JSON null and SQL NULL through a full replacement', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	await using docs = new SearchCollection(sql, {
+		table,
+		id: new Uint64Type(),
+		fields: {
+			metadata: new OptionalType(new JsonType()),
+			embedding: { vector: Float32Vector, dimensions: 2 },
+		},
+	})
+	await docs.create(signal)
+	await docs.upsert(
+		[
+			{ id: 1n, metadata: new Json('null'), embedding: [1, 0] },
+			{ id: 2n, metadata: null, embedding: [2, 0] },
+			{ id: 3n, metadata: { tag: null }, embedding: [3, 0] },
+		],
+		signal
+	)
+	let records = await docs.get([1n, 2n, 3n], signal)
+	await docs.upsert(records, signal)
+	let [missing] =
+		await sql`SELECT id FROM ${sql.identifier(table)} WHERE metadata IS NULL`.signal(signal)
+	expect(missing).toEqual([{ id: 2n }])
+	let hits = await docs.knn(
+		{ field: 'embedding', vector: [1, 0], distance: 'euclidean', limit: 3 },
+		signal
+	)
+	expect(hits[0]!.fields.metadata).toBeInstanceOf(Json)
+	expect(hits[1]!.fields.metadata).toBeNull()
+	expect(hits[2]!.fields.metadata).toEqual({ tag: null })
+	expect(hits[2]!.score).toBe(2)
 })
 
 test('transaction reads its own writes and the outer rollback discards them', async ({
@@ -194,6 +231,29 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 	expect(hits[0]!.score).toBeCloseTo(0.8)
 	expect(hits[0]!.fields).toEqual({ language: 'ru', title: 'queries', year: 2021 })
 
+	let reranked = await collection.knn(
+		{
+			field: 'embedding',
+			vector: [1, 0, 0],
+			distance: 'euclidean',
+			filter: {
+				id: {
+					in: hits.map((hit) => {
+						return hit.id
+					}),
+				},
+			},
+			limit: 2,
+		},
+		signal
+	)
+	expect(
+		reranked.map((hit) => {
+			return hit.id
+		})
+	).toEqual([2n])
+	expect(reranked[0]!.score).toBeCloseTo(Math.sqrt(18))
+
 	await using incompatible = new SearchCollection(sql, {
 		...definition,
 		fields: { ...fields, embedding: { vector: Float32Vector, dimensions: 4 } },
@@ -237,6 +297,36 @@ test('keywords and score-like column names retain their meaning in exact cosine 
 	expect(hits).toHaveLength(1)
 	expect(hits[0]!.fields).toEqual({ list: 'actual', _f0: 'selected' })
 	expect(hits[0]!.score).toBeCloseTo(Math.SQRT1_2)
+})
+
+test('cosine excludes stored vectors with unsafe norms and rejects unsafe query vectors', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	await using docs = new SearchCollection(sql, {
+		table,
+		id: new Uint64Type(),
+		fields: { embedding: { vector: Float32Vector, dimensions: 2 } },
+	})
+	await docs.create(signal)
+	await docs.upsert(
+		[
+			{ id: 1n, embedding: [-1, 0] },
+			{ id: 2n, embedding: [1e-12, 0] },
+			{ id: 3n, embedding: [1e10, 0] },
+		],
+		signal
+	)
+	let request = { field: 'embedding', similarity: 'cosine', limit: 3 } as const
+	await expect(docs.knn({ ...request, vector: [1e-30, 0] }, signal)).rejects.toThrow(/norm/)
+	expect(await docs.knn({ ...request, vector: [1, 0] }, signal)).toEqual([
+		{ id: 1n, score: -1, fields: {} },
+	])
+	let euclidean = await docs.knn(
+		{ field: 'embedding', distance: 'euclidean', vector: [1e-12, 0], limit: 1 },
+		signal
+	)
+	expect(euclidean[0]!.id).toBe(2n)
 })
 
 let main = process.env.YDB_SEARCH_HYBRID === '1'

@@ -1,8 +1,9 @@
-import { Uint64, Utf8 } from '@ydbjs/value/primitive'
+import { Double, Uint64, Utf8 } from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
 import { Parameters, filter, prefix } from './filter.js'
 import { type Schema, metric, options, positive, quote } from './schema.js'
 import type { Branches, Fusion, Index, Metric } from './types.js'
-import { vector as encodeVector } from './values.js'
+import { vector as encodeVector, maxCosineSquaredNorm, minCosineSquaredNorm } from './values.js'
 
 type Common = { limit: number; fields?: readonly string[] | undefined }
 type Text = { index?: string; text: string }
@@ -110,7 +111,12 @@ export function knn(schema: Schema, request: Common & Exact) {
 	// Cosine similarity in YDB is 1 for a zero norm, including rows written by other clients.
 	if (request.distance === 'cosine' || request.similarity === 'cosine') {
 		let column = quote(request.field)
-		conditions.push(`Knn::InnerProductSimilarity(${column}, ${column}) > 0`)
+		let norm = `Knn::InnerProductSimilarity(${column}, ${column})`
+		conditions.push(
+			schema.vectors.get(request.field)?.vector === Float32Vector
+				? `${norm} BETWEEN ${params.add(new Double(minCosineSquaredNorm))} AND ${params.add(new Double(maxCosineSquaredNorm))}`
+				: norm + ' > 0'
+		)
 	}
 	return select(schema, params, request, {
 		score: expression,
@@ -155,7 +161,7 @@ export function fulltext(
 	conditions.push(score + ' > 0')
 	if (request.filter !== undefined) {
 		conditions.push(
-			filter(schema, params, request.filter, [...(index.prefix ?? []), index.field])
+			filter(schema, params, request.filter, ['id', ...(index.prefix ?? []), index.field])
 		)
 	}
 	return select(schema, params, request, {
@@ -260,7 +266,9 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 	let params = new Parameters()
 	let conditions = prefix(schema, params, keys, request.prefix)
 	if (request.candidateFilter !== undefined) {
-		conditions.push(filter(schema, params, request.candidateFilter, [...keys, text.field]))
+		conditions.push(
+			filter(schema, params, request.candidateFilter, ['id', ...keys, text.field])
+		)
 	}
 	let relevance = textScore(text.field, request.text, params)
 	let { expression } = vectorScore(schema, params, semantic.field, request.vector, semantic)

@@ -87,6 +87,8 @@ await using docs = new SearchCollection(sql, {
 ```
 
 Construction checks the definition locally.
+Use a row table with a single primary key named `id`. Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
+`validate()` checks the full read and write contract, including undeclared required columns without defaults. Use the SQL tag directly for read-only projections over incompatible tables.
 The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
 Supply an optional final `AbortSignal` to bound the operation, including retries.
 
@@ -120,7 +122,8 @@ Normal operations do not run this check or change the schema.
 
 `id` is the only primary key and must be unique across the collection. Prefixes group index entries and do not provide tenant isolation.
 For [full-text indexes](https://ydb.tech/docs/en/dev/fulltext-indexes?version=main#relevance), integer IDs map directly to document IDs. With a Utf8 key, YDB main manages an extra row ID and unique index. Keep using your own string IDs for writes, lookups and deletes.
-Supply every field, including explicit `null` for absent `OptionalType` values. Keep exact numeric IDs in typed columns because JSON uses JavaScript number precision.
+Supply every field, including explicit `null` for absent `OptionalType` values. For `Optional<Json>`, JavaScript `null` means SQL `NULL` and `new Json('null')` means a present JSON null. Lookups and search hits preserve this distinction. Other JSON values decode to native JavaScript values.
+Keep exact numeric IDs in typed columns because JSON uses JavaScript number precision.
 
 ```ts
 let article = { id: 1n, title: 'Query retries', language: 'en', embedding: [1, 0, 0] }
@@ -182,10 +185,13 @@ let titles = await docs.hybrid(
 )
 ```
 
-- `knn` ranks matching rows exactly. Cosine queries exclude zero vectors.
+- `knn` ranks matching rows exactly. Use `filter: { id: { in: candidateIds } }` to rerank a non-empty list of ANN candidates. Separate search calls can observe different snapshots.
 - `ann` searches a named vector index. Bind every declared prefix column by equality. An approximate search can miss neighbors or return fewer hits.
 - `fulltext` uses BM25 with standard tokenization and lowercase normalization by default. A prefixed index computes statistics separately per group.
 - `hybrid` uses native reciprocal rank fusion. Both indexes must have the same prefix fields. Each branch admits up to its own `candidates` count (1–65,536, default 10 × `limit` per branch). Weights default to 1 each and affect ranking, not admission to the pool. The optional `candidateFilter` runs after fusion, before the final limit.
+
+For cosine, normalize Float32 embeddings before writing and querying. [YDB multiplies the squared norms in Float32](https://github.com/ydb-platform/ydb/blob/d58ee70f72b6a011c65ad573a17ea94ba2929b9d/ydb/library/yql/udfs/common/knn/knn-distance.h#L322-L333).
+The package accepts squared norms from 2⁻⁶² through 2⁶³ for cosine queries and writes to declared cosine indexes. Exact cosine search excludes unsafe stored vectors. Check existing data before building cosine indexes, including rows written by other clients.
 
 The alpha uses [FulltextScore](https://ydb.tech/docs/en/yql/reference/builtins/fulltext?version=main) on a relevance index. All search terms must match by default. The collection uses the standard tokenizer and an explicit lowercase filter, without the stop-word removal of the standard analyzer preset.
 Logical groups in `filter` apply to other columns. For example, `text: 'query retries'` with `filter: { $or: [{ category: 'sdk' }, { category: 'operations' }] }` still requires both terms.
@@ -194,5 +200,6 @@ For [HybridRank](https://ydb.tech/docs/en/yql/reference/syntax/select/hybrid_sea
 Filters combine scalar comparisons by AND. Use `$and`, `$or` and `$not` for groups, `in` and `ne` for membership and inequality, and `gt`, `gte`, `lt`, `lte` for ranges.
 Use `null` and `{ ne: null }` to test nullable columns explicitly. Other comparisons follow YQL null semantics.
 Search returns up to `limit` hits (1–4,096) in best-first order, with `id` and selected `fields`. Vector and text searches also return the raw `score`. Lower distances and higher similarities or BM25 scores rank first.
-The default projection omits vectors. Pass `fields: []` for IDs and available scores only. Select only the fields you need because the result is materialized in memory.
+The default projection omits vectors. Pass `fields: []` for IDs and available scores only. For conditional projections use `fields: includeVector ? ['embedding'] as const : undefined` and check `'embedding' in hit.fields` before reading the vector.
+Select only the fields you need because the result is materialized in memory.
 `get(ids)` returns full records in input order, omitting duplicates and missing IDs. Both `get` and `delete` accept up to 4,096 IDs.

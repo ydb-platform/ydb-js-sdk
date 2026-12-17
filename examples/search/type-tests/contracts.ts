@@ -132,6 +132,24 @@ for (let hit of nearest) {
 	void hit.fields.year
 }
 
+declare let includeVector: boolean
+let base = { index: 'global', vector, limit: 1 } as const
+let projected = { fields: ['embedding'] } as const
+let optional: { fields?: readonly ['embedding'] } = includeVector ? projected : {}
+// @ts-expect-error An optional property cannot promise a vector in every result.
+await articles.ann({ ...base, ...optional })
+// @ts-expect-error A conditional spread may omit fields and select the default projection.
+await articles.ann({ ...base, ...(includeVector ? projected : {}) })
+let maybe = await articles.ann({ ...base, fields: includeVector ? projected.fields : undefined })
+for (let hit of maybe) {
+	// @ts-expect-error The default projection omits the vector.
+	void hit.fields.embedding
+	if ('embedding' in hit.fields) {
+		let embedding: Float32Array = hit.fields.embedding
+		void embedding
+	}
+}
+
 declare let selected: ('title' | 'year')[]
 let dynamic = await articles.ann({ index: 'global', vector, fields: selected, limit: 5 })
 for (let hit of dynamic) {
@@ -196,6 +214,21 @@ await articles.upsert([{ ...row, embedding: new Int8Vector([1, 2, 3]) }])
 await articles.createIndex('missing')
 // @ts-expect-error DDL is unavailable in a transaction.
 await articles.withTransaction(tx).create()
+await articles.knn({
+	field: 'embedding',
+	vector,
+	distance: 'euclidean',
+	filter: { id: { in: [42n] } },
+	limit: 1,
+})
+await articles.knn({
+	field: 'embedding',
+	vector,
+	distance: 'euclidean',
+	// @ts-expect-error Candidate IDs must match the key type.
+	filter: { id: { in: ['42'] } },
+	limit: 1,
+})
 // @ts-expect-error Exact search needs a vector field.
 await articles.knn({ field: 'title', vector, distance: 'cosine', limit: 5 })
 let conflicting = { distance: 'cosine', similarity: 'cosine' } as const
