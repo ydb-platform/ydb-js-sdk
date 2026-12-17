@@ -93,7 +93,7 @@ let nearest = await articles.knn({
 	vector: new Float32Vector(vector),
 	distance: 'euclidean',
 	filter: { published: true, $or: [{ author: null }, { year: { gte: 2024 } }] },
-	select: ['title', 'embedding'],
+	fields: ['title', 'embedding'],
 	limit: 5,
 })
 
@@ -109,7 +109,7 @@ for (let hit of nearest) {
 }
 
 declare let selected: ('title' | 'year')[]
-let dynamic = await articles.ann({ index: 'global', vector, select: selected, limit: 5 })
+let dynamic = await articles.ann({ index: 'global', vector, fields: selected, limit: 5 })
 for (let hit of dynamic) {
 	let year: number | undefined = hit.fields.year
 	void year
@@ -120,7 +120,7 @@ for (let hit of dynamic) {
 }
 
 declare let choice: readonly ['title'] | readonly ['year']
-let conditional = await articles.ann({ index: 'global', vector, select: choice, limit: 5 })
+let conditional = await articles.ann({ index: 'global', vector, fields: choice, limit: 5 })
 for (let hit of conditional) {
 	// @ts-expect-error Only one of the two projections is returned.
 	void hit.fields.title
@@ -131,7 +131,7 @@ for (let hit of conditional) {
 }
 
 declare let name: 'title' | 'year'
-let mixed = await articles.ann({ index: 'global', vector, select: ['author', name], limit: 5 })
+let mixed = await articles.ann({ index: 'global', vector, fields: ['author', name], limit: 5 })
 for (let hit of mixed) {
 	let author: string | null = hit.fields.author
 	void author
@@ -142,9 +142,8 @@ for (let hit of mixed) {
 }
 
 let prefix = { language: 'en' }
-let text = { index: 'lexical', text: 'backup', candidates: 20 } as const
-let semantic = { index: 'semantic', vector, candidates: 20 } as const
-let hybrid = await articles.hybrid({ text, vector: semantic, prefix, limit: 5 })
+let text = 'backup'
+let hybrid = await articles.hybrid({ text, vector, prefix, limit: 5 })
 
 for (let hit of hybrid) {
 	let year: number = hit.fields.year
@@ -156,7 +155,9 @@ for (let hit of hybrid) {
 	void hit.score
 }
 
-await articles.fulltext({ index: 'lexical', text: 'backup', prefix, limit: 5 })
+await articles.fulltext({ text, prefix, limit: 5 })
+// @ts-expect-error Two vector indexes require an explicit choice.
+await articles.ann({ vector, prefix, limit: 5 })
 await articles.ann({ index: 'global', vector, limit: 5 })
 
 // @ts-expect-error A replacement must provide every field, including nullable columns.
@@ -187,10 +188,16 @@ await articles.fulltext({ index: 'semantic', text: 'backup', prefix, limit: 5 })
 // @ts-expect-error Prefix values use the column type.
 await articles.fulltext({ index: 'lexical', text: 'backup', prefix: { language: 1 }, limit: 5 })
 // @ts-expect-error The filter must compare year to a number.
-await articles.fulltext({ ...text, prefix, filter: { year: { gte: '2024' } }, limit: 5 })
+await articles.fulltext({ text, prefix, filter: { year: { gte: '2024' } }, limit: 5 })
 // @ts-expect-error Projections can only name declared fields.
-await articles.fulltext({ ...text, prefix, select: ['abstract'], limit: 5 })
+await articles.fulltext({ text, prefix, fields: ['abstract'], limit: 5 })
 // @ts-expect-error The two branches must have compatible prefixes.
-await articles.hybrid({ text, vector: { ...semantic, index: 'global' }, prefix, limit: 5 })
+await articles.hybrid({
+	text,
+	vector,
+	indexes: { text: 'lexical', vector: 'global' },
+	prefix,
+	limit: 5,
+})
 // @ts-expect-error Hybrid search takes a candidateFilter after fusion.
-await articles.hybrid({ text, vector: semantic, prefix, filter: { published: true }, limit: 5 })
+await articles.hybrid({ text, vector, prefix, filter: { published: true }, limit: 5 })
