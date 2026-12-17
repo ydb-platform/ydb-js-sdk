@@ -1,5 +1,14 @@
 # @ydbjs/core
 
+## 7.0.0-alpha.1
+
+### Patch Changes
+
+- [#864](https://github.com/ydb-platform/ydb-js-sdk/pull/864) [`39a1b38`](https://github.com/ydb-platform/ydb-js-sdk/commit/39a1b38ed1f940e16183b20300e8e9d3e4472c05) Thanks [@polRk](https://github.com/polRk)! - Honor Query Service shutdown hints without cancelling in-flight requests. Retire the affected session and exclude a shutting-down node from balancing until discovery advertises it again.
+  Refresh discovery when the pessimized fraction reaches the configured threshold, including exactly 50% by default. Retry discovery with backoff if shutdown leaves no routable node or invalidates the entire discovery response.
+- Updated dependencies [[`c9e91de`](https://github.com/ydb-platform/ydb-js-sdk/commit/c9e91de4b2c9164b06ad2fdedf33c8061d251186)]:
+  - @ydbjs/abortable@7.0.0-alpha.1
+
 ## 7.0.0-alpha.0
 
 ### Major Changes
