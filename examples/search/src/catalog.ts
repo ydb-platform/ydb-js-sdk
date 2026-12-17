@@ -76,7 +76,7 @@ try {
 				category: 'headphones',
 				$or: [{ price: { lte: 125 } }, { name: 'Studio Pro' }],
 			},
-			select: ['name', 'price'],
+			fields: ['name', 'price'],
 			limit: 5,
 		},
 		signal
@@ -92,11 +92,10 @@ try {
 
 	let nearby = await products.ann(
 		{
-			index: 'byCategory',
 			vector,
 			prefix: { category: 'headphones' },
 			searchTopSize: 2,
-			select: ['name', 'category'],
+			fields: ['name', 'category'],
 			limit: 2,
 		},
 		signal

@@ -163,7 +163,11 @@ function checkedIndex(schema: Schema, name: string, index: Index): Index {
 		}
 	} else if (index.kind === 'fulltext') {
 		let field = schema.columns.get(index.field)
-		if (!field || typeToString(base(field)) !== 'Utf8' || index.ranking !== 'bm25') {
+		if (
+			!field ||
+			typeToString(base(field)) !== 'Utf8' ||
+			(index.ranking !== undefined && index.ranking !== 'bm25')
+		) {
 			throw new TypeError(`Index ${name} requires a Utf8 field and BM25 ranking`)
 		}
 		if (

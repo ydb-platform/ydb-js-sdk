@@ -1,22 +1,44 @@
 import { Uint64, Utf8 } from '@ydbjs/value/primitive'
 import { Parameters, filter, prefix } from './filter.js'
 import { type Schema, metric, options, positive, quote } from './schema.js'
-import type { Metric } from './types.js'
-import { vector } from './values.js'
+import type { Branches, Fusion, Index, Metric } from './types.js'
+import { vector as encodeVector } from './values.js'
 
-type Common = { limit: number; select?: readonly string[] | undefined }
-type Text = { index: string; text: string }
-type Ann = { index: string; vector: unknown; searchTopSize?: number }
+type Common = { limit: number; fields?: readonly string[] | undefined }
+type Text = { index?: string; text: string }
+type Ann = { index?: string; vector: unknown; searchTopSize?: number }
 type Exact = { field: string; vector: unknown; filter?: unknown } & Metric
 type Hybrid = {
-	text: Text & { candidates: number }
-	vector: Ann & { candidates: number }
+	text: string
+	vector: unknown
+	indexes?: Branches<string>
+	candidates?: Branches<number>
+	searchTopSize?: number
 	prefix?: unknown
 	candidateFilter?: unknown
-	fusion?: { kind: 'rrf' }
+	fusion?: Fusion
 }
 
-let common = ['select', 'limit']
+let common = ['fields', 'limit']
+
+function resolve(schema: Schema, kind: Index['kind'], name?: string) {
+	if (name !== undefined) {
+		return name
+	}
+	let found: string | undefined
+	for (let [key, index] of schema.indexes) {
+		if (index.kind === kind) {
+			if (found !== undefined) {
+				throw new TypeError(`Specify index when several ${kind} indexes are declared`)
+			}
+			found = key
+		}
+	}
+	if (!found) {
+		throw new TypeError(`No ${kind} index declared`)
+	}
+	return found
+}
 
 function vectorScore(
 	schema: Schema,
@@ -30,7 +52,7 @@ function vectorScore(
 		throw new TypeError(`Unknown vector field "${field}"`)
 	}
 	let { fn, name, order } = metric(settings)
-	let target = params.add(vector(spec, input, name === 'cosine'))
+	let target = params.add(encodeVector(spec, input, name === 'cosine'))
 	return { expression: `Knn::${fn}(${quote(field)}, ${target})`, order }
 }
 
@@ -56,9 +78,9 @@ type Plan = {
 }
 
 function select(schema: Schema, params: Parameters, request: Common, plan: Plan) {
-	let fields = request.select === undefined ? schema.defaults : request.select
+	let fields = request.fields === undefined ? schema.defaults : request.fields
 	if (!Array.isArray(fields) || new Set(fields).size !== fields.length) {
-		throw new TypeError('select must contain unique field names')
+		throw new TypeError('fields must contain unique field names')
 	}
 	let names = [...fields] as string[]
 	let columns = ['`id`']
@@ -99,7 +121,8 @@ export function knn(schema: Schema, request: Common & Exact) {
 
 export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }) {
 	options(request, [...common, 'vector', 'index', 'searchTopSize', 'prefix'], 'ann')
-	let index = schema.index(request.index)
+	let name = resolve(schema, 'vector', request.index)
+	let index = schema.index(name)
 	if (index.kind !== 'vector') {
 		throw new TypeError('ann requires a vector index')
 	}
@@ -111,7 +134,7 @@ export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }
 		score: expression,
 		order: expression + ' ' + order,
 		conditions,
-		view: request.index,
+		view: name,
 		pragma: pragma(request.searchTopSize),
 	})
 }
@@ -121,7 +144,8 @@ export function fulltext(
 	request: Common & Text & { prefix?: unknown; filter?: unknown }
 ) {
 	options(request, [...common, 'text', 'index', 'prefix', 'filter'], 'fulltext')
-	let index = schema.index(request.index)
+	let name = resolve(schema, 'fulltext', request.index)
+	let index = schema.index(name)
 	if (index.kind !== 'fulltext') {
 		throw new TypeError('fulltext requires a full-text index')
 	}
@@ -138,57 +162,121 @@ export function fulltext(
 		score,
 		order: schema.scoreAlias + ' DESC',
 		conditions,
-		view: request.index,
+		view: name,
 	})
 }
 
-export function hybrid(schema: Schema, request: Common & Hybrid) {
-	options(request, [...common, 'text', 'vector', 'prefix', 'candidateFilter', 'fusion'], 'hybrid')
-	options(request.text, ['index', 'text', 'candidates'], 'text branch')
-	options(request.vector, ['index', 'vector', 'searchTopSize', 'candidates'], 'vector branch')
-	if (request.fusion !== undefined) {
-		options(request.fusion, ['kind'], 'fusion')
-		if (request.fusion.kind !== 'rrf') {
-			throw new TypeError('Only RRF fusion is supported')
+function compatible(a: Index, b: Index) {
+	let left = a.prefix ?? []
+	let right = b.prefix ?? []
+	return (
+		left.length === right.length &&
+		left.every((key) => {
+			return right.includes(key)
+		})
+	)
+}
+
+function pair(schema: Schema) {
+	let found: Branches<string> | undefined
+	for (let [text, a] of schema.indexes) {
+		if (a.kind !== 'fulltext') {
+			continue
+		}
+		for (let [vector, b] of schema.indexes) {
+			if (b.kind === 'vector' && compatible(a, b)) {
+				if (found) {
+					throw new TypeError(
+						'Specify indexes when several hybrid index pairs are compatible'
+					)
+				}
+				found = { text, vector }
+			}
 		}
 	}
-	let text = schema.index(request.text.index)
-	let semantic = schema.index(request.vector.index)
+	if (!found) {
+		throw new TypeError(
+			'hybrid requires full-text and vector indexes with the same prefix fields'
+		)
+	}
+	return found
+}
+
+function weights(fusion?: Fusion) {
+	if (fusion === undefined) {
+		return ''
+	}
+	options(fusion, ['kind', 'weights'], 'fusion')
+	if (fusion.kind !== 'rrf') {
+		throw new TypeError('Only RRF fusion is supported')
+	}
+	if (fusion.weights === undefined) {
+		return ''
+	}
+	options(fusion.weights, ['text', 'vector'], 'weights')
+	let { text, vector } = fusion.weights
+	if (
+		!Number.isFinite(text) ||
+		!Number.isFinite(vector) ||
+		text < 0 ||
+		vector < 0 ||
+		!(text || vector)
+	) {
+		throw new RangeError(
+			'Expected finite nonnegative weights with at least one positive weight'
+		)
+	}
+	return `, (${text}, ${vector}) AS Weights`
+}
+
+export function hybrid(schema: Schema, request: Common & Hybrid) {
+	options(
+		request,
+		[
+			...common,
+			'text',
+			'vector',
+			'indexes',
+			'candidates',
+			'searchTopSize',
+			'prefix',
+			'candidateFilter',
+			'fusion',
+		],
+		'hybrid'
+	)
+	let indexes = request.indexes === undefined ? pair(schema) : request.indexes
+	options(indexes, ['text', 'vector'], 'indexes')
+	let { text: lexical, vector: vectorName } = indexes
+	let text = schema.index(lexical)
+	let semantic = schema.index(vectorName)
 	if (text.kind !== 'fulltext' || semantic.kind !== 'vector') {
 		throw new TypeError('hybrid requires full-text and vector indexes')
 	}
-	let keys = text.prefix ?? []
-	let other = semantic.prefix ?? []
-	if (
-		keys.length !== other.length ||
-		keys.some((key) => {
-			return !other.includes(key)
-		})
-	) {
+	if (!compatible(text, semantic)) {
 		throw new TypeError('Both hybrid indexes must have the same prefix fields')
 	}
+	let keys = text.prefix ?? []
 	let params = new Parameters()
 	let conditions = prefix(schema, params, keys, request.prefix)
 	if (request.candidateFilter !== undefined) {
 		conditions.push(filter(schema, params, request.candidateFilter, [...keys, text.field]))
 	}
-	let relevance = textScore(text.field, request.text.text, params)
-	let { expression } = vectorScore(
-		schema,
-		params,
-		semantic.field,
-		request.vector.vector,
-		semantic
-	)
-	let lexicalCount = positive(request.text.candidates, 'text.candidates', 65536)
-	let vectorCount = positive(request.vector.candidates, 'vector.candidates', 65536)
-	// Indexes and Limits are literal tuples in YQL. Explicit pools allow LIMIT to be a parameter.
+	let relevance = textScore(text.field, request.text, params)
+	let { expression } = vectorScore(schema, params, semantic.field, request.vector, semantic)
+	let count = positive(request.limit, 'limit', 4096) * 10
+	let candidates =
+		request.candidates === undefined ? { text: count, vector: count } : request.candidates
+	options(candidates, ['text', 'vector'], 'candidates')
+	let lexicalCount = positive(candidates.text, 'candidates.text', 65536)
+	let vectorCount = positive(candidates.vector, 'candidates.vector', 65536)
+	// YQL requires literal tuples. Explicit pools allow LIMIT to be a parameter.
 	let order = `HybridRank(${relevance}, ${expression}, "rrf" AS Mode,
-  ("${request.text.index}", "${request.vector.index}") AS Indexes,
-  (${lexicalCount}, ${vectorCount}) AS Limits)`
+  ("${lexical}", "${vectorName}") AS Indexes,
+  (${lexicalCount}, ${vectorCount}) AS Limits${weights(request.fusion)})`
 	return select(schema, params, request, {
 		order,
 		conditions,
-		pragma: pragma(request.vector.searchTopSize),
+		pragma: pragma(request.searchTopSize),
 	})
 }

@@ -154,7 +154,7 @@ test('exact search filters before limiting and projects only selected fields', a
 				language: 'ru',
 				$or: [{ year: { gte: 2024 } }, { title: 'queries' }],
 			},
-			select: ['title', 'year'],
+			fields: ['title', 'year'],
 			limit: 2,
 		},
 		signal
@@ -228,7 +228,7 @@ test('keywords and score-like column names retain their meaning in exact cosine 
 			field: '_search_score',
 			vector: [0, 1],
 			similarity: 'cosine',
-			select: ['list', '_f0'],
+			fields: ['list', '_f0'],
 			limit: 2,
 		},
 		signal
@@ -264,7 +264,7 @@ test.runIf(main)(
 				index: 'lexical',
 				text: 'storage',
 				filter: { $and: [{ year: { gte: 2020 } }, { $not: { language: 'en' } }] },
-				select: ['title'],
+				fields: ['title'],
 				limit: 5,
 			},
 			signal
@@ -348,10 +348,12 @@ test.runIf(main)(
 
 		// Visit both leaves. The text and vector winners tie under RRF, so their order is unspecified.
 		let request = {
-			text: { index: 'lexical', text: 'storage', candidates: 1 },
-			vector: { index: 'semantic', vector: [1, 0, 0], candidates: 1, searchTopSize: 2 },
+			text: 'storage',
+			vector: [1, 0, 0],
+			candidates: { text: 1, vector: 1 },
+			searchTopSize: 2,
 			prefix: { language: 'ru' },
-			select: ['title'],
+			fields: ['title'],
 			limit: 2,
 		} as const
 		let hits = await collection.hybrid(request, signal)
@@ -362,6 +364,12 @@ test.runIf(main)(
 				{ id: 2n, fields: { title: 'queries' } },
 			])
 		)
+
+		let weighted = await collection.hybrid(
+			{ ...request, fusion: { kind: 'rrf', weights: { text: 1, vector: 2 } } },
+			signal
+		)
+		expect(weighted[0]?.id).toBe(2n)
 
 		// Document 3 satisfies the year predicate but was outside both one-document pools.
 		expect(

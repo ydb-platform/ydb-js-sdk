@@ -29,7 +29,7 @@ export type Index = {
 	| ({ kind: 'vector'; levels?: number; clusters?: number } & Metric)
 	| {
 			kind: 'fulltext'
-			ranking: 'bm25'
+			ranking?: 'bm25'
 			tokenizer?: 'standard'
 			lowercase?: boolean
 			stemming?: 'english' | 'russian'
@@ -113,7 +113,7 @@ type Prefix<F, I> = [PrefixKeys<I>] extends [never]
 	? { prefix?: never }
 	: { prefix: { [P in PrefixKeys<I> & keyof F]: Input<F[P]> } }
 export type Projection<F> = readonly (keyof F & string)[] | undefined
-type Options<S> = { limit: number; select?: S }
+type Options<S> = { limit: number; fields?: S }
 // A runtime list or a union-valued tuple slot can omit any one of its possible names.
 type SingleName<N, All = N> = N extends string ? ([All] extends [N] ? N : never) : never
 type FixedNames<S extends readonly string[]> = {
@@ -133,34 +133,51 @@ export type Knn<F, S> = {
 	[P in Names<F, VectorField>]: { field: P; vector: Input<F[P]>; filter?: Filter<F> } & Metric &
 		Options<S>
 }[Names<F, VectorField>]
+type IndexChoice<All, Name> = [Exclude<All, Name>] extends [never]
+	? { index?: Name }
+	: { index: Name }
+type Vectors<I> = Names<I, { kind: 'vector' }>
+type Texts<I> = Names<I, { kind: 'fulltext' }>
 type VectorQuery<F, I extends Indexes, N extends keyof I> = {
-	index: N
 	vector: Input<F[I[N]['field'] & keyof F]>
 	searchTopSize?: number
 }
 export type Ann<F, I extends Indexes, S> = {
-	[N in Names<I, { kind: 'vector' }>]: VectorQuery<F, I, N> & Prefix<F, I[N]> & Options<S>
-}[Names<I, { kind: 'vector' }>]
+	[N in Vectors<I>]: IndexChoice<Vectors<I>, N> &
+		VectorQuery<F, I, N> &
+		Prefix<F, I[N]> &
+		Options<S>
+}[Vectors<I>]
+type TextFilter<F, I extends Index> = Filter<Omit<F, (PrefixKeys<I> & string) | I['field']>>
 export type Fulltext<F, I extends Indexes, S> = {
-	[N in Names<I, { kind: 'fulltext' }>]: {
-		index: N
+	[N in Texts<I>]: IndexChoice<Texts<I>, N> & {
 		text: string
-		filter?: Filter<Omit<F, (PrefixKeys<I[N]> & string) | I[N]['field']>>
+		filter?: TextFilter<F, I[N]>
 	} & Prefix<F, I[N]> &
 		Options<S>
-}[Names<I, { kind: 'fulltext' }>]
-export type Hybrid<F, I extends Indexes, S> = {
-	[T in Names<I, { kind: 'fulltext' }>]: {
-		[V in Names<I, { kind: 'vector' }>]: [PrefixKeys<I[T]> | PrefixKeys<I[V]>] extends [
+}[Texts<I>]
+type Pairs<I> = {
+	[T in Texts<I>]: {
+		[V in Vectors<I>]: [PrefixKeys<I[T]> | PrefixKeys<I[V]>] extends [
 			PrefixKeys<I[T]> & PrefixKeys<I[V]>,
 		]
-			? {
-					text: { index: T; text: string; candidates: number }
-					vector: VectorQuery<F, I, V> & { candidates: number }
-					candidateFilter?: Filter<Omit<F, (PrefixKeys<I[T]> & string) | I[T]['field']>>
-					fusion?: { kind: 'rrf' }
-				} & Prefix<F, I[T]> &
-					Options<S>
+			? { text: T; vector: V }
 			: never
-	}[Names<I, { kind: 'vector' }>]
-}[Names<I, { kind: 'fulltext' }>]
+	}[Vectors<I>]
+}[Texts<I>]
+export type Branches<T> = { text: T; vector: T }
+export type Fusion = { kind: 'rrf'; weights?: Branches<number> }
+type HybridChoice<F, I extends Indexes, Pair = Pairs<I>> = Pair extends {
+	text: infer T extends keyof I
+	vector: infer V extends keyof I
+}
+	? ([Exclude<Pairs<I>, Pair>] extends [never] ? { indexes?: Pair } : { indexes: Pair }) &
+			Prefix<F, I[T]> &
+			VectorQuery<F, I, V> & { candidateFilter?: TextFilter<F, I[T]> }
+	: never
+export type Hybrid<F, I extends Indexes, S> = HybridChoice<F, I> &
+	Options<S> & {
+		text: string
+		candidates?: Branches<number>
+		fusion?: Fusion
+	}

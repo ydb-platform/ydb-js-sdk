@@ -96,13 +96,13 @@ test('filters reject ambiguous ranges, empty lists and accidental conditions on 
 })
 
 test('prefix bindings, projections and candidate budgets cannot accidentally widen a query', () => {
-	let text = { index: 'text', text: 'one', candidates: 15 }
-	let vector = { index: 'scoped', vector: query.vector, candidates: 30 }
+	let text = 'one'
+	let vector = query.vector
 	expect(() => {
-		hybrid(docs, { text, vector, limit: 10 })
+		hybrid(docs, { text, vector, indexes: { text: 'text', vector: 'scoped' }, limit: 10 })
 	}).toThrow(/same prefix/)
 	expect(() => {
-		hybrid(docs, { text, vector: { ...vector, index: 'global', candidates: 0 }, limit: 10 })
+		hybrid(docs, { text, vector, candidates: { text: 15, vector: 0 }, limit: 10 })
 	}).toThrow(/candidates/)
 	expect(() => {
 		fulltext(docs, { index: 'text', text: ' ', limit: 1 })
@@ -114,10 +114,10 @@ test('prefix bindings, projections and candidate budgets cannot accidentally wid
 		ann(docs, { index: 'scoped', vector: query.vector, limit: 1, prefix: { region: 'us' } })
 	}).toThrow(/prefix/)
 	expect(() => {
-		ann(docs, { index: 'global', vector: query.vector, limit: 1, select: ['year', 'year'] })
-	}).toThrow(/select/)
+		ann(docs, { index: 'global', vector: query.vector, limit: 1, fields: ['year', 'year'] })
+	}).toThrow(/fields/)
 	expect(() => {
-		knn(docs, { ...query, select: ['secret'] })
+		knn(docs, { ...query, fields: ['secret'] })
 	}).toThrow(/projection/)
 	let plan = ann(docs, { index: 'global', vector: query.vector, limit: 1 })
 	expect(plan.sql).toMatch(/ORDER BY Knn::InnerProductSimilarity.* DESC/)
@@ -195,4 +195,40 @@ test('packed integer and bit columns round-trip without treating a Uint8Array vi
 	expect(() => {
 		batch(schema, [{ ...row, unsigned: [256, 1] }])
 	}).toThrow(/unsigned/)
+})
+
+test('only unambiguous indexes can be omitted and hybrid budgets follow the requested limit', () => {
+	let request = { text: 'one', vector: query.vector, limit: 3 }
+	let plan = hybrid(docs, request)
+	expect(plan.sql).toContain('("text", "global") AS Indexes')
+	expect(plan.sql).toContain('(30, 30) AS Limits')
+	expect(fulltext(docs, { text: 'one', limit: 1 }).sql).toContain('VIEW `text`')
+	expect(() => {
+		ann(docs, { vector: query.vector, limit: 1 })
+	}).toThrow(/Specify index/)
+	let ambiguous = new Schema({
+		table: 'docs',
+		fields,
+		id: docs.id,
+		indexes: {
+			...Object.fromEntries(docs.indexes),
+			another: { kind: 'fulltext', field: 'language' },
+		},
+	})
+	expect(() => {
+		hybrid(ambiguous, request)
+	}).toThrow(/Specify indexes/)
+	let explicit = hybrid(ambiguous, {
+		...request,
+		indexes: { text: 'another', vector: 'global' },
+		candidates: { text: 10, vector: 15 },
+		fusion: { kind: 'rrf', weights: { text: 1, vector: 0.5 } },
+	})
+	expect(explicit.sql).toContain('("another", "global") AS Indexes')
+	expect(explicit.sql).toContain('(10, 15) AS Limits, (1, 0.5) AS Weights')
+	for (let text of [NaN, Infinity, -1, 0, '0) AS Weights' as unknown as number]) {
+		expect(() => {
+			hybrid(docs, { ...request, fusion: { kind: 'rrf', weights: { text, vector: 0 } } })
+		}).toThrow(/weights/)
+	}
 })
