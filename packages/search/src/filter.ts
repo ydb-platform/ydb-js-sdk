@@ -102,7 +102,6 @@ export function filter(
 			let type = schema.columns.get(name)
 			if (
 				!type ||
-				name === 'id' ||
 				schema.vectors.has(name) ||
 				base(type) instanceof JsonType ||
 				excluded.includes(name)

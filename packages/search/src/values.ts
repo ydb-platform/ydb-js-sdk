@@ -1,4 +1,6 @@
-import type { Type, Value } from '@ydbjs/value'
+import type { Value as WireValue } from '@ydbjs/api/value'
+import type { QueryPart } from '@ydbjs/query'
+import { type Type, type Value, fromYdb, toJs } from '@ydbjs/value'
 import { List, ListType } from '@ydbjs/value/list'
 import { Optional, OptionalType } from '@ydbjs/value/optional'
 import {
@@ -74,6 +76,11 @@ export function scalar(type: Type, input: unknown): Primitive {
 	}
 }
 
+// YDB computes sqrt(ll * rr) in Float32. Keep the product of any two
+// accepted squared norms in the normal range with room for rounding.
+export let minCosineSquaredNorm = 2 ** -62
+export let maxCosineSquaredNorm = 2 ** 63
+
 export function vector(field: VectorField, input: unknown, cosine: boolean) {
 	let Codec = field.vector
 	let packed: InstanceType<typeof Codec>
@@ -92,29 +99,31 @@ export function vector(field: VectorField, input: unknown, cosine: boolean) {
 		}
 		packed = new Codec(input as ArrayLike<number>)
 	}
-	let nonzero = false
 	let bytes = packed.value
 	if (packed instanceof Float32Vector) {
+		let squaredNorm = 0
 		let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 		for (let i = 0; i < packed.dimension; i++) {
 			let x = view.getFloat32(i * 4, true)
 			if (!Number.isFinite(x)) {
 				throw new RangeError(`Vector coordinate ${i} must be finite`)
 			}
-			if (x !== 0) {
-				nonzero = true
+			if (cosine) {
+				squaredNorm += x * x
 			}
+		}
+		if (cosine && (squaredNorm < minCosineSquaredNorm || squaredNorm > maxCosineSquaredNorm)) {
+			throw new RangeError(
+				'Cosine search requires a nonzero vector with a safe Float32 norm. Normalize the vector first.'
+			)
 		}
 	} else if (cosine) {
 		let end = bytes.length - (packed instanceof BitVector ? 2 : 1)
 		for (let i = 0; i < end; i++) {
 			if (bytes[i] !== 0) {
-				nonzero = true
-				break
+				return packed
 			}
 		}
-	}
-	if (cosine && !nonzero) {
 		throw new RangeError('Cosine search requires a nonzero vector')
 	}
 	return packed
@@ -207,6 +216,21 @@ export function batch(schema: Schema, records: readonly unknown[]) {
 		}
 	}
 	return result.value()
+}
+
+// The normal JS decoder collapses SQL NULL and a present JSON null into null.
+// Only projections with nullable JSON need the original wire values.
+export function decodePart(part: QueryPart<unknown[]>) {
+	for (let row of part.rows) {
+		for (let i = 0; i < row.length; i++) {
+			let value = fromYdb(row[i] as WireValue, part.columns[i]!.type!)
+			let native = toJs(value)
+			row[i] =
+				native === null && value instanceof Optional && value.item !== null
+					? new Json('null')
+					: native
+		}
+	}
 }
 
 export function decode(schema: Schema, names: readonly string[], row: unknown[], offset: number) {

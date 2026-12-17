@@ -190,6 +190,7 @@ export class Schema {
 	readonly columns = new Map<string, Type>()
 	readonly vectors = new Map<string, VectorField>()
 	readonly indexes = new Map<string, Index>()
+	readonly nullableJson = new Set<string>()
 	readonly cosine = new Set<string>()
 	readonly row: StructType
 	readonly idPosition: number
@@ -227,6 +228,9 @@ export class Schema {
 					!(type instanceof JsonType)
 				) {
 					throw new TypeError(`Unsupported field type for "${name}"`)
+				}
+				if (field instanceof OptionalType && type instanceof JsonType) {
+					this.nullableJson.add(name)
 				}
 				this.columns.set(name, field)
 				this.defaults.push(name)
