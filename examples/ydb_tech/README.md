@@ -4,9 +4,12 @@
 The `Examples (ydb_tech)` CI job builds and runs every registered example against
 this checkout and a local YDB instance.
 
-Run all examples from the repository root:
+Install the prerequisites listed in the [topic README](topic/README.md), then
+build and run all examples from the repository root:
 
 ```sh
+npm ci
+npm run build -- --filter='./examples/ydb_tech/**...'
 bash examples/ydb_tech/run.sh
 ```
 

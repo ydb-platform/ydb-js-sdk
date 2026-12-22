@@ -3,7 +3,9 @@
 This application is the source of the JavaScript and TypeScript snippets in the
 topic reference on ydb.tech. It uses workspace packages from this checkout.
 
-From the repository root, with a local YDB instance:
+Start a local YDB instance and install `lzop` for the LZOP example
+(`sudo apt-get install lzop` on Ubuntu). Run from the repository root with
+a Node.js version supported by this workspace:
 
 ```sh
 npm ci
@@ -15,7 +17,6 @@ npm start --workspace=@ydbjs/ydb-tech-topic
 The application checks management operations, codecs, acknowledgments, metadata,
 reader selectors and commit variants. It creates and removes uniquely named topics.
 
-The multi-topic reader selects distinct partition IDs because this SDK currently
-tracks reader sessions by partition ID across all topics.
-
-The LZOP codec example uses the `lzop` command for compression and decompression. Install it with `sudo apt-get install lzop` on Ubuntu. The custom codec example uses gzip under codec ID 10000.
+The multi-topic reader combines a partition list for the first topic, a maximum
+lag for the second and a start timestamp for the third. The custom codec uses
+gzip under codec ID 10000.
