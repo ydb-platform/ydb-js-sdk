@@ -107,7 +107,7 @@ async function initialize() {
 	)
 	checkOperation(response.operation)
 	createdTopics.push(initializationTopic)
-	// [BEGIN topic_init]
+	// [START topic_init]
 	let t = topic(driver)
 
 	await using reader = t.createReader({
@@ -126,7 +126,7 @@ async function initialize() {
 }
 
 async function createTopic() {
-	// [BEGIN topic_create]
+	// [START topic_create]
 	let topicService = driver.createClient(TopicServiceDefinition)
 	let response = await topicService.createTopic(
 		create(CreateTopicRequestSchema, {
@@ -144,7 +144,7 @@ async function createTopic() {
 }
 
 async function alterTopic() {
-	// [BEGIN topic_alter]
+	// [START topic_alter]
 	let topicService = driver.createClient(TopicServiceDefinition)
 	let response = await topicService.alterTopic(
 		create(AlterTopicRequestSchema, {
@@ -157,7 +157,7 @@ async function alterTopic() {
 }
 
 async function describeTopic() {
-	// [BEGIN topic_describe]
+	// [START topic_describe]
 	let topicService = driver.createClient(TopicServiceDefinition)
 	let response = await topicService.describeTopic(
 		create(DescribeTopicRequestSchema, {
@@ -169,7 +169,7 @@ async function describeTopic() {
 }
 
 async function dropTopic(path: string) {
-	// [BEGIN topic_drop]
+	// [START topic_drop]
 	let topicService = driver.createClient(TopicServiceDefinition)
 	let response = await topicService.dropTopic(
 		create(DropTopicRequestSchema, {
@@ -183,13 +183,13 @@ async function dropTopic(path: string) {
 async function write() {
 	console.log('Writing buffered message')
 	let producerName = defaultProducerName
-	// [BEGIN topic_start_writer]
+	// [START topic_start_writer]
 	await using writer = createTopicWriter(driver, {
 		topic: topicName,
 		producer: producerName,
 	})
 	// [END topic_start_writer]
-	// [BEGIN topic_write]
+	// [START topic_write]
 	// Writes a message to the internal buffer
 	writer.write(Buffer.from('Hello, world!', 'utf-8'))
 
@@ -205,7 +205,7 @@ async function writeMetadata() {
 	console.log('Writing metadata')
 	let producerName = defaultProducerName
 	await using writer = createTopicWriter(driver, { topic: topicName, producer: producerName })
-	// [BEGIN topic_write_metadata]
+	// [START topic_write_metadata]
 	writer.write(Buffer.from('Hello, world!', 'utf-8'), {
 		metadataItems: {
 			'meta-key': new TextEncoder().encode('meta-value'),
@@ -216,7 +216,7 @@ async function writeMetadata() {
 }
 
 async function writeAck(producerName: string) {
-	// [BEGIN topic_write_ack]
+	// [START topic_write_ack]
 	await using writer = createTopicWriter(driver, {
 		topic: topicName,
 		producer: producerName,
@@ -236,7 +236,7 @@ async function writeAck(producerName: string) {
 async function codecRaw() {
 	let producerName = defaultProducerName
 	let t = topicFactory
-	// [BEGIN topic_codec_raw]
+	// [START topic_codec_raw]
 	await using writer = t.createWriter({
 		topic: topicName,
 		producer: `${producerName}-raw`,
@@ -250,7 +250,7 @@ async function codecRaw() {
 async function codecGzip() {
 	let producerName = defaultProducerName
 	let t = topicFactory
-	// [BEGIN topic_codec_gzip]
+	// [START topic_codec_gzip]
 	await using writer = t.createWriter({
 		topic: topicName,
 		producer: `${producerName}-gzip`,
@@ -264,7 +264,7 @@ async function codecGzip() {
 async function codecLzop() {
 	let producerName = defaultProducerName
 	let t = topicFactory
-	// [BEGIN topic_codec_lzop]
+	// [START topic_codec_lzop]
 	await using writer = t.createWriter({
 		topic: topicName,
 		producer: `${producerName}-lzop`,
@@ -278,7 +278,7 @@ async function codecLzop() {
 async function codecCustom() {
 	let producerName = defaultProducerName
 	let t = topicFactory
-	// [BEGIN topic_codec_custom]
+	// [START topic_codec_custom]
 	await using writer = t.createWriter({
 		topic: topicName,
 		producer: `${producerName}-custom`,
@@ -291,7 +291,7 @@ async function codecCustom() {
 
 async function readScenario(consumerName: string) {
 	console.log('Reading', consumerName)
-	// [BEGIN topic_start_reader]
+	// [START topic_start_reader]
 	await using reader = createTopicReader(driver, {
 		topic: topicName,
 		consumer: consumerName,
@@ -299,19 +299,19 @@ async function readScenario(consumerName: string) {
 	// [END topic_start_reader]
 	bound(reader, 7)
 	if (consumerName === 'one') {
-		// [BEGIN topic_read_one]
+		// [START topic_read_one]
 		for await (let batch of reader.read()) {
 			for await (let _msg of batch) {
 			}
 		}
 		// [END topic_read_one]
 	} else if (consumerName === 'batch') {
-		// [BEGIN topic_read_batch]
+		// [START topic_read_batch]
 		for await (let _batch of reader.read()) {
 		}
 		// [END topic_read_batch]
 	} else if (consumerName === 'commit_one') {
-		// [BEGIN topic_read_commit]
+		// [START topic_read_commit]
 		for await (let batch of reader.read()) {
 			for (let msg of batch) {
 				await reader.commit(msg)
@@ -319,7 +319,7 @@ async function readScenario(consumerName: string) {
 		}
 		// [END topic_read_commit]
 	} else {
-		// [BEGIN topic_read_batch_commit]
+		// [START topic_read_batch_commit]
 		for await (let batch of reader.read()) {
 			await reader.commit(batch)
 		}
@@ -329,7 +329,7 @@ async function readScenario(consumerName: string) {
 
 async function selectPartitions(consumerName: string) {
 	console.log('Running selectPartitions')
-	// [BEGIN topic_reader_selectors_partitions]
+	// [START topic_reader_selectors_partitions]
 	await using reader = createTopicReader(driver, {
 		topic: {
 			path: topicPath,
@@ -344,7 +344,7 @@ async function selectPartitions(consumerName: string) {
 
 async function selectLag(consumerName: string) {
 	console.log('Running selectLag')
-	// [BEGIN topic_reader_selectors_lag]
+	// [START topic_reader_selectors_lag]
 	await using reader = createTopicReader(driver, {
 		topic: {
 			path: topicPath,
@@ -359,7 +359,7 @@ async function selectLag(consumerName: string) {
 
 async function selectFrom(consumerName: string) {
 	console.log('Running selectFrom')
-	// [BEGIN topic_reader_selectors_from]
+	// [START topic_reader_selectors_from]
 	await using reader = createTopicReader(driver, {
 		topic: {
 			path: topicPath,
@@ -374,7 +374,7 @@ async function selectFrom(consumerName: string) {
 
 async function selectMultiple(consumerName: string) {
 	console.log('Running selectMultiple')
-	// [BEGIN topic_reader_selectors_multiple]
+	// [START topic_reader_selectors_multiple]
 	await using reader = createTopicReader(driver, {
 		topic: [
 			{
@@ -400,7 +400,7 @@ async function selectMultiple(consumerName: string) {
 
 async function offset(consumerName: string) {
 	console.log('Running offset')
-	// [BEGIN topic_client_offset]
+	// [START topic_client_offset]
 	await using reader = createTopicReader(driver, {
 		topic: topicName,
 		consumer: consumerName,
