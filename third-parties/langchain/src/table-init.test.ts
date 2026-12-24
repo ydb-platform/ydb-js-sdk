@@ -15,6 +15,7 @@ function fixture(execute: (statement: Statement) => void | Promise<void>) {
 	let client = {
 		driver: { async ready() {} },
 		retrySession: (
+			_options: unknown,
 			callback: (session: { execute: (text: string) => Promise<void> }) => Promise<unknown>
 		) =>
 			callback({
@@ -117,4 +118,27 @@ test('keeps an uncertain explicit drop visible to later writes', async () => {
 	await add('restored')
 	expect(calls).toEqual(['DROP', 'CREATE', 'UPSERT', 'DROP', 'DROP', 'CREATE', 'UPSERT'])
 	await store.close()
+})
+
+test('cancelling an explicit drop before CREATE finishes leaves the table usable', async (tc) => {
+	let events = new EventEmitter()
+	let entered = once(events, 'creating', { signal: tc.signal })
+	let release = once(events, 'release', { signal: tc.signal })
+	let { store, calls, add } = fixture(async (statement) => {
+		if (statement === 'CREATE') {
+			events.emit('creating')
+			await release
+		}
+	})
+	let first = add('first')
+	await entered
+	let controller = new AbortController()
+	let dropping = store.drop({ signal: controller.signal })
+	controller.abort()
+	await expect(dropping).rejects.toBe(controller.signal.reason)
+	events.emit('release')
+	await first
+	await add('second')
+	await store.close()
+	expect(calls).toEqual(['DROP', 'CREATE', 'UPSERT', 'UPSERT'])
 })
