@@ -66,7 +66,7 @@ try {
 		await products.withTransaction(tx).upsert([nextModel])
 	})
 
-	let [discounted] = await products.get(['m1'], signal)
+	let [discounted] = await products.get(['m1'], { fields: ['price'] }, signal)
 	assert.equal(discounted?.price, 120)
 
 	let vector = [1, 0, 0]
@@ -154,6 +154,31 @@ try {
 	}
 
 	console.log('Similar headphones', nearby)
+
+	let speakers = { category: 'speakers' }
+	let previous = await products.replaceWhere(
+		{
+			filter: speakers,
+			records: [
+				{
+					id: 's1',
+					name: 'Bookshelf',
+					category: 'speakers',
+					price: 100,
+					embedding: [0, 1, 0],
+				},
+			],
+			maxRows: 10,
+		},
+		signal
+	)
+
+	assert.equal(previous, 2)
+
+	await products.patch('s1', { price: 90 }, signal)
+	assert.equal(await products.count({ filter: speakers }, signal), 1n)
+
+	assert.equal(await products.deleteWhere({ filter: speakers, maxRows: 1 }, signal), 1)
 } finally {
 	await sql`DROP TABLE ${sql.identifier(table)}`.signal(AbortSignal.timeout(15_000))
 }

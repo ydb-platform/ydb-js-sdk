@@ -106,7 +106,7 @@ export function base(type: Type): Scalar {
 	return (type instanceof OptionalType ? type.itemType : type) as Scalar
 }
 
-function keyType(type: unknown): type is Key {
+export function keyType(type: unknown): type is Key {
 	return (
 		type instanceof Uint64Type ||
 		type instanceof TextType ||
@@ -313,6 +313,22 @@ export class Schema {
 		let columns = this.row.names.map(quote).join(', ')
 		this.upsertSql = `UPSERT INTO ${quote(this.table)} (${columns})
 			SELECT ${columns} FROM AS_TABLE($rows)`
+	}
+
+	projection(fields: readonly string[]) {
+		if (!Array.isArray(fields) || new Set(fields).size !== fields.length) {
+			throw new TypeError('fields must contain unique field names')
+		}
+
+		let names = [...fields] as string[]
+
+		for (let name of names) {
+			if (!this.columns.has(name) || name === 'id') {
+				throw new TypeError(`Unknown projection field "${name}" (id is always returned)`)
+			}
+		}
+
+		return names
 	}
 
 	index(name: string) {

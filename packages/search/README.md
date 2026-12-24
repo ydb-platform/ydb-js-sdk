@@ -117,7 +117,7 @@ export function bindArticles(collection: typeof docs, tx: TX) {
 }
 ```
 
-The inferred return type is a public `SearchRecords` handle with `get`, `upsert` and `delete` for that transaction attempt.
+The inferred return type is a public `SearchRecords` handle for record operations in that transaction attempt.
 
 ## Provision a new table
 
@@ -177,9 +177,44 @@ Pass the same signal to producers that perform their own I/O.
 For a large [knowledge base](../../examples/search/src/knowledge.ts), feed pages from an async generator into `import` to avoid loading the entire corpus into memory.
 The import waits for each batch acknowledgement before continuing. Disposing the collection can stop the import while other application queries keep using the same pool.
 
+### Read and change groups
+
+```ts
+let titles = await docs.get([1n, 2n], { fields: ['title'] }, signal)
+let total = await docs.count({ filter: { language: 'en' } }, signal)
+await docs.patch(1n, { title: 'Updated guide' }, signal)
+```
+
+`get` returns flat rows and always includes the ID. Without `fields` it reads all columns including vectors. `count(signal)` counts the whole collection and returns a bigint. `patch` changes the supplied columns of an existing row only. An absent key stays absent. Use explicit null to clear a nullable field. The primary key is immutable.
+
+To refresh passages, declare a required source column and use one replacement per source. Compute embeddings before calling the method.
+
+```ts
+let previous = await passages.replaceWhere(
+  {
+    filter: { source: 'manual-42' },
+    records: nextPassages,
+    maxRows: 100,
+  },
+  signal
+)
+
+let removed = await passages.deleteWhere(
+  {
+    filter: { source: 'retired-manual' },
+    maxRows: 100,
+  },
+  signal
+)
+```
+
+Both methods return the number of previously matching rows. Each reads at most `maxRows + 1` keys and writes in the same serializable transaction. A scan can still examine many rows. Set `maxRows` from 1 to 4,096. Exceeding the budget fails the entire operation. For replacement the budget covers the union of old and new IDs.
+`deleteWhere` requires a nonempty scalar filter. `replaceWhere` accepts equality on one or more required string, integer or boolean fields other than the ID. Each incoming record must match all of them. Existing IDs outside the group are rejected. Supply one nonempty complete batch. Use `deleteWhere` to remove a group entirely.
+Scope all operations in trusted code. A filter may still match the whole table. After a lost commit response inspect the group before deciding whether to retry.
+
 ## Combine search records and application SQL
 
-Pass the transaction tag from `sql.begin()` to `docs.withTransaction(tx)` for `get`, `delete` and `upsert`.
+Pass the transaction tag from `sql.begin()` to `docs.withTransaction(tx)` for `get`, `count`, `patch`, `delete`, `upsert`, `deleteWhere` and `replaceWhere`.
 The [catalog example](../../examples/search/src/catalog.ts) updates a price and adds a product in the same transaction.
 The migration builds a vector index under a staging name, renames it with SQL and validates the resulting schema.
 A query using `VIEW` selects candidates by cosine similarity, then `knn` reranks those IDs by Euclidean distance.

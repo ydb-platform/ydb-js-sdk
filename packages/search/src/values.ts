@@ -145,6 +145,25 @@ export function vector(field: VectorField, input: unknown, cosine: boolean) {
 	return packed
 }
 
+export function encodeField(schema: Schema, name: string, type: Type, value: unknown): Value {
+	let field = schema.vectors.get(name)
+
+	try {
+		if (field) {
+			return vector(field, value, schema.cosine.has(name))
+		} else if (type instanceof OptionalType) {
+			return new Optional(value === null ? null : scalar(type.itemType, value), type.itemType)
+		} else {
+			return scalar(type, value)
+		}
+	} catch (cause) {
+		throw new TypeError(
+			`Invalid field "${name}": ${cause instanceof Error ? cause.message : 'invalid value'}`,
+			{ cause }
+		)
+	}
+}
+
 export function encodeRow(schema: Schema, input: unknown) {
 	object(input, 'record')
 
@@ -161,26 +180,7 @@ export function encodeRow(schema: Schema, input: unknown) {
 			throw new TypeError(`Missing field "${name}"`)
 		}
 
-		let value = input[name]
-		let field = schema.vectors.get(name)
-
-		try {
-			if (field) {
-				result[name] = vector(field, value, schema.cosine.has(name))
-			} else if (type instanceof OptionalType) {
-				result[name] = new Optional(
-					value === null ? null : scalar(type.itemType, value),
-					type.itemType
-				)
-			} else {
-				result[name] = scalar(type, value)
-			}
-		} catch (cause) {
-			throw new TypeError(
-				`Invalid field "${name}": ${cause instanceof Error ? cause.message : 'invalid value'}`,
-				{ cause }
-			)
-		}
+		result[name] = encodeField(schema, name, type, input[name])
 	}
 
 	return new Struct(result, schema.row)
@@ -227,7 +227,7 @@ export class Batch {
 
 		let id = (row.items[this.#schema.idPosition] as Primitive).value
 		if (this.#ids.has(id)) {
-			throw new TypeError('Duplicate id in upsert batch')
+			throw new TypeError('Duplicate id in record batch')
 		}
 
 		this.#ids.add(id)

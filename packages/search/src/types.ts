@@ -132,6 +132,12 @@ export type Filter<F> = {
 	$not?: Filter<F>
 }
 
+export type NonEmpty<T> = { [P in keyof T]-?: Required<Pick<T, P>> & Partial<Omit<T, P>> }[keyof T]
+export type Patch<F> = NonEmpty<{ [P in keyof F]: Input<F[P]> }> & { id?: never }
+export type Group<F> = NonEmpty<{ [P in IndexKeys<F>]: Input<F[P]> }> & {
+	[P in Exclude<keyof F, IndexKeys<F>>]?: never
+}
+
 type PrefixKeys<I> = I extends { prefix: readonly (infer N)[] } ? N : never
 type Prefix<F, I> = [PrefixKeys<I>] extends [never]
 	? { prefix?: never }
@@ -146,7 +152,7 @@ type FixedNames<S extends readonly string[]> = {
 	[I in keyof S]: I extends `${number}` ? SingleName<S[I]> : never
 }[number]
 
-type SelectedFields<F, S> = S extends readonly string[]
+export type SelectedFields<F, S> = S extends readonly string[]
 	? { [P in FixedNames<S> & keyof F]: Native<F[P]> } & {
 			[P in Exclude<S[number], FixedNames<S>> & keyof F]?: Native<F[P]>
 		}

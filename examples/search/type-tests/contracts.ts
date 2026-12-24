@@ -146,6 +146,40 @@ await articles.createIndex('semantic', signal)
 await articles.upsert([row], signal)
 await articles.withTransaction(tx).delete([42n])
 
+let [summary] = await articles.get([42n], { fields: ['title', 'author'] }, signal)
+
+if (summary) {
+	let value: string = summary.title
+	void value
+
+	// @ts-expect-error Lookup did not load the vector.
+	void summary.embedding
+}
+
+let scoped = articles.withTransaction(tx)
+let total: bigint = await scoped.count({ filter: { year: { gte: 2024 } } }, signal)
+void total
+
+await scoped.patch(42n, { author: null }, signal)
+await scoped.replaceWhere({ filter: { language: 'en' }, records: [row], maxRows: 20 }, signal)
+await scoped.deleteWhere({ filter: { id: { in: [42n] } }, maxRows: 1 }, signal)
+
+// @ts-expect-error No empty patches.
+await articles.patch(42n, {})
+// @ts-expect-error Cannot patch a primary key.
+await articles.patch(42n, { id: 44n, year: 2026 })
+
+// @ts-expect-error Projection must name an existing column.
+await articles.get([42n], { fields: ['missing'] })
+
+// @ts-expect-error Deletion requires a row budget.
+await articles.deleteWhere({ filter: { year: 2020 } })
+
+// @ts-expect-error Group replacement needs equality on a required key-like column.
+await articles.replaceWhere({ filter: { year: { gt: 2020 } }, records: [row], maxRows: 2 })
+// @ts-expect-error Group replacement must be scoped.
+await articles.replaceWhere({ filter: {}, records: [row], maxRows: 2 })
+
 let [record] = await articles.get([42n], signal)
 
 if (record) {

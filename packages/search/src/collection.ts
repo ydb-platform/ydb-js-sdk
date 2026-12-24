@@ -12,6 +12,8 @@ import { inQueryScope, queryClientOf, transactionOf } from '@ydbjs/query/interop
 import { List, ListType } from '@ydbjs/value/list'
 
 import pkg from '../package.json' with { type: 'json' }
+import { Parameters as Bindings, filter } from './filter.js'
+import { groupWrite, patchStatement } from './records.js'
 import { Schema, options, positive, quote } from './schema.js'
 import { ann, fulltext, hybrid, knn } from './search.js'
 import type {
@@ -19,17 +21,22 @@ import type {
 	CollectionDefinition,
 	Definition,
 	Fields,
+	Filter,
 	Fulltext,
+	Group,
 	Hit,
 	Hybrid,
 	Indexes,
 	Input,
 	Key,
 	Knn,
+	NonEmpty,
+	Patch,
 	Projection,
 	RecordInput,
 	Row,
 	ScoredHit,
+	SelectedFields,
 } from './types.js'
 import { describeCollection, describeTable, validateDescription } from './validate.js'
 import { Batch, batch, decode, decodePart, encodeRow, scalar } from './values.js'
@@ -52,12 +59,16 @@ type Run = <T>(
 
 export type SearchRecords<K extends Key, F extends Fields> = Pick<
 	Documents<K, F>,
-	'get' | 'upsert' | 'delete'
+	'get' | 'upsert' | 'delete' | 'count' | 'patch' | 'deleteWhere' | 'replaceWhere'
 >
 
-export type InferRow<C extends SearchRecords<Key, Fields>> = Awaited<ReturnType<C['get']>>[number]
-export type InferInput<C extends SearchRecords<Key, Fields>> = Parameters<C['upsert']>[0][number]
-export type InferId<C extends SearchRecords<Key, Fields>> = InferRow<C>['id']
+type RecordReader = Pick<SearchRecords<Key, Fields>, 'get'>
+
+export type InferRow<C extends RecordReader> = Awaited<ReturnType<C['get']>>[number]
+export type InferInput<C extends Pick<SearchRecords<Key, Fields>, 'upsert'>> = Parameters<
+	C['upsert']
+>[0][number]
+export type InferId<C extends RecordReader> = InferRow<C>['id']
 
 class Documents<K extends Key, F extends Fields> {
 	#schema: Schema
@@ -140,9 +151,119 @@ class Documents<K extends Key, F extends Fields> {
 		})
 	}
 
-	/** Return found records in first-requested order, skipping duplicate and missing IDs. */
-	get(ids: readonly Input<K>[], signal?: AbortSignal): Promise<Row<K, F>[]> {
+	count(signal?: AbortSignal): Promise<bigint>
+	count(settings: { filter: Filter<F & { id: K }> }, signal?: AbortSignal): Promise<bigint>
+	count(settings?: { filter: unknown } | AbortSignal, signal?: AbortSignal): Promise<bigint> {
+		return this.#run(settings instanceof AbortSignal ? settings : signal, async (operation) => {
+			let params = new Bindings()
+			let where = ''
+
+			if (settings instanceof AbortSignal && signal !== undefined) {
+				throw new TypeError('Provide only one count signal')
+			}
+
+			if (settings !== undefined && !(settings instanceof AbortSignal)) {
+				options(settings, ['filter'], 'count')
+				where = ' WHERE ' + filter(this.#schema, params, settings.filter)
+			}
+
+			let sql = `SELECT COUNT(*) FROM ${quote(this.#schema.table)}${where}`
+
+			return this.#execute(operation, true, async (executor) => {
+				let {
+					resultSets: [result],
+				} = await executor.execute<[[bigint]]>(sql, params.values, {
+					signal: operation,
+					rowMode: 'array',
+				})
+
+				let count = result?.rows[0]?.[0]
+
+				if (
+					!result ||
+					result.truncated ||
+					result.rows.length !== 1 ||
+					typeof count !== 'bigint' ||
+					count < 0n
+				) {
+					throw new Error('Invalid count result from YDB')
+				}
+
+				return count
+			})
+		})
+	}
+
+	/** Update only the supplied fields. Missing IDs stay absent. */
+	patch(id: Input<K>, changes: Patch<F>, signal?: AbortSignal): Promise<void> {
 		return this.#run(signal, async (operation) => {
+			let { sql, parameters } = patchStatement(this.#schema, id, changes)
+
+			await this.#execute(operation, false, (executor) => {
+				return executor.execute(
+					sql,
+					parameters,
+					this.#tx ? { signal: operation } : { isolation: 'serializableReadWrite' }
+				)
+			})
+		})
+	}
+
+	/** Reject the entire operation when more than maxRows match. */
+	deleteWhere(
+		request: { filter: NonEmpty<Filter<F & { id: K }>>; maxRows: number },
+		signal?: AbortSignal
+	): Promise<number> {
+		return this.#run(signal, (operation) => {
+			let write = groupWrite(this.#schema, request, 'delete')
+
+			return this.#tx
+				? write(this.#tx, operation)
+				: this.#client.retryTransaction({ signal: operation }, write)
+		})
+	}
+
+	/** Replace one equality group without claiming IDs that belong to other groups. */
+	replaceWhere(
+		request: { filter: Group<F>; records: readonly RecordInput<K, F>[]; maxRows: number },
+		signal?: AbortSignal
+	): Promise<number> {
+		return this.#run(signal, (operation) => {
+			let write = groupWrite(this.#schema, request, 'replace')
+
+			return this.#tx
+				? write(this.#tx, operation)
+				: this.#client.retryTransaction({ signal: operation }, write)
+		})
+	}
+
+	/** Return found records in first-requested order, skipping duplicate and missing IDs. */
+	get<const S extends readonly (keyof F & string)[]>(
+		ids: readonly Input<K>[],
+		settings: { fields: S },
+		signal?: AbortSignal
+	): Promise<({ id: Row<K, F>['id'] } & SelectedFields<F, S>)[]>
+	get(ids: readonly Input<K>[], signal?: AbortSignal): Promise<Row<K, F>[]>
+	get(
+		ids: readonly Input<K>[],
+		settings?: { fields: readonly string[] } | AbortSignal,
+		signal?: AbortSignal
+	): Promise<unknown[]> {
+		return this.#run(settings instanceof AbortSignal ? settings : signal, async (operation) => {
+			let schema = this.#schema
+
+			if (settings instanceof AbortSignal && signal !== undefined) {
+				throw new TypeError('Provide only one lookup signal')
+			}
+
+			let names: string[]
+			if (settings !== undefined && !(settings instanceof AbortSignal)) {
+				options(settings, ['fields'], 'get')
+				names = ['id', ...schema.projection(settings.fields)]
+			} else {
+				names = [...schema.columns.keys()]
+			}
+
 			if (!Array.isArray(ids)) {
 				throw new TypeError('Expected an array of IDs')
 			}
@@ -153,7 +274,6 @@ class Documents<K extends Key, F extends Fields> {
 
 			positive(ids.length, 'Number of IDs', 4096)
 
-			let schema = this.#schema
 			let unique = new Map<unknown, ReturnType<typeof scalar>>()
 
 			for (let id of ids) {
@@ -162,12 +282,15 @@ class Documents<K extends Key, F extends Fields> {
 			}
 
 			let keys = new List([...unique.values()], new ListType(schema.id))
-			let names = [...schema.columns.keys()]
 			let sql = `SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
 
 			let found = await this.#execute(operation, true, async (executor) => {
 				let rows = new Map<unknown, Row<K, F>>()
-				let raw = schema.nullableJson.size > 0
+				let raw =
+					schema.nullableJson.size > 0 &&
+					names.some((name) => {
+						return schema.nullableJson.has(name)
+					})
 
 				let stream = executor.stream<unknown[]>(
 					sql,
@@ -420,7 +543,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		)
 	}
 
-	/** Bind get, upsert and delete to this attempt. Only the caller commits or retries. */
+	/** Bind record operations to this attempt. Only the caller commits or retries. */
 	withTransaction(handle: TX | Transaction): SearchRecords<K, F> {
 		let tx = typeof handle === 'function' ? transactionOf(handle) : handle
 

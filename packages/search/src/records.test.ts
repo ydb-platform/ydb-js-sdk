@@ -1,0 +1,205 @@
+import { create } from '@bufbuild/protobuf'
+import { expect, test } from 'vitest'
+import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
+import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
+import { query } from '@ydbjs/query'
+import { Bool, BoolType, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
+
+import { startClientServer, statusPart } from '../../query/src/client.fixtures.ts'
+import { SearchCollection } from './index.ts'
+
+let definition = {
+	table: 'passages',
+	id: new Uint64Type(),
+	fields: { source: new Utf8Type(), body: new Utf8Type() },
+}
+
+let first = { id: 1n, source: 'docs', body: 'first' }
+let replacement = { filter: { source: 'docs' }, records: [first], maxRows: 2 }
+
+function match(ids: bigint[], inside = true) {
+	return create(ExecuteQueryResponsePartSchema, {
+		status: Status.SUCCESS,
+		resultSet: {
+			columns: [
+				{ name: 'id', type: new Uint64Type().encode() },
+				{ name: 'matchesGroup', type: new BoolType().encode() },
+			],
+			rows: ids.map((id) => {
+				return { items: [new Uint64(id).encode(), new Bool(inside).encode()] }
+			}),
+		},
+	})
+}
+
+test('invalid projections, patches and group operations never acquire a session', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, definition)
+
+	await expect(docs.get([1n], { fields: ['source', 'source'] })).rejects.toThrow(/unique/)
+
+	// @ts-expect-error A JavaScript caller can send an empty patch.
+	await expect(docs.patch(1n, {})).rejects.toThrow(/at least one/)
+	// @ts-expect-error The key is immutable.
+	await expect(docs.patch(1n, { id: 5n })).rejects.toThrow(/patch field/)
+
+	// @ts-expect-error Deletion requires at least one filter term.
+	await expect(docs.deleteWhere({ filter: {}, maxRows: 4 })).rejects.toThrow(/empty/)
+	await expect(docs.deleteWhere({ filter: { source: 'docs' }, maxRows: 4097 })).rejects.toThrow(
+		/maxRows/
+	)
+
+	await expect(docs.replaceWhere({ ...replacement, records: [] })).rejects.toThrow(/deleteWhere/)
+	await expect(docs.replaceWhere({ ...replacement, records: [first, first] })).rejects.toThrow(
+		/Duplicate/
+	)
+
+	await expect(
+		docs.replaceWhere({ ...replacement, filter: { source: 'other' } })
+	).rejects.toThrow(/not match/)
+	// @ts-expect-error Replacement requires a nonempty scope.
+	await expect(docs.replaceWhere({ ...replacement, filter: {} })).rejects.toThrow(/non-empty/)
+	await expect(
+		// @ts-expect-error Comparison operators are only accepted for count and deleteWhere.
+		docs.replaceWhere({ ...replacement, filter: { source: { ne: 'docs' } } })
+	).rejects.toThrow(/string/i)
+
+	expect(server.createCount).toBe(0)
+})
+
+test('incomplete reads and out-of-scope keys stop the transaction before any write', async ({
+	signal,
+}) => {
+	let truncated = match([1n])
+	truncated.resultSet!.truncated = true
+	let replies = [truncated, match([1n, 2n, 3n]), match([1n], false), match([2n, 3n])]
+
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield replies.shift()!
+		},
+	})
+
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, definition)
+
+	await expect(docs.replaceWhere(replacement, signal)).rejects.toThrow(/Incomplete/)
+	await expect(
+		docs.deleteWhere({ filter: replacement.filter, maxRows: 2 }, signal)
+	).rejects.toThrow(/maxRows/)
+	await expect(docs.replaceWhere(replacement, signal)).rejects.toThrow(/another group/)
+	await expect(docs.replaceWhere(replacement, signal)).rejects.toThrow(/distinct IDs/)
+
+	expect(server.executions).toHaveLength(4)
+	expect(server.rollbacks).toHaveLength(4)
+	expect(server.commits).toHaveLength(0)
+})
+
+test('replacement snapshots the batch and re-reads stale IDs on transaction replay', async ({
+	signal,
+}) => {
+	let attempts = 0
+	let input = { ...first }
+
+	using server = await startClientServer({
+		async *executeQuery(req) {
+			if (req.parameters['$rows']) {
+				yield statusPart(attempts === 1 ? Status.ABORTED : Status.SUCCESS)
+			} else {
+				input.body = 'later'
+				attempts++
+				yield match([1n, BigInt(attempts + 1)])
+			}
+		},
+	})
+
+	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
+	await using docs = new SearchCollection(sql, definition)
+
+	expect(await docs.replaceWhere({ ...replacement, records: [input] }, signal)).toBe(2)
+	expect(server.begins).toHaveLength(2)
+	expect(server.commits).toHaveLength(1)
+
+	for (let i of [1, 3]) {
+		let write = server.executions[i]!
+		expect(write.query.value).toMatchObject({
+			text: expect.stringMatching(/^UPSERT INTO .*; DELETE FROM /s),
+		})
+
+		expect(write.txControl?.txSelector).toEqual(server.executions[i - 1]!.txControl?.txSelector)
+
+		expect(
+			write.parameters['$ids']!.value!.items.map((item) => {
+				return item.value.value
+			})
+		).toEqual([i === 1 ? 2n : 3n])
+
+		expect(
+			write.parameters['$rows']!.value!.items[0]!.items.map((item) => {
+				return item.value.value
+			})
+		).toContain('first')
+	}
+})
+
+test('count preserves Uint64 values and rejects truncated results', async ({ signal }) => {
+	let n = 2n ** 63n + 7n
+	let call = 0
+
+	using server = await startClientServer({
+		async *executeQuery() {
+			let result = match([n])
+			result.resultSet!.columns.pop()
+			result.resultSet!.rows[0]!.items.pop()
+			result.resultSet!.truncated = ++call === 2
+			yield result
+		},
+	})
+
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, definition)
+
+	expect(await docs.count({ filter: { source: 'private input' } }, signal)).toBe(n)
+	expect(server.executions[0]!.query.value).not.toMatchObject({
+		text: expect.stringContaining('private input'),
+	})
+
+	await expect(docs.count(signal)).rejects.toThrow(/Invalid count/)
+})
+
+test('projection and patch share the caller transaction and do not read unselected columns', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery(request) {
+			if (request.parameters['$ids']) {
+				let result = match([1n])
+				result.resultSet!.columns.pop()
+				result.resultSet!.rows[0]!.items.pop()
+				yield result
+			} else {
+				yield statusPart(Status.SUCCESS)
+			}
+		},
+	})
+
+	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
+	await using docs = new SearchCollection(sql, definition)
+
+	await sql.begin({ signal }, async (tx) => {
+		let records = docs.withTransaction(tx)
+
+		await records.patch(1n, { body: 'private text' })
+		expect(await records.get([1n], { fields: [] })).toEqual([{ id: 1n }])
+	})
+
+	expect(server.executions[0]!.query.value).not.toMatchObject({
+		text: expect.stringContaining('private text'),
+	})
+	expect(server.executions[1]!.query.value).not.toMatchObject({
+		text: expect.stringContaining('body'),
+	})
+
+	expect(server.commits).toHaveLength(1)
+})

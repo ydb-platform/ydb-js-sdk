@@ -129,6 +129,75 @@ test('get and search preserve JSON null and SQL NULL through a full replacement'
 	expect(hits[2]!.score).toBe(2)
 })
 
+test('group writes preserve other sources and roll back with the caller', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	await using docs = new SearchCollection(sql, {
+		table,
+		id: new Uint64Type(),
+		fields: { ...fields, author: new OptionalType(new Utf8Type()) },
+	})
+	await docs.create(signal)
+
+	let rows = articles.map((row) => {
+		return { ...row, author: 'Ada' }
+	})
+	await docs.upsert(rows, signal)
+	expect(await docs.count(signal)).toBe(5n)
+
+	let filter = { language: 'ru' }
+	expect(await docs.count({ filter }, signal)).toBe(3n)
+	await expect(docs.deleteWhere({ filter, maxRows: 2 }, signal)).rejects.toThrow(/maxRows/)
+
+	let keep = { ...rows[0]!, title: 'updated' }
+	let add = { ...keep, id: 6n, title: 'new' }
+
+	await expect(
+		docs.replaceWhere({ filter, maxRows: 5, records: [{ ...add, id: 4n }] }, signal)
+	).rejects.toThrow(/another group/)
+	expect(await docs.count(signal)).toBe(5n)
+
+	expect(await docs.replaceWhere({ filter, maxRows: 4, records: [keep, add] }, signal)).toBe(3)
+	expect(await docs.get([6n, 1n, 6n, 3n, 4n], { fields: ['title'] }, signal)).toEqual([
+		{ id: 6n, title: 'new' },
+		{ id: 1n, title: 'updated' },
+		{ id: 4n, title: rows[3]!.title },
+	])
+
+	await docs.patch(6n, { author: null, year: 2031 }, signal)
+	await docs.patch(100n, { year: 2031 }, signal)
+
+	expect(await docs.get([6n, 100n], signal)).toEqual([
+		{ ...add, year: 2031, author: null, embedding: Float32Array.from(add.embedding) },
+	])
+
+	let rollback = new Error('rollback')
+
+	await expect(
+		sql.begin({ signal }, async (tx) => {
+			let records = docs.withTransaction(tx)
+			await records.patch(1n, { year: 2030 })
+
+			expect(
+				await records.deleteWhere({
+					filter: { language: 'ru', year: { gte: 2030 } },
+					maxRows: 2,
+				})
+			).toBe(2)
+			expect(await records.count()).toBe(2n)
+
+			throw rollback
+		})
+	).rejects.toMatchObject({ cause: rollback })
+
+	expect(await docs.count(signal)).toBe(4n)
+
+	expect(await docs.deleteWhere({ filter, maxRows: 2 }, signal)).toBe(2)
+	expect(await docs.deleteWhere({ filter, maxRows: 2 }, signal)).toBe(0)
+	expect(await docs.count(signal)).toBe(2n)
+})
+
 test('transaction reads its own writes and the outer rollback discards them', async ({
 	db: { sql, table },
 	signal,
