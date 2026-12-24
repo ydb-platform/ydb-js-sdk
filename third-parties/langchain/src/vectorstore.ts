@@ -382,7 +382,7 @@ class YDBVectorStoreRetriever<T extends YDBVectorStore> extends VectorStoreRetri
 export class YDBVectorStore extends VectorStore {
 	declare FilterType: YDBFilter
 
-	#connection: QueryClientHandle
+	#instance: QueryClientHandle
 	#initialization: TableInitialization | undefined
 	#pendingDrop: Promise<void> | undefined
 
@@ -444,7 +444,7 @@ export class YDBVectorStore extends VectorStore {
 		this.#dropExistingTable = config.dropExistingTable ?? false
 
 		try {
-			this.#connection = acquireQueryClient(config)
+			this.#instance = acquireQueryClient(config)
 		} catch (error) {
 			if (error instanceof QueryClientSourceError) {
 				throw new YDBVectorStoreConfigError(error.message)
@@ -453,7 +453,7 @@ export class YDBVectorStore extends VectorStore {
 		}
 
 		// A borrowed driver can be from a different installed copy of core.
-		this.#connection.client.driver[kRegisterLibrary]?.('@ydbjs/langchain', pkg.version)
+		this.#instance.client.driver[kRegisterLibrary]?.('@ydbjs/langchain', pkg.version)
 	}
 
 	// Similarity strategies sort highest-first; distance strategies lowest-first.
@@ -479,7 +479,7 @@ export class YDBVectorStore extends VectorStore {
 	#run<T>(options: Abortable, action: (operation: Abortable) => Promise<T>): Promise<T> {
 		this.#assertOpen()
 
-		let { client } = this.#connection
+		let { client } = this.#instance
 		if (inQueryScope(client)) {
 			throw new YDBVectorStoreOperationError(
 				'Use YDBVectorStore outside SQL callbacks on the same client.'
@@ -556,14 +556,14 @@ export class YDBVectorStore extends VectorStore {
 	async #runInit(operation: Abortable): Promise<void> {
 		let { id, document, embedding, metadata } = this.#columnMap
 		if (this.#dropExistingTable) {
-			await this.#connection.client.retrySession(operation, (session) => {
+			await this.#instance.client.retrySession(operation, (session) => {
 				return session.execute(`DROP TABLE IF EXISTS ${this.#table}`)
 			})
 
 			this.#dropExistingTable = false
 		}
 
-		await this.#connection.client.retrySession(operation, (session) => {
+		await this.#instance.client.retrySession(operation, (session) => {
 			return session.execute(`CREATE TABLE IF NOT EXISTS ${this.#table} (
 				${id} Utf8,
 				${document} Utf8,
@@ -668,7 +668,7 @@ export class YDBVectorStore extends VectorStore {
 		let text = `UPSERT INTO ${this.#table} (${id}, ${document}, ${embedding}, ${metadata})
 			SELECT id, document, embedding, CAST(metadata AS Json) FROM AS_TABLE($batch)`
 
-		await this.#connection.client.retrySession(operation, (session) => {
+		await this.#instance.client.retrySession(operation, (session) => {
 			return session.execute(text, { batch })
 		})
 	}
@@ -814,7 +814,7 @@ export class YDBVectorStore extends VectorStore {
 
 		await this.#ensureTable(operation)
 
-		let { resultSets } = await this.#connection.client.retrySession(
+		let { resultSets } = await this.#instance.client.retrySession(
 			{ ...operation, idempotent: true },
 			(session) => {
 				let parameters: Record<string, Uint64 | Float32Vector | string> = {
@@ -871,14 +871,14 @@ export class YDBVectorStore extends VectorStore {
 			if (params.deleteAll === true) {
 				await this.#ensureTable(operation)
 
-				await this.#connection.client.retrySession(operation, (session) => {
+				await this.#instance.client.retrySession(operation, (session) => {
 					return session.execute(`DELETE FROM ${this.#table}`)
 				})
 			} else if (params.ids && params.ids.length > 0) {
 				let ids = params.ids.slice()
 				await this.#ensureTable(operation)
 
-				await this.#connection.client.retrySession(operation, (session) => {
+				await this.#instance.client.retrySession(operation, (session) => {
 					return session.execute(
 						`DELETE FROM ${this.#table} WHERE ${this.#columnMap.id} IN $ids`,
 						{
@@ -908,7 +908,7 @@ export class YDBVectorStore extends VectorStore {
 			).then(() => {
 				operation.signal?.throwIfAborted()
 				dispatched = true
-				return this.#connection.client.retrySession(operation, async (session) => {
+				return this.#instance.client.retrySession(operation, async (session) => {
 					await session.execute(`DROP TABLE IF EXISTS ${this.#table}`)
 				})
 			})
@@ -952,7 +952,7 @@ export class YDBVectorStore extends VectorStore {
 			await this.#ensureTable(operation)
 
 			let index = this.#indexConfig
-			await this.#connection.client.retrySession(operation, (session) => {
+			await this.#instance.client.retrySession(operation, (session) => {
 				return session.execute(`ALTER TABLE ${this.#table}
 				ADD INDEX ${index.name}
 				GLOBAL USING vector_kmeans_tree
@@ -979,7 +979,7 @@ export class YDBVectorStore extends VectorStore {
 			await this.#drain.promise
 		}
 
-		await this.#connection.close()
+		await this.#instance.close()
 	}
 
 	override asRetriever(
