@@ -4,37 +4,43 @@ title: Query — типы и @ydbjs/value
 
 # Работа с типами YDB и пакетом @ydbjs/value
 
-@ydbjs/value отвечает за типобезопасную конвертацию значений между JS и YDB:
+`@ydbjs/value` преобразует значения между JavaScript и YDB:
 
 - fromJs(js) — конвертирует JS‑значение в типизированное YDB‑значение (инференс типа).
 - toJs(ydb) — преобразует YDB‑значение обратно в нативный JS.
-- Экспортирует классы типов и значений: Struct, List, Tuple, Dict, Optional, Null, примитивы и др.
+- Корень пакета экспортирует функции преобразования и интерфейсы `Type` и `Value`; конструкторы доступны в подпутях, например `@ydbjs/value/optional` и `@ydbjs/value/struct`.
 
 ## Быстрый старт
 
 ```ts
 import { fromJs } from '@ydbjs/value'
+
 await sql`INSERT INTO users SELECT * FROM AS_TABLE(${[{ id: 1, name: 'Alice' }]})`
 
 // Явная обёртка (обычно не требуется):
 await sql`SELECT * FROM users WHERE meta = ${fromJs({ enabled: true })}`
 ```
 
-Интерполяции в sql`...` автоматически вызывают fromJs, поэтому явное использование нужно редко — в основном для контроля типа.
+Интерполяции в sql`...` автоматически вызывают `fromJs`. Явный вызов использует те же правила вывода типов; для конкретного типа YDB нужны конструкторы Value.
 
 ## Optional (nullable)
 
-`Optional<T>` хранит значение типа `T` или обозначает его отсутствие. Передайте тип элемента при создании пустого `Optional`.
+В YDB nullable-поля представлены типом `Optional<T>`. Отсутствующий Optional преобразуется в JavaScript `null`, но `fromJs(null)` создаёт отдельный тип `Null` и не может определить `T`.
 
 ```ts
 import { Optional } from '@ydbjs/value/optional'
-import { TextType } from '@ydbjs/value/primitive'
+import { Int32, Int32Type, TextType } from '@ydbjs/value/primitive'
 
 let middleName = new Optional(null, new TextType())
-await sql`SELECT ${middleName} AS middle_name`
+let absentAge = new Optional(null, new Int32Type())
+let age = new Optional(new Int32(42))
+
+await sql`SELECT ${middleName} AS middle_name, ${absentAge} AS absent_age, ${age} AS age`
 ```
 
-При генерации табличных параметров из массива объектов отсутствующие поля автоматически становятся Optional в результирующем Struct.
+Шаблон отклоняет интерполяции с обычными `null` и `undefined`. Именованные привязки `.parameter()` и объект параметров SQL-клиента принимают `null` как YDB `Null`, для которого может понадобиться `DECLARE`; это не отсутствующий Optional с известным типом. Для проверки отсутствия значения в колонке используйте `IS NULL`, а не сравнение с отсутствующим Optional.
+
+При преобразовании массива объектов все поля становятся Optional, а пропущенные поля — отсутствующими значениями. Явный `null` не получает тип поля из другой строки: `fromJs([{ age: null }, { age: 42 }])` отклоняет несовместимые типы.
 
 ## Контейнерные типы
 
@@ -58,19 +64,25 @@ await sql`INSERT INTO events SELECT * FROM AS_TABLE(${[
 Явное построение типов (когда нужен точный контроль):
 
 ```ts
-import { List } from '@ydbjs/value/list'
+import { List, ListType } from '@ydbjs/value/list'
 import { Optional, OptionalType } from '@ydbjs/value/optional'
 import { Int32, Int32Type, Text, TextType } from '@ydbjs/value/primitive'
 import { Struct, StructType } from '@ydbjs/value/struct'
 
 let userType = new StructType(['id', 'name'], [new Int32Type(), new OptionalType(new TextType())])
+
 let users = new List(
-  new Struct({ id: new Int32(1) }, userType),
-  new Struct({ id: new Int32(2), name: new Optional(new Text('Bob')) }, userType)
+  [
+    new Struct({ id: new Int32(1) }, userType),
+    new Struct({ id: new Int32(2), name: new Optional(new Text('Bob')) }, userType),
+  ],
+  new ListType(userType)
 )
 
 await sql`SELECT * FROM AS_TABLE(${users}) ORDER BY id`
 ```
+
+`StructType` описывает схему полей, а `Struct` содержит объекты Value. При явной схеме пропущенные Optional-поля становятся отсутствующими значениями. Явный `ListType` сохраняет тип элемента даже для пустого списка. Поля без Optional нужны, например, для табличных параметров с колонками `NOT NULL`.
 
 ## Примитивы и специальные типы
 
@@ -82,16 +94,18 @@ await sql`INSERT INTO t(id, ts, meta) VALUES (${new Uint64(1n)}, ${new Timestamp
 
 Обычно достаточно нативных JS типов (number, string, boolean, Date) и fromJs — он корректно выведет типы. Специальные классы пригодятся для явного контроля формата/диапазона.
 
-Значения `Variant`, в том числе внутри контейнеров, читаются в режиме `raw`. Передайте `{ raw: true }` в `session.execute(text, parameters, options)` или вызовите `.raw()` у запроса, созданного тегом `sql`. Ячейка содержит protobuf-сообщение `Ydb.Value`, а тип колонки доступен в `result.resultSets[0].columns`.
+Результаты `Variant` и PostgreSQL, в том числе во вложенных схемах, требуют raw mode: `session.execute(text, parameters, { raw: true })` или `.raw()` у тегового запроса. Обычное преобразование отклоняет такие схемы даже внутри отсутствующих Optional и пустых контейнеров. Raw-ячейка содержит protobuf `Ydb.Value`, а `QueryClient` сохраняет схему в `columns[].type`. Сама ячейка не служит SDK Value или полным типизированным параметром.
 
 ## fromJs и toJs
 
 ```ts
 import { fromJs, toJs } from '@ydbjs/value'
 
-const ydbVal = fromJs({ a: 1, b: [true, false] })
+let ydbVal = fromJs({ a: 1, b: [true, false] })
 console.log(toJs(ydbVal)) // { a: 1, b: [true, false] }
 ```
+
+Декодированные Struct и строки запросов в объектном режиме имеют нулевой прототип. Проверяйте наличие полей через `Object.hasOwn(record, name)`; унаследованных методов вроде `record.hasOwnProperty()` у них нет.
 
 ## Результаты в формате Temporal
 
@@ -115,5 +129,5 @@ console.log(toJsonString(TypeSchema, result.resultSets[0]!.columns[0]!.type!))
 
 - Для параметров используйте нативные JS значения — SDK сам обернёт их в YDB Value.
 - Для сложных структур передавайте plain объекты/массивы — fromJs построит тип автоматически.
-- Для nullable полей достаточно null; явный Optional используйте при жёстком контроле типа.
+- Для отсутствующего значения с известным типом YDB используйте `new Optional(null, itemType)`.
 - Избегайте смешения гетерогенных типов в одном массиве, кроме ожидаемого кейса объединения структур (поля станут Optional).

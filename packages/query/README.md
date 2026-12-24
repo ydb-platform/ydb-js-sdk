@@ -19,7 +19,7 @@ The `@ydbjs/query` package provides a tagged template API and a raw SQL client f
 ## Installation
 
 ```sh
-npm install @ydbjs/core @ydbjs/query
+npm install @ydbjs/core@alpha @ydbjs/query@alpha
 ```
 
 ## Coding agents
@@ -270,6 +270,9 @@ The server must have strict serializable isolation enabled (`EnableStrictSeriali
 
 ```ts
 import { StatsMode } from '@ydbjs/api/query'
+import { QueryClient } from '@ydbjs/query'
+
+await using client = new QueryClient(driver)
 
 type UserRow = { id: bigint }
 type CountRow = { count: bigint }
@@ -499,32 +502,19 @@ ydb.query.transaction
 ```ts
 import { channel, tracingChannel } from 'node:diagnostics_channel'
 
-tracingChannel('tracing:ydb:query.execute').subscribe({
-  start(ctx) {
-    span.start({
-      name: 'ydb.query.execute',
-      attributes: {
-        'db.system.name': 'ydb',
-        'db.namespace': ctx.driver.database,
-        'db.query.text': ctx.text,
-        'ydb.session.id': ctx.sessionId,
-        'ydb.node.id': Number(ctx.nodeId),
-        'ydb.isolation': ctx.isolation,
-      },
-    })
-  },
-  asyncEnd() {
-    span.end()
-  },
-  error(ctx) {
-    span.recordException(ctx.error)
-    span.end()
-  },
+let executions = tracingChannel('tracing:ydb:query.execute')
+executions.asyncEnd.subscribe((message) => {
+  let ctx = message as { driver: { database: string }; isolation: string; error?: unknown }
+  console.log('Query completed', {
+    database: ctx.driver.database,
+    isolation: ctx.isolation,
+    failed: Object.hasOwn(ctx, 'error'),
+  })
 })
 
-channel('ydb:query.session.closed').subscribe((msg) => {
-  // msg.uptime is in ms; convert to seconds when feeding OTel histograms.
-  metrics.sessionLifetime.record(msg.uptime / 1000, { reason: msg.reason })
+channel('ydb:query.session.closed').subscribe((message) => {
+  let { uptime, reason } = message as { uptime: number; reason: string }
+  console.log('Session closed', { seconds: uptime / 1000, reason })
 })
 ```
 
