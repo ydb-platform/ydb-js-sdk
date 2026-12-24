@@ -32,7 +32,6 @@ import { createDrizzle } from '@ydbjs/drizzle-adapter'
 
 let db = createDrizzle({
   connectionString: process.env['YDB_CONNECTION_STRING']!,
-  schema,
   logger: true,
 })
 ```
@@ -42,11 +41,12 @@ let db = createDrizzle({
 A connection string gives the adapter ownership of both the driver and the session pool. `new YdbDriver(driver)` owns only the pool. Call `db.$client.close?.()` to release adapter-owned resources. The owner of a shared `QueryClient` closes it.
 
 ```ts
-await db.$client.ready?.()
-
-// ... application logic ...
-
-db.$client.close?.()
+try {
+  await db.$client.ready?.()
+  // ... application logic ...
+} finally {
+  await db.$client.close?.()
+}
 ```
 
 ## Execution Methods
@@ -82,6 +82,8 @@ await db.execute({
   params: [null],
 })
 ```
+
+The native adapter rejects a result marked `truncated` by YDB. Use pagination to read large results.
 
 ## Query Builders
 

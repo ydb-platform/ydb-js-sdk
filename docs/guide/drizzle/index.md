@@ -37,20 +37,24 @@ let db = createDrizzle({
   schema: { users },
 })
 
-await db.insert(users).values({ id: 1, name: 'Alice' }).execute()
+try {
+  await db.insert(users).values({ id: 1, name: 'Alice' }).execute()
 
-let row = await db.query.users.findFirst({
-  where: (user, { eq }) => {
-    return eq(user.id, 1)
-  },
-})
+  let row = await db.query.users.findFirst({
+    where: (user) => {
+      return eq(user.id, 1)
+    },
+  })
 
-let selected = await db
-  .select({ id: users.id, name: users.name })
-  .from(users)
-  .where(eq(users.id, 1))
-  .prepare()
-  .get()
+  let selected = await db
+    .select({ id: users.id, name: users.name })
+    .from(users)
+    .where(eq(users.id, 1))
+    .prepare()
+    .get()
+} finally {
+  await db.$client.close?.()
+}
 ```
 
 ## Examples {#examples}

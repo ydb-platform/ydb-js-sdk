@@ -13,7 +13,6 @@ import { createDrizzle } from '@ydbjs/drizzle-adapter'
 
 let db = createDrizzle({
   connectionString: process.env['YDB_CONNECTION_STRING']!,
-  schema,
   logger: true,
 })
 ```
@@ -52,7 +51,7 @@ Transaction options:
 
 - `ydbTable(name, columns, extraConfig?)`: declares a table.
 - `ydbTableCreator(customizeTableName)`: table factory with name mapping.
-- `primaryKey({ columns })`: composite primary key.
+- `primaryKey(...columns)`: composite primary key.
 - `unique(name?).on(...columns)`: unique constraint.
 - `index(name?).on(...columns)`: secondary index.
 - `uniqueIndex(name?).on(...columns)`: unique secondary index.

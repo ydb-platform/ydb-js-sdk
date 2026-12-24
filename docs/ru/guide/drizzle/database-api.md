@@ -33,7 +33,6 @@ import { createDrizzle } from '@ydbjs/drizzle-adapter'
 
 let db = createDrizzle({
   connectionString: process.env['YDB_CONNECTION_STRING']!,
-  schema,
   logger: true,
 })
 ```
@@ -43,11 +42,12 @@ let db = createDrizzle({
 При подключении по строке адаптер владеет драйвером и пулом сессий. `new YdbDriver(driver)` владеет только пулом. Вызовите `db.$client.close?.()`, чтобы освободить ресурсы адаптера. Если вы передали общий `QueryClient`, его закрывает владелец.
 
 ```ts
-await db.$client.ready?.()
-
-// ... логика приложения ...
-
-db.$client.close?.()
+try {
+  await db.$client.ready?.()
+  // ... логика приложения ...
+} finally {
+  await db.$client.close?.()
+}
 ```
 
 ## Выполнение запросов
@@ -83,6 +83,8 @@ await db.execute({
   params: [null],
 })
 ```
+
+Если YDB вернула неполный набор строк (`truncated`), нативный адаптер отклоняет запрос. Для чтения больших выборок используйте постраничную навигацию.
 
 ## Построители запросов
 

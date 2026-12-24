@@ -35,7 +35,7 @@ export let memberships = ydbTable(
     orgId: integer('org_id').notNull(),
   },
   (table) => {
-    return [primaryKey({ columns: [table.userId, table.orgId] })]
+    return [primaryKey(table.userId, table.orgId)]
   }
 )
 ```
@@ -150,7 +150,7 @@ export let details = ydbTable(
     lineNum: integer('line_num').notNull(),
   },
   (table) => {
-    return [primaryKey({ columns: [table.orderId, table.lineNum] })]
+    return [primaryKey(table.orderId, table.lineNum)]
   }
 )
 ```
@@ -160,13 +160,23 @@ export let details = ydbTable(
 Secondary indexes in YDB are stored as separate internal tables.
 
 ```ts
-import { index, uniqueIndex, ydbTable } from '@ydbjs/drizzle-adapter/schema'
+import { index, integer, text, uniqueIndex, ydbTable } from '@ydbjs/drizzle-adapter/schema'
 
-export let users = ydbTable('users', {/* ... */}, (table) => [
-  index('users_tenant_idx').on(table.tenantId),
-  index('users_email_idx').on(table.email).global().sync().cover(table.name),
-  uniqueIndex('users_login_idx').on(table.login),
-])
+export let users = ydbTable(
+  'users',
+  {
+    id: integer('id').primaryKey(),
+    tenantId: integer('tenant_id').notNull(),
+    email: text('email').notNull(),
+    name: text('name'),
+    login: text('login').notNull(),
+  },
+  (table) => [
+    index('users_tenant_idx').on(table.tenantId),
+    index('users_email_idx').on(table.email).global().sync().cover(table.name),
+    uniqueIndex('users_login_idx').on(table.login),
+  ]
+)
 ```
 
 - `.global()` / `.local()`: Index locality (Global is default).

@@ -80,24 +80,26 @@ let db = createDrizzle({
   schema: { users },
 })
 
-await db
-  .insert(users)
-  .values({
-    hash: numericHash(1),
-    id: 1,
-    email: 'ada@example.com',
-    createdAt: currentUtcTimestamp(),
-  })
-  .execute()
+try {
+  await db
+    .insert(users)
+    .values({
+      hash: numericHash(1),
+      id: 1,
+      email: 'ada@example.com',
+      createdAt: currentUtcTimestamp(),
+    })
+    .execute()
 
-let row = await db
-  .select({ id: users.id, email: users.email })
-  .from(users)
-  .where(eq(users.id, 1))
-  .prepare()
-  .get()
-
-await db.$client.close?.()
+  let row = await db
+    .select({ id: users.id, email: users.email })
+    .from(users)
+    .where(eq(users.id, 1))
+    .prepare()
+    .get()
+} finally {
+  await db.$client.close?.()
+}
 ```
 
 The leading `hash` column is YDB's recommended way to spread writes across tablets. `numericHash(id)` emits `Unwrap(Digest::NumericHash(CAST(id AS Uint64)))` so the cluster computes the shard prefix at insert time; `xxHash(value)` does the same for string keys.
