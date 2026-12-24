@@ -10,7 +10,7 @@ Small TypeScript CLI example for `@ydbjs/drizzle-adapter`.
 - CRUD through `insert`, `upsert`, `update`, and `delete`.
 - Joins, expanded `db.query.*` relational queries, raw execution helpers, `$count`, and transactions.
 - Relation entry points from projects, tasks, and users with nested `with`, `where`, and `orderBy`.
-- Correct driver shutdown through `db.$client.close()`.
+- Correct driver shutdown through `await db.$client.close()`.
 
 ## Run
 

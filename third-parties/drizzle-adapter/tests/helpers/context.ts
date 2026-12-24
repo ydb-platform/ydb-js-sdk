@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict'
 import { type TestContext, afterAll, beforeAll } from 'vitest'
 import { eq, sql as yql } from 'drizzle-orm'
-import { YdbDriver, type YdbDrizzleDatabase, drizzle } from '../../src/index.ts'
+import { type YdbDrizzleDatabase, drizzle } from '../../src/index.ts'
 import {
 	keepData,
 	liveSchema,
@@ -32,7 +32,6 @@ export interface LiveTestContext {
 }
 
 export function createLiveContext(): LiveTestContext {
-	let driver: YdbDriver
 	let db!: YdbDrizzleDatabase<typeof liveSchema>
 	let liveDbUnavailableReason: string | undefined
 	let liveQueryLog: Array<{ query: string; params: unknown[] }> = []
@@ -160,9 +159,7 @@ export function createLiveContext(): LiveTestContext {
 
 	beforeAll(async () => {
 		try {
-			driver = new YdbDriver(ydbUrl)
-			await driver.ready()
-			db = drizzle(driver, {
+			db = drizzle(ydbUrl, {
 				schema: liveSchema,
 				logger: {
 					logQuery(query, params) {
@@ -175,6 +172,7 @@ export function createLiveContext(): LiveTestContext {
 				},
 			})
 
+			await db.$client.ready()
 			await ensureTables()
 			log('up', usersTableName, postsTableName, typesTableName, keepData ? 'keep' : 'clean')
 		} catch (error) {
@@ -186,7 +184,7 @@ export function createLiveContext(): LiveTestContext {
 	})
 
 	afterAll(async () => {
-		driver?.close()
+		await db?.$client.close()
 	})
 
 	return {

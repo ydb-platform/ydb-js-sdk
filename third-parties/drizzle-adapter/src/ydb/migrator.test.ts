@@ -1,8 +1,9 @@
 import { test } from 'vitest'
 import * as assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
-import { type YdbExecutor, drizzle } from '../index.ts'
+import type { YdbExecutor } from './driver.ts'
 import { migrate } from '../migrator.ts'
+import { createDatabase } from './createDrizzle.ts'
 
 function normalizeSql(query: string): string {
 	return query.replace(/\s+/gu, ' ').trim()
@@ -119,7 +120,7 @@ function createMigratorExecutor(
 
 test('inline migrate bootstraps bookkeeping and skips already applied migrations', async () => {
 	let { executor, calls, appliedRows } = createMigratorExecutor()
-	let db = drizzle(executor)
+	let db = createDatabase(executor)
 	let config = {
 		migrationsTable: '__unit_migrations',
 		migrations: [
@@ -167,7 +168,7 @@ test('inline migrate bootstraps bookkeeping and skips already applied migrations
 
 test('folder migrate reads drizzle migration journal format', async () => {
 	let { executor, calls, appliedRows } = createMigratorExecutor()
-	let db = drizzle(executor)
+	let db = createDatabase(executor)
 	let migrationsFolder = fileURLToPath(
 		new URL('../../tests/fixtures/migrations/basic', import.meta.url)
 	)
@@ -206,13 +207,13 @@ test('unnamed migration fallback uses timestamp and hash instead of current inpu
 	} as const
 
 	let withPreceding = createMigratorExecutor()
-	await migrate(drizzle(withPreceding.executor), {
+	await migrate(createDatabase(withPreceding.executor), {
 		migrationsTable: '__stable_names_with_preceding',
 		migrations: [precedingMigration, targetMigration],
 	})
 
 	let standalone = createMigratorExecutor()
-	await migrate(drizzle(standalone.executor), {
+	await migrate(createDatabase(standalone.executor), {
 		migrationsTable: '__stable_names_standalone',
 		migrations: [targetMigration],
 	})
@@ -228,7 +229,7 @@ test('unnamed migration fallback uses timestamp and hash instead of current inpu
 
 test('migrate fails fast when migration lock is held', async () => {
 	let { executor, calls } = createMigratorExecutor([], { activeLock: true })
-	let db = drizzle(executor)
+	let db = createDatabase(executor)
 
 	await assert.rejects(
 		() =>
@@ -265,7 +266,7 @@ test('migrate records failed state and retries only when recovery retry is enabl
 			return failUnstable && query === 'unstable statement'
 		},
 	})
-	let db = drizzle(executor)
+	let db = createDatabase(executor)
 	let config = {
 		migrationsTable: '__recovery_migrations',
 		migrationLock: {

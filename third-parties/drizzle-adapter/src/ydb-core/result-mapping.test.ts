@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest'
 import { eq, sql as yql } from 'drizzle-orm'
-import { drizzle } from '../index.ts'
 import { integer, ydbTable } from '../schema.ts'
 import { mapResultRow, orderSelectedFields, rowToArray } from './result-mapping.ts'
+import { createDatabase } from '../ydb/createDrizzle.ts'
 
 type PrototypeLeaf = { toString: number }
 type ValueLeaf = { value: number }
@@ -17,7 +17,7 @@ test.for(['innerJoin', 'rightJoin'] as const)(
 	async (join) => {
 		let base = ydbTable('base', { id: integer() })
 		let joined = ydbTable('__proto__', { value: integer() })
-		let db = drizzle(async () => ({ rows: [[null]] }))
+		let db = createDatabase({ execute: async () => ({ rows: [[null]] }) })
 
 		let selection = db.select({ joined: { value: joined.value } }).from(base)
 		let rows = await selection[join](joined, yql`true`).execute()
@@ -29,7 +29,7 @@ test.for(['innerJoin', 'rightJoin'] as const)(
 test('automatic JOIN and WHERE callbacks can read a __proto__ selection group', async () => {
 	let base = ydbTable('base', { id: integer() })
 	let joined = ydbTable('__proto__', { value: integer() })
-	let db = drizzle(async () => ({ rows: [[1, 1]] }))
+	let db = createDatabase({ execute: async () => ({ rows: [[1, 1]] }) })
 
 	let selection = db
 		.select()
@@ -54,7 +54,7 @@ test('automatic JOIN and WHERE callbacks can read a __proto__ selection group', 
 
 test('WHERE callbacks can read joined fields when selecting from SQL', () => {
 	let joined = ydbTable('joined', { value: integer() })
-	let db = drizzle(async () => ({ rows: [] }))
+	let db = createDatabase({ execute: async () => ({ rows: [] }) })
 
 	let query = db
 		.select()
@@ -68,7 +68,7 @@ test('WHERE callbacks can read joined fields when selecting from SQL', () => {
 })
 
 test('selected prototype names are own fields of a null-prototype result', async () => {
-	let db = drizzle(async () => ({ rows: [[1, 2, 3]] }))
+	let db = createDatabase({ execute: async () => ({ rows: [[1, 2, 3]] }) })
 	let names = ['__proto__', 'constructor', 'toString']
 	let fields = Object.fromEntries(names.map((name) => [name, yql`1`]))
 

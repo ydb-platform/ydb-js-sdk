@@ -2,7 +2,6 @@ import { expect, test } from 'vitest'
 import { createTableRelationsHelpers, extractTablesRelationalConfig } from 'drizzle-orm/relations'
 import { eq, sql as yql } from 'drizzle-orm'
 import { WithSubquery } from 'drizzle-orm/subquery'
-import { YdbDriver } from '../src/index.ts'
 import { YdbDialect } from '../src/ydb/dialect.ts'
 import { orderSelectedFields } from '../src/ydb-core/result-mapping.ts'
 import { createLiveContext } from './helpers/context.ts'
@@ -18,7 +17,7 @@ test('driver execute and transaction preserve direct result metadata on live YDB
 	)
 
 	let dialect = new YdbDialect()
-	let driver = live.db.$client as YdbDriver
+	let driver = live.db.$client
 	let query = dialect.sqlToQuery(yql`select ${1} as ${yql.identifier('value')}`)
 
 	let executeResult = await driver.execute(query.sql, query.params, 'execute', {
@@ -53,7 +52,7 @@ test('dialect helper queries execute on live YDB', async (t) => {
 	)
 
 	let dialect = new YdbDialect()
-	let driver = live.db.$client as YdbDriver
+	let driver = live.db.$client
 	let userId = live.baseIntId + 401
 
 	await live.deleteUserRows([userId])
@@ -149,7 +148,7 @@ test('direct dialect helper wrappers execute on live YDB', async (t) => {
 	)
 
 	let dialect = new YdbDialect()
-	let driver = live.db.$client as YdbDriver
+	let driver = live.db.$client
 	let firstUserId = live.baseIntId + 451
 	let secondUserId = live.baseIntId + 452
 	let postId = live.baseIntId + 453

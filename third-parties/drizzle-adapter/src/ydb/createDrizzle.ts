@@ -1,13 +1,10 @@
+import type { Driver } from '@ydbjs/core'
+import type { QueryClient } from '@ydbjs/query'
 import { DefaultLogger, type Logger } from 'drizzle-orm/logger'
 import { createTableRelationsHelpers, extractTablesRelationalConfig } from 'drizzle-orm/relations'
 import type { Casing } from 'drizzle-orm/utils'
 import { YdbDialect } from './dialect.js'
-import {
-	YdbDriver,
-	type YdbExecutor,
-	type YdbRemoteCallback,
-	type YdbTransactionalExecutor,
-} from './driver.js'
+import { YdbDriver, type YdbDriverOptions, type YdbExecutor } from './driver.js'
 import type {
 	YdbSchemaDefinition,
 	YdbSchemaRelations,
@@ -25,119 +22,68 @@ export interface YdbDrizzleConfig<
 	schema?: TSchemaDefinition | undefined
 }
 
-export interface YdbDrizzleOptions<
+export type YdbDrizzleOptions<
 	TSchemaDefinition extends YdbSchemaDefinition = YdbSchemaWithoutTables,
-> extends YdbDrizzleConfig<TSchemaDefinition> {
-	connectionString?: string | undefined
-	client?: YdbExecutor | YdbTransactionalExecutor | undefined
-}
+> = YdbDrizzleConfig<TSchemaDefinition> & YdbDriverOptions
 
 export type YdbDrizzleDatabase<
 	TSchemaDefinition extends YdbSchemaDefinition = YdbSchemaWithoutTables,
-> = YdbDatabase<TSchemaDefinition, YdbSchemaRelations<TSchemaDefinition>> & { $client: YdbExecutor }
-
-function isYdbExecutor(value: unknown): value is YdbExecutor {
-	return (
-		!!value && typeof value === 'object' && typeof (value as YdbExecutor).execute === 'function'
-	)
+> = YdbDatabase<TSchemaDefinition, YdbSchemaRelations<TSchemaDefinition>> & {
+	readonly $client: YdbDriver
 }
 
-function makeDb<TSchemaDefinition extends YdbSchemaDefinition>(
-	executor: YdbExecutor | YdbTransactionalExecutor,
-	config: YdbDrizzleConfig<TSchemaDefinition> = {}
-): YdbDrizzleDatabase<TSchemaDefinition> {
-	let dialect = new YdbDialect(config.casing === undefined ? {} : { casing: config.casing })
+type Source = Driver | QueryClient | string
 
-	let logger: Logger | undefined = undefined
-	if (config.logger === true) {
-		logger = new DefaultLogger()
-	} else if (config.logger !== false) {
-		logger = config.logger
-	}
-
-	let schema = config.schema
-		? (() => {
-				let tablesConfig = extractTablesRelationalConfig(
-					config.schema,
-					createTableRelationsHelpers
-				)
-
-				return {
-					fullSchema: config.schema,
-					schema: tablesConfig.tables as YdbSchemaRelations<TSchemaDefinition>,
-					tableNamesMap: tablesConfig.tableNamesMap,
-				}
-			})()
-		: undefined
-
-	let session = new YdbSession(executor, dialect, logger === undefined ? {} : { logger })
-	let db = new YdbDatabase<TSchemaDefinition>(
-		dialect,
-		session,
-		schema
-	) as YdbDrizzleDatabase<TSchemaDefinition>
-	db.$client = executor
-	return db
-}
-
-function isYdbOptions<TSchemaDefinition extends YdbSchemaDefinition>(
-	value: unknown
-): value is YdbDrizzleOptions<TSchemaDefinition> {
-	if (!value || typeof value !== 'object') {
-		return false
-	}
-
-	if (isYdbExecutor(value)) {
-		return false
-	}
-
-	return 'connectionString' in value || 'client' in value || 'schema' in value
-}
-
-export function createDrizzle<TSchemaDefinition extends YdbSchemaDefinition>(
-	input: YdbExecutor | YdbTransactionalExecutor | YdbRemoteCallback,
-	config: YdbDrizzleConfig<TSchemaDefinition> & { schema: TSchemaDefinition }
-): YdbDrizzleDatabase<TSchemaDefinition>
-export function createDrizzle(
-	input: YdbExecutor | YdbTransactionalExecutor | YdbRemoteCallback,
-	config?: YdbDrizzleConfig<YdbSchemaWithoutTables>
-): YdbDrizzleDatabase<YdbSchemaWithoutTables>
-export function createDrizzle<TSchemaDefinition extends YdbSchemaDefinition>(
-	input: YdbDrizzleOptions<TSchemaDefinition> & { schema: TSchemaDefinition }
-): YdbDrizzleDatabase<TSchemaDefinition>
-export function createDrizzle(
-	input: YdbDrizzleOptions<YdbSchemaWithoutTables>
-): YdbDrizzleDatabase<YdbSchemaWithoutTables>
-export function createDrizzle<
-	TSchemaDefinition extends YdbSchemaDefinition = YdbSchemaWithoutTables,
->(
-	input:
-		| YdbExecutor
-		| YdbTransactionalExecutor
-		| YdbRemoteCallback
-		| YdbDrizzleOptions<TSchemaDefinition>,
-	config?: YdbDrizzleConfig<TSchemaDefinition>
-): YdbDrizzleDatabase<TSchemaDefinition> {
-	if (typeof input === 'function') {
-		return makeDb(YdbDriver.fromCallback(input), config)
-	}
-
-	if (isYdbExecutor(input)) {
-		return makeDb(input, config)
-	}
-
-	if (isYdbOptions<TSchemaDefinition>(input)) {
-		if (input.client) {
-			return makeDb(input.client, input)
-		}
-		if (input.connectionString) {
-			let client = new YdbDriver(input.connectionString)
-			return makeDb(client, input)
-		}
-		throw new Error('Must include either `client` or `connectionString`.')
-	}
-
-	return makeDb(input, config)
+export function createDrizzle<T extends YdbSchemaDefinition = YdbSchemaWithoutTables>(
+	source: Source,
+	config?: YdbDrizzleConfig<T>
+): YdbDrizzleDatabase<T>
+export function createDrizzle<T extends YdbSchemaDefinition = YdbSchemaWithoutTables>(
+	options: YdbDrizzleOptions<T>
+): YdbDrizzleDatabase<T>
+export function createDrizzle<T extends YdbSchemaDefinition = YdbSchemaWithoutTables>(
+	source: Source | YdbDrizzleOptions<T>,
+	config?: YdbDrizzleConfig<T>
+): YdbDrizzleDatabase<T> {
+	let options =
+		source && typeof source === 'object' && 'connectionString' in source ? source : config
+	return buildDatabase(options, () => new YdbDriver(source))
 }
 
 export let drizzle = createDrizzle
+
+export function createDatabase<T extends YdbSchemaDefinition = YdbSchemaWithoutTables>(
+	executor: YdbExecutor,
+	config?: YdbDrizzleConfig<T>
+) {
+	return buildDatabase(config, () => executor)
+}
+
+function buildDatabase<TSchemaDefinition extends YdbSchemaDefinition, E extends YdbExecutor>(
+	config: YdbDrizzleConfig<TSchemaDefinition> = {},
+	connect: () => E
+) {
+	let dialect = new YdbDialect(config.casing === undefined ? {} : { casing: config.casing })
+
+	let logger = config.logger === true ? new DefaultLogger() : config.logger
+
+	let schema
+	if (config.schema) {
+		let { tables, tableNamesMap } = extractTablesRelationalConfig(
+			config.schema,
+			createTableRelationsHelpers
+		)
+		schema = {
+			fullSchema: config.schema,
+			schema: tables as YdbSchemaRelations<TSchemaDefinition>,
+			tableNamesMap,
+		}
+	}
+
+	// Read the application configuration before acquiring a pool that needs async cleanup.
+	let executor = connect()
+	let session = new YdbSession(executor, dialect, logger ? { logger } : {})
+	return Object.assign(new YdbDatabase<TSchemaDefinition>(dialect, session, schema), {
+		$client: executor,
+	})
+}

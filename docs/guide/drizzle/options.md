@@ -21,15 +21,15 @@ let db = createDrizzle({
 Client options:
 
 - `connectionString`: creates an owned `YdbDriver` from a connection string.
-- `client`: existing `YdbExecutor` or `YdbTransactionalExecutor`.
 - `schema`: enables typed Relational Query API (`db.query.*`).
 - `logger`: `true`, `false`, or a custom Drizzle `Logger`.
 - `casing`: Drizzle casing mode (`'snake_case'` or `'camelCase'`) passed to the dialect.
 
 Alternative entry points:
 
-- `createDrizzle(executor, config?)`: use an existing executor.
-- `createDrizzle(callback, config?)`: use a remote callback executor (Proxy mode).
+- `createDrizzle(driver, config?)` creates a session pool on the supplied `Driver`.
+- `createDrizzle(client, config?)` shares the supplied `QueryClient` and its session pool.
+- `createDrizzle(connectionString, config?)` creates a driver and a pool. You can also pass a single options object `{ connectionString, driverOptions, schema, logger, casing }`.
 - `drizzle(...)`: an alias for `createDrizzle(...)`.
 
 ## Database Methods
@@ -40,13 +40,13 @@ Alternative entry points:
 - `values(query)`: returns rows as arrays of values.
 - `transaction(callback, config?)`: runs the callback in a YDB transaction.
 - `$count(source, filters?)`: awaitable helper for efficient row counting.
-- `$client`: underlying executor; use `ready?.()` and `close?.()` for lifecycle management.
+- `$client`: native `YdbDriver`; use `await db.$client.ready()` and `await db.$client.close()` for lifecycle management.
 
 Transaction options:
 
 - `accessMode`: `'read write' | 'read only'`.
 - `isolationLevel`: `'serializableReadWrite' | 'snapshotReadOnly'`.
-- `idempotent`: if `true`, allows automatic retries for the transaction on network errors.
+- `idempotent` defaults to `false`, including for read-only transactions. Set it to `true` only if replaying the whole callback is safe when the previous outcome is unknown.
 
 ## Schema Options
 

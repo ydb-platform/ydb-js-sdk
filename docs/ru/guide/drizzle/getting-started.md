@@ -15,64 +15,40 @@ title: Drizzle Adapter — Быстрый старт
 ## Установка
 
 ```sh
-npm install @ydbjs/drizzle-adapter drizzle-orm
+npm install @ydbjs/drizzle-adapter@alpha @ydbjs/core@alpha @ydbjs/query@alpha drizzle-orm@^0.45.2
 ```
 
 ## Подключение
 
 `createDrizzle()` — основная точка входа. `drizzle` — её алиас.
 
-### По строке подключения
+Передайте первым аргументом строку подключения, `Driver` или `QueryClient`. Во втором аргументе можно указать `schema`, `logger` и `casing`.
 
-Используйте этот способ, когда адаптер должен сам создать и владеть драйвером SDK.
+| Вызов                       | Что закрывает `await db.$client.close()`                         |
+| --------------------------- | ---------------------------------------------------------------- |
+| `drizzle(connectionString)` | Драйвер и пул сессий                                             |
+| `drizzle(driver)`           | Только пул, который создал адаптер                               |
+| `drizzle(client)`           | Ничего. Приложение управляет общим `QueryClient` и его драйвером |
 
-```ts
-import { createDrizzle } from '@ydbjs/drizzle-adapter'
+Для настройки нового драйвера используйте `drizzle({ connectionString, driverOptions, schema })`.
 
-const db = createDrizzle({
-  connectionString: process.env['YDB_CONNECTION_STRING']!,
-})
-```
+### Общий пул сессий
 
-### Существующий драйвер SDK
-
-Если в вашем приложении уже есть `Driver` из `@ydbjs/core`, оберните его в `YdbDriver`.
+Передайте один `QueryClient` в `drizzle()` и `query()`. Для транзакций Drizzle используйте `db.transaction()`.
 
 ```ts
 import { Driver } from '@ydbjs/core'
-import { YdbDriver, createDrizzle } from '@ydbjs/drizzle-adapter'
+import { drizzle } from '@ydbjs/drizzle-adapter'
+import { QueryClient, query } from '@ydbjs/query'
 
-const driver = new Driver('grpc://localhost:2136/local')
-const db = createDrizzle({
-  client: new YdbDriver(driver),
-})
+using driver = new Driver('grpc://localhost:2136/local')
+await using client = new QueryClient(driver)
+let db = drizzle(client)
+let sql = query(client)
+await sql`SELECT 1`
 ```
 
-### Callback-исполнитель
-
-Режим callback подходит для тестов, RPC-прокси, serverless-окружений и любого транспорта, отличного от прямого gRPC к YDB.
-
-```ts
-import { createDrizzle } from '@ydbjs/drizzle-adapter'
-
-const db = createDrizzle(async (sql, params, method, options) => {
-  const rows = await myTransport.execute({
-    sql,
-    params,
-    arrayMode: options?.arrayMode === true,
-  })
-
-  return {
-    rows,
-    rowCount: rows.length,
-    command: method,
-    meta: {
-      arrayMode: options?.arrayMode === true,
-      typings: options?.typings,
-    },
-  }
-})
-```
+Внутри `sql.do()` и `sql.begin()` нельзя начать отдельную операцию Drizzle на том же клиенте. Она могла бы ждать уже занятую сессию или записать данные вне транзакции.
 
 ## Описание схемы
 
@@ -135,7 +111,8 @@ try {
     async (tx) => {
       await tx.insert(users).values({ id: 4, email: 'delta@example.com' }).execute()
 
-      const user = await tx.select().from(users).where(eq(users.id, 4)).execute()
+      let user = await tx.select().from(users).where(eq(users.id, 4)).execute()
+
       if (user.length === 0) {
         tx.rollback()
       }
@@ -143,7 +120,6 @@ try {
     {
       accessMode: 'read write',
       isolationLevel: 'serializableReadWrite',
-      idempotent: true,
     }
   )
 } catch (error) {
@@ -163,10 +139,10 @@ await db.execute(sql`SELECT 1`)
 
 ## Завершение работы
 
-Если адаптер создавал драйвер из `connectionString`, закройте принадлежащий ему клиент при завершении приложения.
+Закройте ресурсы адаптера при завершении приложения. Пул и драйвер переданного `QueryClient` закрывает владелец.
 
 ```ts
-db.$client.close?.()
+await db.$client.close()
 ```
 
 ## Runnable-примеры
