@@ -2,6 +2,7 @@
 
 Use the same SQL tag for application queries and search over a YDB row table.
 The alpha targets the [YDB main build exercised in CI](../../.github/workflows/search.yml).
+Search sends typed parameters through Query v7 and requires YDB to support implicit parameter types.
 The [catalog](../../examples/search/src/catalog.ts) and [knowledge base](../../examples/search/src/knowledge.ts) examples create temporary tables and remove them on exit.
 
 Install compatible versions of `@ydbjs/core`, `@ydbjs/query`, `@ydbjs/value` and `@ydbjs/search` together. The first three are peer dependencies. An adapter that accepts the application's SQL tag and Value classes must share those package instances. If a valid tag or type is rejected, check for duplicate installations with `npm ls @ydbjs/core @ydbjs/query @ydbjs/value`.

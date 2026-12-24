@@ -297,8 +297,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 	#header(executor: QueryExecutor, id: string): Promise<Header | undefined>
 	async #header(executor: QueryExecutor, id: string, read = false) {
 		let columns = read ? ', `documentId`, `chunkIndex`, `text`, `metadata`' : ''
-		let sql = `DECLARE $id AS Utf8;
-			SELECT \`version\`, \`chunkCount\`${columns} FROM ${this.#table} WHERE \`id\` = $id`
+		let sql = `SELECT \`version\`, \`chunkCount\`${columns} FROM ${this.#table} WHERE \`id\` = $id`
 
 		let {
 			resultSets: [result],
@@ -435,8 +434,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 							new ListType(new Utf8Type())
 						)
 
-						let sql = `DECLARE $ids AS List<Utf8>;
-							SELECT \`documentId\`, \`version\`, \`chunkIndex\`, \`text\` FROM ${this.#table}
+						let sql = `SELECT \`documentId\`, \`version\`, \`chunkIndex\`, \`text\` FROM ${this.#table}
 							WHERE \`id\` IN $ids ORDER BY \`chunkIndex\``
 
 						for await (let part of tx.stream<Chunk>(sql, { ids })) {

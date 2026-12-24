@@ -10,7 +10,6 @@ import {
 } from '@ydbjs/query'
 import { inQueryScope, queryClientOf, transactionOf } from '@ydbjs/query/interop'
 import { List, ListType } from '@ydbjs/value/list'
-import { typeToString } from '@ydbjs/value/print'
 
 import pkg from '../package.json' with { type: 'json' }
 import { Schema, options, positive, quote } from './schema.js'
@@ -129,8 +128,7 @@ class Documents<K extends Key, F extends Fields> {
 				new ListType(schema.id)
 			)
 
-			let sql = `DECLARE $ids AS ${typeToString(keys.type)};
-				DELETE FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+			let sql = `DELETE FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
 
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
@@ -165,8 +163,7 @@ class Documents<K extends Key, F extends Fields> {
 
 			let keys = new List([...unique.values()], new ListType(schema.id))
 			let names = [...schema.columns.keys()]
-			let sql = `DECLARE $ids AS ${typeToString(keys.type)};
-				SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+			let sql = `SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
 
 			let found = await this.#execute(operation, true, async (executor) => {
 				let rows = new Map<unknown, Row<K, F>>()
