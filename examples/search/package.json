@@ -5,8 +5,8 @@
 	"type": "module",
 	"scripts": {
 		"build": "tsc && tsc -p type-tests",
-		"test": "npm run build && node dist/catalog.js",
-		"start": "node dist/catalog.js && node dist/knowledge.js && node dist/documents.js"
+		"test": "node check-peers.mjs && npm run build && node dist/catalog.js",
+		"start": "node check-peers.mjs && node dist/catalog.js && node dist/knowledge.js && node dist/documents.js"
 	},
 	"dependencies": {
 		"@ydbjs/query": "^7.0.0-alpha.0",
