@@ -42,12 +42,36 @@ npm install @ydbjs/core@alpha @ydbjs/query@alpha
 В приложениях используйте [тег SQL](#быстрый-старт) и передавайте тот же `sql` пакетам, которые работают с YDB.
 Объединяйте запросы приложения и операции пакетов в одну транзакцию через `sql.begin()`.
 
-### SQL строкой и потоковое чтение для интеграций
+### Общий пул с приложением
 
-Пакеты поиска и ORM могут получить исходный клиент и транзакцию через `queryClientOf(sql)` и `transactionOf(tx)` из `@ydbjs/query/interop`.
+Пакетам, которые принимают готовое подключение, доступны функции из `@ydbjs/query/interop`.
+Если пакет всегда использует пул приложения, передайте в `queryClientOf(source)` готовый `QueryClient` или SQL-тег из `query()`.
+Функция вернёт исходный клиент. Закрывает его приложение.
+
+Если пакет может создавать свой пул, добавьте `QueryClientSource` в тип настроек и сохраните результат `acquireQueryClient` до завершения последней операции.
+
+```ts
+import { acquireQueryClient, type QueryClientSource } from '@ydbjs/query/interop'
+
+async function checkConnection(options: QueryClientSource, signal: AbortSignal) {
+  await using connection = acquireQueryClient(options)
+  return await connection.client.retrySession({ signal, idempotent: true }, (session) => {
+    return session.execute('SELECT 1')
+  })
+}
+```
+
+Передайте ровно один параметр из `sql`, `queryClient`, `driver` и `connectionString`.
+С готовым драйвером пакет создаёт только пул. Со строкой подключения он создаёт ещё и драйвер, для которого можно указать `driverOptions`.
+С SQL-тегом или клиентом пакет использует пул приложения. Приложению и пакету нужна общая копия SDK.
+`await using` или `await connection.close()` закроет собственный пул, затем собственный драйвер. Прямой вызов `connection.client.close()` закрыл бы и чужой пул.
+
+Используйте `transactionOf(tx)`, чтобы получить исходную транзакцию для одной попытки `sql.begin()` или `sql.transaction()`.
 Метод `client.ownsTransaction(tx)` проверяет, что транзакцию выдал этот клиент.
 При вложенных вызовах `sql.do()` и `sql.begin()` каждый SQL-тег использует ближайшую сессию или транзакцию своего клиента. Явно переданный тег `tx` всегда привязан к исходной транзакции.
 `inQueryScope(client)` видит и внешний callback, даже если внутренний принадлежит другому клиенту. Попытка занять ещё одну сессию может привести к ожиданию собственной сессии или отдельному коммиту.
+
+### SQL строкой и потоковое чтение для интеграций
 
 В V7 класс `QueryClient` экспортируется из `@ydbjs/query`. Его методы запуска — `retrySession(options, callback)` и `retryTransaction(options, callback)`, либо `retrySession(callback)` и `retryTransaction(callback)` с настройками по умолчанию. Callback всегда передаётся последним. Также доступны `close()`, `destroy()` и structured disposal. Callback получает `(session, signal)` для текущей попытки. У корневого клиента нет методов `execute()`, `stream()`, `do()` и `transaction()`.
 

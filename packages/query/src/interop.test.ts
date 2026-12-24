@@ -1,8 +1,14 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { startClientServer } from './client.fixtures.ts'
 import { QueryClient, query } from './index.ts'
-import { inQueryScope, queryClientOf, transactionOf } from './interop.ts'
+import {
+	QueryClientSourceError,
+	acquireQueryClient,
+	inQueryScope,
+	queryClientOf,
+	transactionOf,
+} from './interop.ts'
 
 test('a SQL tag lends its existing pool and distinguishes independent query scopes', async ({
 	signal,
@@ -95,4 +101,111 @@ test('the SQL transaction and a package share one attempt, including its rollbac
 		})
 	}
 	expect(server.commits).toHaveLength(0)
+})
+
+test('an integration can borrow either client form without closing the application pool', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	let queryClient = queryClientOf(sql)
+	expect(queryClientOf(queryClient)).toBe(queryClient)
+	await sql`SELECT 1`.signal(signal)
+	{
+		await using first = acquireQueryClient({ sql })
+		await using second = acquireQueryClient({ queryClient })
+		expect(first.client).toBe(queryClient)
+		expect(second.client).toBe(queryClient)
+		await first.close()
+	}
+	await sql`SELECT 2`.signal(signal)
+	expect(server.createCount).toBe(1)
+	expect(server.deleted).toEqual([])
+})
+
+test('borrowing a driver creates an independent pool and leaves the driver usable', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	let { driver } = server
+	{
+		await using handle = acquireQueryClient({ driver })
+		expect(handle.client.driver).toBe(driver)
+		await handle.client.retrySession({ signal }, (session) => session.execute('SELECT 1'))
+	}
+	expect(server.deleted).toHaveLength(1)
+	await using sql = query(driver)
+	await sql`SELECT 2`.signal(signal)
+	expect(server.createCount).toBe(2)
+})
+
+test('a connection string drains the client before closing its driver', async ({ signal }) => {
+	using server = await startClientServer()
+	await using handle = acquireQueryClient({
+		connectionString: server.driver.cs.href,
+		driverOptions: { 'ydb.sdk.enable_discovery': false },
+	})
+	let { client } = handle
+	let entered = Promise.withResolvers<void>()
+	let resume = Promise.withResolvers<void>()
+	let operation = client.retrySession({ signal }, async (session) => {
+		entered.resolve()
+		await resume.promise
+		return session.execute('SELECT 1')
+	})
+	await Promise.race([entered.promise, operation])
+	let closing = handle.close()
+	try {
+		expect(handle.close()).toBe(closing)
+		await client.driver.ready(signal)
+		expect(server.deleted).toEqual([])
+	} finally {
+		resume.resolve()
+	}
+	await operation
+	await closing
+	expect(server.deleted).toHaveLength(1)
+	await expect(client.driver.ready(signal)).rejects.toThrow(/closed/)
+})
+
+test('a pool cleanup failure is shared by all closers and still releases the owned driver', async ({
+	signal,
+}) => {
+	let handle = acquireQueryClient({
+		connectionString: 'grpc://localhost:1/local',
+		driverOptions: { 'ydb.sdk.enable_discovery': false },
+	})
+	let failure = new Error('pool cleanup failed')
+	let close = handle.client.close.bind(handle.client)
+	using cleanup = vi.spyOn(handle.client, 'close').mockImplementation(async () => {
+		await close()
+		throw failure
+	})
+	await expect(handle.close()).rejects.toBe(failure)
+	await expect(handle[Symbol.asyncDispose]()).rejects.toBe(failure)
+	expect(cleanup).toHaveBeenCalledOnce()
+	await expect(handle.client.driver.ready(signal)).rejects.toThrow(/closed/)
+})
+
+test('an adapter cannot supply ambiguous options or swap the client and SQL fields', async () => {
+	using server = await startClientServer()
+	let { driver } = server
+	await using sql = query(driver)
+	let queryClient = queryClientOf(sql)
+	// @ts-expect-error JavaScript callers can pass an invalid options object.
+	expect(() => acquireQueryClient(null)).toThrow(QueryClientSourceError)
+	// @ts-expect-error An integration cannot implicitly create a client without a source.
+	expect(() => acquireQueryClient({})).toThrow(QueryClientSourceError)
+	// @ts-expect-error Even aliases of a single pool are mutually exclusive.
+	expect(() => acquireQueryClient({ sql, queryClient })).toThrow(/exactly one/)
+	// @ts-expect-error Driver options configure only a new driver.
+	expect(() => acquireQueryClient({ driver, driverOptions: {} })).toThrow(/driverOptions/)
+	// @ts-expect-error A SQL field requires a root SQL tag.
+	expect(() => acquireQueryClient({ sql: queryClient })).toThrow(/SQL tag/)
+	// @ts-expect-error A queryClient field requires a QueryClient.
+	expect(() => acquireQueryClient({ queryClient: sql })).toThrow(/QueryClient/)
+	// @ts-expect-error A query client does not represent its driver.
+	expect(() => acquireQueryClient({ driver: queryClient })).toThrow(/Driver/)
+	expect(() => acquireQueryClient({ connectionString: ' ' })).toThrow(QueryClientSourceError)
+	expect(server.createCount).toBe(0)
 })
