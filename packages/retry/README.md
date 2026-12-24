@@ -198,23 +198,20 @@ type RunContext = { idempotent: boolean; outcome?: RetryOutcome }
 
 let started = new WeakMap<RunContext, number>()
 
-tracingChannel<RunContext>('tracing:ydb:retry.run').subscribe({
-  start(ctx) {
-    started.set(ctx, performance.now())
-  },
-  asyncEnd(ctx) {
-    let start = started.get(ctx)
-
-    if (start === undefined) {
-      return
-    }
-
-    started.delete(ctx)
-    console.log('Retry run:', {
-      durationMs: performance.now() - start,
-      outcome: ctx.outcome,
-    })
-  },
+let runs = tracingChannel<RunContext>('tracing:ydb:retry.run')
+runs.start.subscribe((message) => {
+  let ctx = message as RunContext
+  started.set(ctx, performance.now())
+})
+runs.asyncEnd.subscribe((message) => {
+  let ctx = message as RunContext
+  let start = started.get(ctx)
+  if (start === undefined) return
+  started.delete(ctx)
+  console.log('Retry run:', {
+    durationMs: performance.now() - start,
+    outcome: ctx.outcome,
+  })
 })
 
 channel('ydb:retry.exhausted').subscribe((message) => {
@@ -233,20 +230,18 @@ import { tracingChannel } from 'node:diagnostics_channel'
 
 function observeAttempts(record: (attempt: number) => void) {
   let attempts = tracingChannel<{ attempt: number }>('tracing:ydb:retry.attempt')
-  let subscribers = {
-    start(ctx: { attempt: number }) {
-      try {
-        record(ctx.attempt)
-      } catch (error) {
-        console.error('Telemetry subscriber failed:', error)
-      }
-    },
+  function onStart(message: unknown) {
+    let ctx = message as { attempt: number }
+    try {
+      record(ctx.attempt)
+    } catch (error) {
+      console.error('Telemetry subscriber failed:', error)
+    }
   }
 
-  attempts.subscribe(subscribers)
-
+  attempts.start.subscribe(onStart)
   return () => {
-    attempts.unsubscribe(subscribers)
+    attempts.start.unsubscribe(onStart)
   }
 }
 ```

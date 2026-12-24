@@ -32,7 +32,6 @@ import { createDrizzle } from '@ydbjs/drizzle-adapter'
 
 let db = createDrizzle({
   connectionString: process.env['YDB_CONNECTION_STRING']!,
-  schema,
   logger: true,
 })
 ```
