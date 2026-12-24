@@ -1,0 +1,50 @@
+name: Search on YDB main
+
+on:
+  pull_request:
+    paths:
+      - 'packages/search/**'
+      - 'examples/search/**'
+      - '.github/workflows/search.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/search/**'
+      - 'examples/search/**'
+      - '.github/workflows/search.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: search-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      ydb:
+        # This nightly enables HybridRank, compact full-text indexes and index prefixes by default.
+        image: ydbplatform/local-ydb:nightly@sha256:2f108b3ac6efa9eb38c3ac6c4f922be1cde44780c27a9558a7f4c0b861b9d0ac
+        ports:
+          - 2136:2136
+        env:
+          YDB_USE_IN_MEMORY_PDISKS: true
+          YDB_ENABLE_STRICT_SERIALIZABLE_ISOLATION: true
+        options: --hostname localhost --memory 4g --cpus 2
+    env:
+      YDB_CONNECTION_STRING: grpc://localhost:2136/local
+      YDB_SEARCH_HYBRID: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Show YDB source revision
+        run: docker inspect --format 'YDB revision {{ index .Config.Labels "ydb.revision" }}' "${{ job.services.ydb.id }}"
+      - uses: ./.github/actions/setup
+      - run: npm run build -- --filter=@ydbjs/examples-search... --concurrency=2
+      - run: npm run test:integration --workspace=@ydbjs/search
+      - run: npm run start --workspace=examples/search

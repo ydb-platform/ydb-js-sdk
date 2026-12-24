@@ -1,0 +1,249 @@
+# @ydbjs/search
+
+Use the same SQL tag for application queries and search over a YDB row table.
+The alpha targets the [YDB main build exercised in CI](../../.github/workflows/search.yml).
+Search sends typed parameters through Query v7 and requires YDB to support implicit parameter types.
+The [catalog](../../examples/search/src/catalog.ts) and [knowledge base](../../examples/search/src/knowledge.ts) examples create temporary tables and remove them on exit.
+
+Install compatible versions of `@ydbjs/core`, `@ydbjs/query`, `@ydbjs/value` and `@ydbjs/search` together. The first three are peer dependencies. An adapter that accepts the application's SQL tag and Value classes must share those package instances. If a valid tag or type is rejected, check for duplicate installations with `npm ls @ydbjs/core @ydbjs/query @ydbjs/value`.
+
+## Search documents
+
+Use `DocumentStore` for a dedicated table of documents with string IDs and JSON metadata. Use `SearchCollection` below for business columns, custom indexes, ready-made vectors, filters and writes inside an application transaction.
+
+```ts
+import { Driver } from '@ydbjs/core'
+import { query } from '@ydbjs/query'
+import { DocumentStore } from '@ydbjs/search'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using sql = query(driver)
+await using manuals = new DocumentStore(sql, { table: 'manuals' })
+let signal = AbortSignal.timeout(120_000)
+
+// Provision once. Each DDL statement can finish independently.
+await manuals.create(signal)
+
+let id = 'manual-42'
+let first = await manuals.add(
+  { id, text: 'Restore a backup.', metadata: { language: 'en' } },
+  signal
+)
+let hits = await manuals.search({ text: 'restore backup', limit: 5 }, signal)
+await manuals.add(
+  { id, chunks: ['Take a snapshot.', 'Restore a snapshot.'], ifVersion: first.version },
+  signal
+)
+let current = await manuals.get(id, signal)
+await manuals.delete(id, signal)
+```
+
+The [document example](../../examples/search/src/documents.ts) uses BM25 without an embedding model. `create()` creates the table and the text index. A failed second statement can leave the table in place.
+Supply either one non-empty `text` or an ordered array of non-empty `chunks`. The application chooses boundaries. Each passage is one row with a copy of the metadata. A document must fit in one batch (up to 4,096 passages and 8 MiB of estimated payload including vectors).
+`search` returns passages in rank order. Several can share the same document `id`. Each includes a zero-based `chunkIndex`, `text`, `metadata`, `version` and a score when available. `get` returns the ordered chunks or `undefined`. `delete` removes the entire current document by ID and returns whether it existed.
+`add` replaces the whole document including metadata and deletes obsolete passages in one serializable transaction. The content version includes ordered chunks, serialized metadata (including key order), model name and dimensions. Repeating identical input returns `changed: false`. Restoring identical content restores its version.
+Use `ifVersion: null` for create-only or pass the version from a read to reject stale edits with `DocumentConflictError`. After an uncertain commit, read the current document before retrying.
+
+### Supply embeddings
+
+```ts
+await using guides = new DocumentStore(sql, {
+  table: 'guides',
+  embedding: {
+    model: 'my-model-v1',
+    dimensions: 384,
+    embed: (texts, signal) => myModel.embedDocuments(texts, signal),
+    embedQuery: (text, signal) => myModel.embedQuery(text, signal),
+  },
+})
+await guides.create(signal)
+await guides.add({ id: 'guide', text: 'Restore a snapshot.' }, signal)
+let nearest = await guides.search({ mode: 'knn', text: 'recover data', limit: 5 }, signal)
+```
+
+For asymmetric models use `embed` for documents and `embedQuery` for queries. Omit `embedQuery` to encode a query with `embed([text], signal)`. A single passage always goes through `embed`. BM25 never invokes either encoder.
+Use one model and dimension per table. Return one finite, nonzero float vector per text in order and honor the signal. Unchanged documents skip the model call. Embedding runs outside the transaction and holds no session. A concurrent change during embedding raises `DocumentConflictError`.
+The default mode stays `fulltext`. Exact cosine search (`knn`) needs no vector index. After loading representative documents, call `await guides.createVectorIndex(signal)` once to enable `ann` and `hybrid`. The same index build precautions below apply.
+
+At startup, call `await guides.validate(signal)` for the default BM25 mode or `await guides.validate({ mode: 'hybrid' }, signal)` for both indexes. Mode `knn` checks the table alone and `ann` requires only the vector index. Validation checks schema and index readiness. It never calls the model and cannot detect a change of model with the same dimensions.
+
+## Open a collection
+
+```ts
+import { Driver } from '@ydbjs/core'
+import { query } from '@ydbjs/query'
+import { SearchCollection } from '@ydbjs/search'
+import { Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using sql = query(driver)
+await using docs = new SearchCollection(sql, {
+  table: 'docs',
+  id: new Uint64Type(),
+  fields: {
+    title: new Utf8Type(),
+    language: new Utf8Type(),
+    embedding: { vector: Float32Vector, dimensions: 3 },
+  },
+  indexes: {
+    titles: { kind: 'fulltext', field: 'title' },
+    nearby: { kind: 'vector', field: 'embedding', similarity: 'cosine' },
+  },
+})
+```
+
+Construction checks the definition locally.
+Use a row table with a single primary key named `id`. Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
+`validate()` checks the full read and write contract, including undeclared required columns without defaults. For a read-only projection over an incompatible layout, such as a LangChain table with a nullable embedding, query the table directly with the SQL tag.
+The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
+Supply an optional final `AbortSignal` to bound the operation, including retries.
+
+### Share a collection with an integration
+
+For portable vector data use one row per passage with a stable `Utf8` key, text, a packed vector, JSON metadata and typed columns for searchable attributes. Preserve original passage IDs and map each source namespace to a separate table or a collision-free key. Restrict reads and writes to the authorized scope in application code. Grouping by an index prefix does not protect operations by ID.
+Let the application own the collection and SQL tag. A borrowing library should use the existing collection for the duration of a request and leave disposal to the application. This keeps the same data available to native code when the framework changes.
+
+```ts
+import type { InferId, InferInput, InferRow } from '@ydbjs/search'
+import type { TX } from '@ydbjs/query'
+
+type ArticleId = InferId<typeof docs> // bigint
+type ArticleInput = InferInput<typeof docs>
+type Article = InferRow<typeof docs> // embedding is Float32Array
+
+export function bindArticles(collection: typeof docs, tx: TX) {
+  return collection.withTransaction(tx)
+}
+```
+
+The inferred return type is a public `SearchRecords` handle with `get`, `upsert` and `delete` for that transaction attempt.
+
+## Provision a new table
+
+Run schema changes once in the application’s provisioning step.
+Load representative vectors before building a k-means index. Building on an empty table can leave one cluster and the tree does not retrain on each write.
+Use a server with consistent vector index builds enabled or pause writers during the build.
+The [vector index guide](https://ydb.tech/docs/en/dev/vector-indexes?version=main) explains how to choose training data and when to rebuild.
+
+```ts
+await docs.create(signal)
+await docs.import(source, { batchSize: 128 }, signal)
+await docs.createIndex('titles', signal)
+await docs.createIndex('nearby', signal)
+await docs.validate(signal)
+```
+
+Each DDL statement is independent. Cancellation stops waiting and the server may finish the build.
+After a lost response, inspect the table and index state before retrying DDL. There is no background polling or automatic drop.
+
+## Check an existing table
+
+Read `docs.definition` locally for declared fields, vector dimensions and indexes. This snapshot has no connection to server state.
+Use `await docs.describe(signal)` to inspect the actual table after a lost DDL response or a validation error. It returns the primary key, physical columns, index keys and status, reported vector settings and common analyzer settings, even if they differ from the declaration. Unavailable settings and unsupported column types are `null`. Unknown index status stays `unknown`. A missing index in this snapshot does not prove that a pending operation stopped.
+
+```ts
+let actual = await docs.describe(signal)
+let nearby = actual.indexes.find((index) => index.name === 'nearby')
+if (nearby?.kind === 'vector') {
+  console.log(nearby.status, nearby.vector.dimensions)
+}
+await docs.validate({ indexes: ['titles'] }, signal)
+```
+
+Call `await docs.validate(signal)` at startup before serving traffic, after deploying a changed definition, or to confirm that provisioning finished.
+It reads `DescribeTable` once per attempt and checks the primary key, column types and nullability, required extra columns, index readiness, key order, vector settings and BM25 analyzer.
+By default every declared index must be ready. Pass `{ indexes: ['titles'] }` to check only that index or `{ indexes: [] }` to check just the table. Both still check all declared columns and the write contract.
+On failure, inspect the named column or index and the underlying YDB error. Fix the mismatch or wait for the pending build before checking again.
+No data is sampled. A successful check does not establish vector quality, concurrent build consistency or whether HybridRank is enabled.
+Normal operations do not run this check or change the schema.
+
+## Write records
+
+`id` is the only primary key and must be unique across the collection. Prefixes group index entries and do not provide tenant isolation.
+For [full-text indexes](https://ydb.tech/docs/en/dev/fulltext-indexes?version=main#relevance), integer IDs map directly to document IDs. With a Utf8 key, YDB main manages an extra row ID and unique index. Keep using your own string IDs for writes, lookups and deletes.
+Supply every field, including explicit `null` for absent `OptionalType` values. For `Optional<Json>`, JavaScript `null` means SQL `NULL` and `new Json('null')` means a present JSON null. Lookups and search hits preserve this distinction. Other JSON values decode to native JavaScript values.
+Keep exact numeric IDs in typed columns because JSON uses JavaScript number precision.
+
+```ts
+let article = { id: 1n, title: 'Query retries', language: 'en', embedding: [1, 0, 0] }
+await docs.upsert([article], signal)
+```
+
+One `upsert` writes one atomic batch. The alpha accepts at most 4,096 rows and budgets 8 MiB per batch, counting UTF-8 text, packed bytes and 16 bytes per field. Server limits still apply.
+`import` pulls a sync or async iterable once, committing batches sequentially. IDs must be unique within each batch.
+On failure, `SearchImportError.completed` counts acknowledged records. The last write may have committed even if the caller cancelled. Do not blindly replay a write over concurrent updates.
+Pass the same signal to producers that perform their own I/O.
+For a large [knowledge base](../../examples/search/src/knowledge.ts), feed pages from an async generator into `import` to avoid loading the entire corpus into memory.
+The import waits for each batch acknowledgement before continuing. Disposing the collection can stop the import while other application queries keep using the same pool.
+
+## Combine search records and application SQL
+
+Pass the transaction tag from `sql.begin()` to `docs.withTransaction(tx)` for `get`, `delete` and `upsert`.
+The [catalog example](../../examples/search/src/catalog.ts) updates a price and adds a product in the same transaction.
+The migration builds a vector index under a staging name, renames it with SQL and validates the resulting schema.
+A query using `VIEW` selects candidates by cosine similarity, then `knn` reranks those IDs by Euclidean distance.
+The outer callback owns commit and may run again, so prepare external inputs before entering it.
+
+```ts
+await sql.begin({ signal }, async (tx) => {
+  let records = docs.withTransaction(tx)
+  await tx`UPDATE docs SET language = ${'en'} WHERE language = ${'eng'}`
+  await records.upsert([article])
+})
+```
+
+Standalone collection methods reject calls inside a callback of the same SQL client to prevent an independent commit or a wait on the session already in use.
+
+## Choose a search
+
+```ts
+let hits = await docs.knn(
+  {
+    field: 'embedding',
+    vector: [1, 0, 0],
+    similarity: 'cosine',
+    filter: { language: 'en', $or: [{ title: 'Query retries' }, { title: 'Sessions' }] },
+    fields: ['title'],
+    limit: 10,
+  },
+  signal
+)
+```
+
+Omit `index` when exactly one index of that kind is declared. For hybrid search, the collection can infer a single pair with matching prefix fields.
+
+```ts
+let matches = await docs.hybrid({ text: 'query retries', vector: [1, 0, 0], limit: 10 }, signal)
+let titles = await docs.hybrid(
+  {
+    text: 'query retries',
+    vector: [1, 0, 0],
+    indexes: { text: 'titles', vector: 'nearby' },
+    candidates: { text: 100, vector: 200 },
+    fusion: { kind: 'rrf', weights: { text: 1, vector: 2 } },
+    fields: ['title'],
+    limit: 10,
+  },
+  signal
+)
+```
+
+- `knn` ranks matching rows exactly. Use `filter: { id: { in: candidateIds } }` to rerank a non-empty list of ANN candidates. Separate search calls can observe different snapshots.
+- `ann` searches a named vector index. Bind every declared prefix column by equality. An approximate search can miss neighbors or return fewer hits.
+- `fulltext` uses BM25 with standard tokenization and lowercase normalization by default. A prefixed index computes statistics separately per group.
+- `hybrid` uses native reciprocal rank fusion. Both indexes must have the same prefix fields. Each branch admits up to its own `candidates` count (1–65,536, default 10 × `limit` per branch). Weights default to 1 each and affect ranking, not admission to the pool. The optional `candidateFilter` runs after fusion, before the final limit.
+
+For cosine, normalize Float32 embeddings before writing and querying. [YDB multiplies the squared norms in Float32](https://github.com/ydb-platform/ydb/blob/d58ee70f72b6a011c65ad573a17ea94ba2929b9d/ydb/library/yql/udfs/common/knn/knn-distance.h#L322-L333).
+The package accepts squared norms from 2⁻⁶² through 2⁶³ for cosine queries and writes to declared cosine indexes. Exact cosine search excludes unsafe stored vectors. Check existing data before building cosine indexes, including rows written by other clients.
+
+The alpha uses [FulltextScore](https://ydb.tech/docs/en/yql/reference/builtins/fulltext?version=main) on a relevance index. All search terms must match by default. The collection uses the standard tokenizer and an explicit lowercase filter, without the stop-word removal of the standard analyzer preset.
+Logical groups in `filter` apply to other columns. For example, `text: 'query retries'` with `filter: { $or: [{ category: 'sdk' }, { category: 'operations' }] }` still requires both terms.
+For [HybridRank](https://ydb.tech/docs/en/yql/reference/syntax/select/hybrid_search?version=main), a row can also qualify through the vector branch alone.
+
+Filters combine scalar comparisons by AND. Use `$and`, `$or` and `$not` for groups, `in` and `ne` for membership and inequality, and `gt`, `gte`, `lt`, `lte` for ranges.
+Use `null` and `{ ne: null }` to test nullable columns explicitly. Other comparisons follow YQL null semantics.
+Search returns up to `limit` hits (1–4,096) in best-first order, with `id` and selected `fields`. Vector and text searches also return the raw `score`. Lower distances and higher similarities or BM25 scores rank first.
+The default projection omits vectors. Pass `fields: []` for IDs and available scores only. For conditional projections use `fields: includeVector ? ['embedding'] as const : undefined` and check `'embedding' in hit.fields` before reading the vector.
+Select only the fields you need because the result is materialized in memory.
+`get(ids)` returns full records in input order, omitting duplicates and missing IDs. Both `get` and `delete` accept up to 4,096 IDs.

@@ -1,0 +1,267 @@
+import { expect, test } from 'vitest'
+import { OptionalType } from '@ydbjs/value/optional'
+import {
+	BoolType,
+	DoubleType,
+	Int32Type,
+	Int64,
+	Int64Type,
+	JsonType,
+	Uint32Type,
+	Uint64Type,
+	Utf8Type,
+} from '@ydbjs/value/primitive'
+import { typeToString } from '@ydbjs/value/print'
+import { BitVector, Float32Vector, Int8Vector, Uint8Vector } from '@ydbjs/value/vector'
+
+import { Schema } from './schema.ts'
+import { ann, fulltext, hybrid, knn } from './search.ts'
+import { batch, decode } from './values.ts'
+
+let fields = {
+	body: new Utf8Type(),
+	language: new Utf8Type(),
+	year: new Uint32Type(),
+	price: new DoubleType(),
+	published: new BoolType(),
+	author: new OptionalType(new Utf8Type()),
+	metadata: new JsonType(),
+	vector: { vector: Float32Vector, dimensions: 3 },
+}
+
+let docs = new Schema({
+	table: 'docs',
+	id: new Uint64Type(),
+	fields,
+
+	indexes: {
+		text: { kind: 'fulltext', field: 'body', ranking: 'bm25', stemming: 'russian' },
+		scoped: { kind: 'vector', field: 'vector', distance: 'euclidean', prefix: ['language'] },
+		global: { kind: 'vector', field: 'vector', similarity: 'inner_product' },
+	},
+})
+
+let query = { field: 'vector', vector: [0, 1, 0], distance: 'manhattan', limit: 5 } as const
+
+test('nested filters keep values out of YQL and preserve schema types and null tests', () => {
+	let input = "ru' OR true --"
+
+	let plan = fulltext(docs, {
+		index: 'text',
+		text: 'article',
+		limit: 5,
+		filter: {
+			language: input,
+			$and: [
+				{ $or: [{ author: null }, { author: { ne: 'unknown' } }] },
+				{ $not: { year: { in: [1999, 2000] } } },
+				{ published: true, price: { gte: 0, lt: 10 } },
+			],
+		},
+	})
+
+	expect(plan.sql).not.toContain('DECLARE')
+	expect(plan.sql).not.toContain(input)
+	expect(plan.sql).not.toContain('article')
+	expect(plan.sql).toMatch(
+		/FulltextScore.* > 0 AND .* IS NULL.* OR .*!=.*AND \(NOT .* IN .*AND .*>=.* AND .*</
+	)
+
+	let bindings = Object.values(plan.parameters)
+
+	expect(
+		bindings.map((item) => {
+			return typeToString(item.type)
+		})
+	).toEqual(['Utf8', 'Utf8', 'Utf8', 'List<Uint32>', 'Bool', 'Double', 'Double', 'Uint64'])
+	expect(bindings[1]!.encode().value.value).toBe(input)
+
+	expect(docs.createIndex('text')).toContain(
+		'tokenizer=standard, use_filter_lowercase=true, use_filter_snowball=true, language=russian'
+	)
+})
+
+test('filters reject ambiguous ranges, empty lists and accidental conditions on non-scalar fields', () => {
+	for (let condition of [
+		{ year: { gt: 1, gte: 2 } },
+		{ year: { in: [] } },
+		{ price: null },
+		{ published: { lte: true } },
+		{ language: { contains: 'a' } },
+		{ metadata: { name: 'a' } },
+		{ vector: [0, 1, 0] },
+		{},
+		{ $not: {} },
+		{ $or: [{ year: 2026 }, {}] },
+	]) {
+		expect(() => {
+			knn(docs, { ...query, filter: condition })
+		}).toThrow(TypeError)
+	}
+
+	let plan = knn(docs, { ...query, filter: { author: { ne: null } } })
+	expect(plan.sql).toContain('IS NOT NULL')
+	expect(plan.sql).toContain('ManhattanDistance')
+	expect(plan.sql).not.toContain(' VIEW ')
+})
+
+test('prefix bindings, projections and candidate budgets cannot accidentally widen a query', () => {
+	let text = 'one'
+	let vector = query.vector
+
+	expect(() => {
+		hybrid(docs, { text, vector, indexes: { text: 'text', vector: 'scoped' }, limit: 10 })
+	}).toThrow(/same prefix/)
+	expect(() => {
+		hybrid(docs, { text, vector, candidates: { text: 15, vector: 0 }, limit: 10 })
+	}).toThrow(/candidates/)
+
+	expect(() => {
+		fulltext(docs, { index: 'text', text: ' ', limit: 1 })
+	}).toThrow(/text/)
+	expect(() => {
+		fulltext(docs, { index: 'text', text: 'x', prefix: { language: 'en' }, limit: 1 })
+	}).toThrow(/global/)
+
+	expect(() => {
+		ann(docs, { index: 'scoped', vector: query.vector, limit: 1, prefix: { region: 'us' } })
+	}).toThrow(/prefix/)
+	expect(() => {
+		ann(docs, { index: 'global', vector: query.vector, limit: 1, fields: ['year', 'year'] })
+	}).toThrow(/fields/)
+
+	expect(() => {
+		knn(docs, { ...query, fields: ['secret'] })
+	}).toThrow(/projection/)
+
+	let plan = ann(docs, { index: 'global', vector: query.vector, limit: 1 })
+	expect(plan.sql).toMatch(/ORDER BY Knn::InnerProductSimilarity.* DESC/)
+	expect(plan.names).not.toContain('vector')
+})
+
+test('invalid definitions fail before creating tables or building indexes', () => {
+	let def = { table: 'docs', fields, id: new Uint64Type() }
+	let index = { kind: 'vector', field: 'vector', similarity: 'cosine' } as const
+
+	for (let prefix of [['year', 'year'], ['id'], ['metadata'], ['author'], ['missing']]) {
+		expect(() => {
+			return new Schema({ ...def, indexes: { bad: { ...index, prefix } } })
+		}).toThrow(/prefix/)
+	}
+
+	expect(() => {
+		return new Schema({ ...def, indexes: { bad: { ...index, clusters: 1 } } })
+	}).toThrow(/cluster/)
+	expect(() => {
+		return new Schema({ ...def, indexes: { bad: { ...index, field: 'body' } } })
+	}).toThrow(/vector field/)
+
+	expect(() => {
+		return new Schema({
+			...def,
+			indexes: { bad: { kind: 'fulltext', field: 'year', ranking: 'bm25' } },
+		})
+	}).toThrow(/Utf8/)
+
+	expect(() => {
+		return new Schema({ ...def, indexes: { 'bad"index': index } })
+	}).toThrow(/index name/)
+	expect(() => {
+		return new Schema({ ...def, fields: { id: new Int32Type() } })
+	}).toThrow(/Reserved/)
+
+	expect(() => {
+		return new Schema({ ...def, fields: { vector: { vector: Float32Vector, dimensions: 0 } } })
+	}).toThrow(/dimensions/)
+})
+
+test('packed integer and bit columns round-trip without treating a Uint8Array view as a wire buffer', () => {
+	let schema = new Schema({
+		table: 'vectors',
+		id: new Int64Type(),
+		fields: {
+			signed: { vector: Int8Vector, dimensions: 2 },
+			unsigned: { vector: Uint8Vector, dimensions: 2 },
+			bits: { vector: BitVector, dimensions: 2 },
+		},
+
+		indexes: {
+			s: { kind: 'vector', field: 'signed', distance: 'euclidean' },
+			u: { kind: 'vector', field: 'unsigned', distance: 'manhattan' },
+			b: { kind: 'vector', field: 'bits', similarity: 'cosine' },
+		},
+	})
+
+	let row = {
+		id: new Int64(-12n),
+		signed: [-1, 2],
+		unsigned: new Uint8Array([99, 255, 1, 99]).subarray(1, 3),
+		bits: [1, 0],
+	}
+
+	let encoded = batch(schema, [row])
+	let values = encoded.items[0]!.items.map((item) => {
+		return item.encode().value.value
+	})
+
+	expect(decode(schema, schema.row.names, values, 0)).toEqual({
+		id: -12n,
+		signed: Int8Array.of(-1, 2),
+		unsigned: Uint8Array.of(255, 1),
+		bits: Uint8Array.of(1, 0),
+	})
+
+	expect(schema.createIndex('s')).toContain('vector_type="int8"')
+	expect(schema.createIndex('u')).toContain('vector_type="uint8"')
+	expect(schema.createIndex('b')).toContain('vector_type="bit"')
+
+	expect(() => {
+		batch(schema, [{ ...row, bits: [0, 0] }])
+	}).toThrow(/nonzero/)
+	expect(() => {
+		batch(schema, [{ ...row, unsigned: [256, 1] }])
+	}).toThrow(/unsigned/)
+})
+
+test('only unambiguous indexes can be omitted and hybrid budgets follow the requested limit', () => {
+	let request = { text: 'one', vector: query.vector, limit: 3 }
+	let plan = hybrid(docs, request)
+
+	expect(plan.sql).toContain('("text", "global") AS Indexes')
+	expect(plan.sql).toContain('(30, 30) AS Limits')
+	expect(fulltext(docs, { text: 'one', limit: 1 }).sql).toContain('VIEW `text`')
+
+	expect(() => {
+		ann(docs, { vector: query.vector, limit: 1 })
+	}).toThrow(/Specify index/)
+
+	let ambiguous = new Schema({
+		table: 'docs',
+		fields,
+		id: docs.id,
+		indexes: {
+			...Object.fromEntries(docs.indexes),
+			another: { kind: 'fulltext', field: 'language' },
+		},
+	})
+
+	expect(() => {
+		hybrid(ambiguous, request)
+	}).toThrow(/Specify indexes/)
+
+	let explicit = hybrid(ambiguous, {
+		...request,
+		indexes: { text: 'another', vector: 'global' },
+		candidates: { text: 10, vector: 15 },
+		fusion: { kind: 'rrf', weights: { text: 1, vector: 0.5 } },
+	})
+
+	expect(explicit.sql).toContain('("another", "global") AS Indexes')
+	expect(explicit.sql).toContain('(10, 15) AS Limits, (1, 0.5) AS Weights')
+
+	for (let text of [NaN, Infinity, -1, 0, '0) AS Weights' as unknown as number]) {
+		expect(() => {
+			hybrid(docs, { ...request, fusion: { kind: 'rrf', weights: { text, vector: 0 } } })
+		}).toThrow(/weights/)
+	}
+})

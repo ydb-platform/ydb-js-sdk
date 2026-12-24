@@ -1,0 +1,9 @@
+---
+'@ydbjs/search': minor
+---
+
+Add `DocumentStore` for BM25 search, atomic passage replacement, version checks and optional application-provided embeddings.
+Add a typed SearchCollection for exact, approximate, BM25 and hybrid retrieval, explicit schema management and transaction-aware document writes.
+Inspect local definitions and live table descriptions, validate indexes by name or search mode and supply a separate query encoder for asymmetric embeddings.
+Share the application's core, query and value installations through peer dependencies. Use InferId, InferInput, InferRow and SearchRecords when exposing typed library boundaries.
+Pass the application SQL tag to `new SearchCollection(sql, definition)` and share a `sql.begin()` transaction with `collection.withTransaction(tx)`.
