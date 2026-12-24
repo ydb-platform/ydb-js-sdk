@@ -9,7 +9,7 @@ Treat these objects and the protobuf returned by `encode()` as read-only: editin
 ## Installation
 
 ```sh
-npm install @ydbjs/value
+npm install @ydbjs/value@alpha
 ```
 
 ## Create parameters
