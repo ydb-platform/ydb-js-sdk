@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { abortable } from '@ydbjs/abortable'
 import type { QueryClient, QueryExecutor, SQLClient } from '@ydbjs/query'
-import { queryClientOf } from '@ydbjs/query/interop'
 import { List, ListType } from '@ydbjs/value/list'
 import { Json, JsonType, Uint32Type, Utf8, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
@@ -192,9 +191,8 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 
 	constructor(source: SQLClient | QueryClient, config: C) {
 		options(config, ['table', 'embedding'], 'document store')
-		let client = typeof source === 'function' ? queryClientOf(source) : source
-		this.#operations = new Operations(client)
-		this.#store = collection(client, config.table, config.embedding)
+		this.#operations = new Operations(source)
+		this.#store = collection(this.#operations.client, config.table, config.embedding)
 		this.#table = quote(config.table)
 	}
 

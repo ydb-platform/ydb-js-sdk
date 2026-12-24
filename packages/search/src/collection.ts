@@ -1,7 +1,7 @@
 import { abortable } from '@ydbjs/abortable'
 import { kRegisterLibrary } from '@ydbjs/core'
 import {
-	QueryClient,
+	type QueryClient,
 	type QueryExecutor,
 	type SQLClient,
 	SessionPoolClosedError,
@@ -191,10 +191,10 @@ export class Operations {
 	#drain?: PromiseWithResolvers<void>
 	#closed = false
 
-	constructor(readonly client: QueryClient) {
-		if (!(client instanceof QueryClient)) {
-			throw new TypeError('Expected a QueryClient from the same installation of @ydbjs/query')
-		}
+	readonly client: QueryClient
+
+	constructor(source: SQLClient | QueryClient) {
+		this.client = queryClientOf(source)
 	}
 
 	async run<T>(
@@ -258,9 +258,9 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	#schema: Schema
 	#operations: Operations
 	constructor(source: SQLClient | QueryClient, definition: Definition<K, F, I>) {
-		let client = typeof source === 'function' ? queryClientOf(source) : source
+		let operations = new Operations(source)
+		let { client } = operations
 		let schema = new Schema(definition)
-		let operations = new Operations(client)
 		super(client, schema, operations.run.bind(operations))
 		this.#operations = operations
 		this.#schema = schema
