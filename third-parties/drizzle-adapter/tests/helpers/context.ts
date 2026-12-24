@@ -184,7 +184,7 @@ export function createLiveContext(): LiveTestContext {
 	})
 
 	afterAll(async () => {
-		db?.$client.close()
+		await db?.$client.close()
 	})
 
 	return {

@@ -22,7 +22,7 @@ test('closes the owned pool and registers borrowed drivers and clients', async (
 	let adapter = drizzle(server.driver).$client
 
 	await adapter.ready(tc.signal)
-	adapter.close()
+	await adapter.close()
 
 	expect(ready).toHaveBeenCalledWith(tc.signal)
 	expect(adapter.client.closed).toBe(true)
@@ -30,7 +30,7 @@ test('closes the owned pool and registers borrowed drivers and clients', async (
 	await using client = new QueryClient(server.driver)
 	let db = drizzle(client)
 
-	db.$client.close()
+	await db.$client.close()
 	let result = await client.retrySession({ signal: tc.signal }, (session) => {
 		return session.execute('SELECT 1')
 	})
@@ -321,6 +321,7 @@ test('rejects SQL tags, callbacks and custom executors before opening a session'
 	let execute = vi.fn(async () => ({ rows: [] }))
 	for (let source of [
 		sqlTag,
+		{ sql: sqlTag },
 		execute,
 		{ execute },
 		{ client: { execute } },
@@ -332,4 +333,60 @@ test('rejects SQL tags, callbacks and custom executors before opening a session'
 	expect(execute).not.toHaveBeenCalled()
 	expect(server.createCount).toBe(0)
 	expect('fromCallback' in YdbDriver).toBe(false)
+})
+
+test('closing a Drizzle pool waits for the last statement before closing its driver', async ({
+	signal,
+}) => {
+	let started = Promise.withResolvers<void>()
+	let resume = Promise.withResolvers<void>()
+	using server = await startClientServer({
+		async *executeQuery() {
+			started.resolve()
+			await resume.promise
+			yield resultPart([1])
+		},
+	})
+	let db = drizzle({
+		connectionString: server.driver.cs.href,
+		driverOptions: { 'ydb.sdk.enable_discovery': false },
+	})
+	let reading = db.execute(sql`SELECT 1`)
+	await Promise.race([started.promise, reading])
+	let closing = db.$client.close()
+	try {
+		expect(db.$client.close()).toBe(closing)
+		await db.$client.driver.ready(signal)
+		expect(server.deleted).toEqual([])
+	} finally {
+		resume.resolve()
+	}
+	await expect(reading).resolves.toEqual([{ id: 1 }])
+	await closing
+	expect(server.deleted).toHaveLength(1)
+	await expect(db.$client.driver.ready(signal)).rejects.toThrow(/closed/)
+})
+
+test('Drizzle does not acquire a second session from an enclosing SQL callback', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver, {
+		poolOptions: { maxSize: 1, waitQueueFactor: 0 },
+	})
+	let tag = query(client)
+	let db = drizzle(client)
+	await tag.do({ signal }, async () => {
+		await expect(db.execute(sql`SELECT 1`)).rejects.toMatchObject({
+			cause: expect.objectContaining({ message: expect.stringContaining('sql.do()') }),
+		})
+	})
+	await tag.begin({ signal }, async () => {
+		await expect(db.transaction(async () => 1)).rejects.toThrow(/sql.begin/)
+	})
+	expect(server.executions).toHaveLength(0)
+	expect(server.begins).toHaveLength(1)
+	await db.$client.close()
+	await tag`SELECT 1`.signal(signal)
+	expect(server.createCount).toBe(1)
 })

@@ -353,5 +353,5 @@ try {
 	console.error('Drizzle adapter example failed:', error)
 	process.exitCode = 1
 } finally {
-	db.$client.close()
+	await db.$client.close()
 }

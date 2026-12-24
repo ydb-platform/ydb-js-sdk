@@ -16,7 +16,7 @@ The `createDrizzle` function (aliased as `drizzle`) is the entry point for creat
 
 - `createDrizzle(driver, config?)` creates a session pool on the supplied `Driver`.
 - `createDrizzle(client, config?)` shares the supplied `QueryClient` and its session pool.
-- `createDrizzle(connectionString, config?)` creates a driver and a pool. You can also pass a single options object `{ connectionString, schema, logger, casing }`.
+- `createDrizzle(connectionString, config?)` creates a driver and a pool. You can also pass a single options object `{ connectionString, driverOptions, schema, logger, casing }`.
 
 ### Options
 
@@ -39,14 +39,14 @@ const db = createDrizzle({
 
 ### Lifecycle Management
 
-A connection string gives the adapter ownership of both the driver and the session pool. `drizzle(driver)` owns only the pool. Call `db.$client.close()` to release adapter-owned resources. The owner of a shared `QueryClient` closes it.
+A connection string gives the adapter ownership of both the driver and the session pool. `drizzle(driver)` owns only the pool. Call `await db.$client.close()` to release adapter-owned resources. The owner of a shared `QueryClient` closes it.
 
 ```ts
 await db.$client.ready()
 
 // ... application logic ...
 
-db.$client.close()
+await db.$client.close()
 ```
 
 ## Execution Methods

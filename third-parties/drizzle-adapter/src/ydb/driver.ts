@@ -2,6 +2,12 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Driver, kRegisterLibrary } from '@ydbjs/core'
 import { type OperationOptions, QueryClient, type QueryExecutor } from '@ydbjs/query'
+import {
+	type QueryClientHandle,
+	type QueryClientSource,
+	acquireQueryClient,
+	inQueryScope,
+} from '@ydbjs/query/interop'
 import type { JSValue } from '@ydbjs/value'
 import { mapYdbQueryError } from './errors.js'
 
@@ -139,39 +145,46 @@ export function mapStatementError(
 	return tx ? tx.mapError(sql, params, cause) : mapYdbQueryError(sql, params, cause)
 }
 
-export interface YdbDriverOptions {
-	connectionString: string
+export type YdbDriverOptions = Extract<QueryClientSource, { connectionString: string }>
+
+function connection(source: string | YdbDriverOptions | Driver | QueryClient): QueryClientSource {
+	if (typeof source === 'string') return { connectionString: source }
+	if (source instanceof Driver) return { driver: source }
+	if (source instanceof QueryClient) return { queryClient: source }
+	if (
+		!source ||
+		typeof source !== 'object' ||
+		typeof source.connectionString !== 'string' ||
+		'client' in source
+	) {
+		throw new TypeError('Expected a Driver, QueryClient, or connection string.')
+	}
+	return source
 }
 
-export class YdbDriver implements YdbExecutor {
-	readonly driver: Driver
-	#client: QueryClient
-	#owned: 'driver' | 'pool' | undefined
+export class YdbDriver implements YdbExecutor, AsyncDisposable {
+	#handle: QueryClientHandle
 
 	constructor(source: string | YdbDriverOptions | Driver | QueryClient) {
-		if (source instanceof QueryClient) {
-			this.#client = source
-		} else if (source instanceof Driver) {
-			this.#client = new QueryClient(source)
-			this.#owned = 'pool'
-		} else {
-			if (typeof source === 'object' && source && !('client' in source)) {
-				source = source.connectionString
-			}
-			if (typeof source !== 'string') {
-				throw new TypeError('Expected a Driver, QueryClient, or connection string.')
-			}
-
-			this.#client = new QueryClient(new Driver(source))
-			this.#owned = 'driver'
-		}
-
-		this.driver = this.#client.driver
+		this.#handle = acquireQueryClient(connection(source))
 		this.driver[kRegisterLibrary]('@ydbjs/drizzle-adapter', pkg.version)
 	}
 
+	get driver(): Driver {
+		return this.client.driver
+	}
+
 	get client(): QueryClient {
-		return this.#client
+		return this.#handle.client
+	}
+
+	#independentClient(): QueryClient {
+		if (inQueryScope(this.client)) {
+			throw new Error(
+				'Use Drizzle outside sql.do() and sql.begin() on the same QueryClient. Use db.transaction() for Drizzle transactions.'
+			)
+		}
+		return this.client
 	}
 
 	ready(signal?: AbortSignal): Promise<void> {
@@ -189,7 +202,7 @@ export class YdbDriver implements YdbExecutor {
 			return tx.execute(sql, params, method, options)
 		}
 
-		return this.client.retrySession((executor) => {
+		return this.#independentClient().retrySession((executor) => {
 			return execQuery(executor, sql, params, method, options)
 		})
 	}
@@ -210,7 +223,7 @@ export class YdbDriver implements YdbExecutor {
 		let attempt: YdbTxExecutor | undefined
 
 		try {
-			return await this.client.retryTransaction(
+			return await this.#independentClient().retryTransaction(
 				{ ...operation, isolation },
 				async (executor) => {
 					let tx = new YdbTxExecutor(executor)
@@ -229,13 +242,11 @@ export class YdbDriver implements YdbExecutor {
 		}
 	}
 
-	close(): void {
-		if (this.#owned) {
-			this.client.destroy()
-		}
+	close(): Promise<void> {
+		return this.#handle.close()
+	}
 
-		if (this.#owned === 'driver') {
-			this.driver.close()
-		}
+	[Symbol.asyncDispose](): Promise<void> {
+		return this.close()
 	}
 }

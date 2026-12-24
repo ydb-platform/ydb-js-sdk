@@ -15,7 +15,7 @@ title: Drizzle Adapter — Быстрый старт
 ## Установка
 
 ```sh
-npm install @ydbjs/drizzle-adapter drizzle-orm
+npm install @ydbjs/drizzle-adapter@alpha @ydbjs/core@alpha @ydbjs/query@alpha drizzle-orm@^0.45.2
 ```
 
 ## Подключение
@@ -24,13 +24,13 @@ npm install @ydbjs/drizzle-adapter drizzle-orm
 
 Передайте первым аргументом строку подключения, `Driver` или `QueryClient`. Во втором аргументе можно указать `schema`, `logger` и `casing`.
 
-| Вызов                       | Что закрывает `db.$client.close()`                               |
+| Вызов                       | Что закрывает `await db.$client.close()`                         |
 | --------------------------- | ---------------------------------------------------------------- |
 | `drizzle(connectionString)` | Драйвер и пул сессий                                             |
 | `drizzle(driver)`           | Только пул, который создал адаптер                               |
 | `drizzle(client)`           | Ничего. Приложение управляет общим `QueryClient` и его драйвером |
 
-Вариант `drizzle({ connectionString, schema })` тоже поддерживается.
+Для настройки нового драйвера используйте `drizzle({ connectionString, driverOptions, schema })`.
 
 ### Общий пул сессий
 
@@ -47,6 +47,8 @@ let db = drizzle(client)
 let sql = query(client)
 await sql`SELECT 1`
 ```
+
+Внутри `sql.do()` и `sql.begin()` нельзя начать отдельную операцию Drizzle на том же клиенте. Она могла бы ждать уже занятую сессию или записать данные вне транзакции.
 
 ## Описание схемы
 
@@ -140,7 +142,7 @@ await db.execute(sql`SELECT 1`)
 Закройте ресурсы адаптера при завершении приложения. Пул и драйвер переданного `QueryClient` закрывает владелец.
 
 ```ts
-db.$client.close()
+await db.$client.close()
 ```
 
 ## Runnable-примеры

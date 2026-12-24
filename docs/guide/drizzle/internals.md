@@ -23,21 +23,21 @@ import { Driver } from '@ydbjs/core'
 import { YdbDriver } from '@ydbjs/drizzle-adapter'
 
 // 1. From connection string
-let fromString = new YdbDriver('grpc://localhost:2136/local')
+await using fromString = new YdbDriver('grpc://localhost:2136/local')
 
 // 2. From an existing SDK Driver instance
-let sdkDriver = new Driver('grpc://localhost:2136/local')
-let driver = new YdbDriver(sdkDriver)
+using sdkDriver = new Driver('grpc://localhost:2136/local')
+await using driver = new YdbDriver(sdkDriver)
 ```
 
-`driver.close()` releases the pool and driver created by the adapter. With `new YdbDriver(client)`, the application owns both the supplied `QueryClient` and its driver.
+`await driver.close()` releases the pool and driver created by the adapter. With `new YdbDriver(client)`, the application owns both the supplied `QueryClient` and its driver.
 
 ### Key Methods
 
 - `await driver.ready(signal?)`: Ensures the driver is connected and ready.
 - `await driver.execute(yql, params, method, options?)`: Low-level YQL execution.
 - `await driver.transaction(callback, config?)`: Low-level transactional execution.
-- `driver.close()`: Releases driver resources. Synchronous; returns `void`.
+- `await driver.close()`: Waits for the owned pool to drain before closing an owned driver. Borrowed resources stay open.
 
 ## YdbSession
 

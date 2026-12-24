@@ -15,7 +15,7 @@ This guide covers installation, connection setup, schema declaration, basic CRUD
 ## Install
 
 ```sh
-npm install @ydbjs/drizzle-adapter drizzle-orm
+npm install @ydbjs/drizzle-adapter@alpha @ydbjs/core@alpha @ydbjs/query@alpha drizzle-orm@^0.45.2
 ```
 
 ## Connect
@@ -24,13 +24,13 @@ npm install @ydbjs/drizzle-adapter drizzle-orm
 
 Pass a connection string, a `Driver` or a `QueryClient` as the first argument. The optional second argument accepts `schema`, `logger` and `casing`.
 
-| Call                        | Resources released by `db.$client.close()`                         |
+| Call                        | Resources released by `await db.$client.close()`                   |
 | --------------------------- | ------------------------------------------------------------------ |
 | `drizzle(connectionString)` | Driver and session pool                                            |
 | `drizzle(driver)`           | Only the pool created by the adapter                               |
 | `drizzle(client)`           | None. The application owns the shared `QueryClient` and its driver |
 
-The options form `drizzle({ connectionString, schema })` is also supported.
+Use `drizzle({ connectionString, driverOptions, schema })` to configure a new driver.
 
 ### Share a session pool
 
@@ -47,6 +47,8 @@ let db = drizzle(client)
 let sql = query(client)
 await sql`SELECT 1`
 ```
+
+Drizzle rejects independent operations inside `sql.do()` or `sql.begin()` on the same client. They could wait for the session already in use or commit outside the transaction.
 
 ## Define a Schema
 
@@ -140,7 +142,7 @@ await db.execute(sql`SELECT 1`)
 Release adapter-owned resources on application shutdown. The owner of a shared `QueryClient` closes its pool and driver.
 
 ```ts
-db.$client.close()
+await db.$client.close()
 ```
 
 ## Runnable Examples

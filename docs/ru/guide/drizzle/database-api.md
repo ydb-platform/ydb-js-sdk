@@ -17,7 +17,7 @@ Runnable-приложение, которое покрывает большин�
 
 - `createDrizzle(driver, config?)` создаёт пул сессий поверх переданного `Driver`.
 - `createDrizzle(client, config?)` использует пул переданного `QueryClient`.
-- `createDrizzle(connectionString, config?)` создаёт драйвер и пул. Можно также передать один объект `{ connectionString, schema, logger, casing }`.
+- `createDrizzle(connectionString, config?)` создаёт драйвер и пул. Можно также передать один объект `{ connectionString, driverOptions, schema, logger, casing }`.
 
 ### Опции
 
@@ -40,14 +40,14 @@ const db = createDrizzle({
 
 ### Управление жизненным циклом
 
-При подключении по строке адаптер владеет драйвером и пулом сессий. `drizzle(driver)` владеет только пулом. Вызовите `db.$client.close()`, чтобы освободить ресурсы адаптера. Если вы передали общий `QueryClient`, его закрывает владелец.
+При подключении по строке адаптер владеет драйвером и пулом сессий. `drizzle(driver)` владеет только пулом. Вызовите `await db.$client.close()`, чтобы освободить ресурсы адаптера. Если вы передали общий `QueryClient`, его закрывает владелец.
 
 ```ts
 await db.$client.ready()
 
 // ... логика приложения ...
 
-db.$client.close()
+await db.$client.close()
 ```
 
 ## Выполнение запросов

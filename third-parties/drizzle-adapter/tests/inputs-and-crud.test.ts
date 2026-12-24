@@ -24,7 +24,7 @@ test.for(['driver', 'client', 'string', 'options'] as const)(
 			])
 			expect(db.query.users).toBeDefined()
 		} finally {
-			db.$client.close()
+			await db.$client.close()
 		}
 		expect(db.$client.client.closed).toBe(source !== 'client')
 		expect(client.closed).toBe(false)
