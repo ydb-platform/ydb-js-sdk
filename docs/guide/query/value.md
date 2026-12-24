@@ -8,7 +8,7 @@ title: Query — Types and Values
 
 - fromJs(js) — converts a JS value into a typed YDB value (type inference).
 - toJs(ydb) — converts a YDB value back into native JS.
-- Exposes type/value classes: Struct, List, Tuple, Dict, Optional, Null, primitives, etc.
+- Import constructors from subpaths such as `@ydbjs/value/optional` and `@ydbjs/value/primitive`.
 
 ## Quick start
 
@@ -109,5 +109,5 @@ console.log(toJsonString(TypeSchema, result.resultSets[0]!.columns[0]!.type!))
 
 - Use native JS values for parameters — the SDK wraps them into YDB Value.
 - For complex structures pass plain objects/arrays — fromJs will build the type automatically.
-- For nullable fields `null` is fine; use explicit Optional when strict control is needed.
+- Use `new Optional(null, itemType)` for a missing value of a known type.
 - Avoid mixing heterogeneous types within a single array, except for union-like struct merges (fields become Optional).

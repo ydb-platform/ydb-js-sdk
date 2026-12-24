@@ -4,7 +4,7 @@ title: Query — опции и API
 
 # Опции и API `@ydbjs/query`
 
-Ниже — полный обзор API клиента запросов и чейнируемых опций.
+Клиент для SQL строкой, теговый интерфейс и настройки выполнения запросов.
 
 ## Клиент и базовый синтаксис
 
@@ -12,12 +12,41 @@ title: Query — опции и API
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 
-let driver = new Driver(process.env.YDB_CONNECTION_STRING!)
+using driver = new Driver(process.env['YDB_CONNECTION_STRING'] ?? 'grpc://localhost:2136/local')
 await driver.ready()
 
-let sql = query(driver)
-let rows = await sql`SELECT 1 AS one`
+await using sql = query(driver)
+let [rows] = await sql`SELECT 1 AS one`
 ```
+
+### SQL строкой и границы повтора
+
+`new QueryClient(driver)` предоставляет `retrySession(options, callback)` и `retryTransaction(options, callback)`; настройки можно опустить, callback всегда последний.
+У корневого клиента нет `execute()` или `stream()`: эти методы доступны на исполнителе внутри callback.
+`retrySession()` использует одну сессию на попытку, а `retryTransaction()` объединяет запросы в транзакцию.
+Callback может выполниться несколько раз, поэтому создавайте накопители внутри него и учитывайте повтор внешних эффектов.
+Дочитайте поток до выхода из callback; ранний `break` отменяет RPC и не считается успешным завершением.
+
+```ts
+import { QueryClient } from '@ydbjs/query/client'
+
+type Row = { id: bigint }
+
+await using client = new QueryClient(driver)
+
+let result = await client.retrySession(
+  { signal: AbortSignal.timeout(5000), idempotent: true },
+  (session) => {
+    return session.execute<[Row]>('DECLARE $id AS Int64; SELECT $id AS id', { id: 42n })
+  }
+)
+
+console.log(result.resultSets[0].rows[0]?.id)
+```
+
+`query(client)` создаёт теговый интерфейс с общим пулом и жизненным циклом.
+`close()` ждёт завершения принятых операций; `destroy()` отменяет их немедленно.
+Оба метода оставляют переданный `Driver` открытым; закройте его после клиентов.
 
 ### Наборы результатов
 
@@ -42,9 +71,11 @@ console.log(users[0]?.id, counts[0]?.count)
 
 await using client = new QueryClient(driver)
 
-let result = await client.retrySession((session) =>
-  session.execute<[UserRow, CountRow]>('SELECT id FROM users; SELECT COUNT(*) AS count FROM users;')
-)
+let result = await client.retrySession((session) => {
+  return session.execute<[UserRow, CountRow]>(
+    'SELECT id FROM users; SELECT COUNT(*) AS count FROM users;'
+  )
+})
 
 console.log(result.resultSets[0].rows[0]?.id, result.resultSets[1].rows[0]?.count)
 console.log(
@@ -55,13 +86,13 @@ console.log(
 )
 ```
 
-## Чейнируемые опции запроса
+## Методы настройки запроса
 
 - `idempotent(flag?: boolean)` — помечает одиночный вызов как идемпотентный, что включает повторные попытки для кодов ошибок с «условной повторяемостью».
   - Внимание: игнорируется внутри `sql.begin`/`sql.transaction`.
 
 - `isolation(mode, settings?)` — задаёт изоляцию для одиночного вызова.
-  - Доступные режимы: `'implicit' | 'serializableReadWrite' | 'snapshotReadOnly' | 'onlineReadOnly' | 'staleReadOnly'`.
+  - Доступные режимы: `'implicit' | 'serializableReadWrite' | 'snapshotReadOnly' | 'snapshotReadWrite' | 'onlineReadOnly' | 'staleReadOnly'`.
   - Внутри активной транзакции изоляция задаётся только на уровне `sql.begin({ isolation })` / `sql.transaction(...)`. Применять `.isolation(...)` к `tx\`...\`` нельзя — она не действует для отдельного запроса.
 
 - `timeout(ms: number)` — общий таймаут выполнения одиночного запроса; учитывается при формировании AbortSignal.
@@ -82,9 +113,9 @@ console.log(
 
 - `parameter(name, value)` / `param(name, value)` — привязать JS-значение или явный YDB Value по имени. Передайте `undefined`, чтобы удалить привязку.
 
-- `signal(abortSignal)` — подмешать внешний AbortSignal.
+- `signal(abortSignal)` — задать внешний сигнал отмены. Повторный вызов заменяет его; для нескольких сигналов используйте `AbortSignal.any()`.
 
-- `execute()` — запустить выполнение «извне» и получить тот же `Query<T>` (удобно для fire‑and‑forget с событиями).
+- `execute()` — запустить выполнение и вернуть тот же `Query<T>`. Дождитесь объекта через `await`, чтобы получить результат или ошибку.
 
 - `cancel()` — отменить выполнение. Эквивалентно `controller.abort()` для внутреннего AbortController.
 
@@ -92,23 +123,32 @@ console.log(
 
 На экземпляре `Query<T>` доступны события (через `on(event, listener)`):
 
-- `retry` — срабатывает при повторе; полезно для логирования.
+- `retry` — получает `RetryContext` при повторе самостоятельного запроса. Для повтора callback используйте опцию `onRetry` у `retrySession()` или `retryTransaction()`.
 - `stats` — статистика выполнения, если включена `withStats()`.
-- `done` — завершение с результатом.
-- `error` — ошибка выполнения.
-- `cancel` — отмена исполнения пользователем.
+- `done` — получает массив наборов результатов, каждый набор — массив строк, как при `await query`.
+- `error` — получает ошибку выполнения, если на событие есть подписчик. Дождитесь запроса через `await`, чтобы обработать его отказ.
+- `cancel` — событие без аргументов при явном вызове `query.cancel()`. Отмена внешним сигналом и таймаут не публикуют это событие.
 - `metadata` — gRPC трейлеры (например, server hints/headers).
 
 ```ts
-const q = sql`SELECT * FROM users`.withStats(StatsMode.FULL)
-q.on('retry', (ctx) => console.log('retry', ctx.attempt, ctx.error))
-q.on('stats', (s) => console.log('cpu', s.queryPhaseStats?.cpuTimeUs))
+import { StatsMode } from '@ydbjs/api/query'
+
+let q = sql`SELECT * FROM users`.withStats(StatsMode.FULL)
+
+q.on('retry', (ctx) => {
+  console.log('retry', ctx.attempt, ctx.error)
+})
+
+q.on('stats', (s) => {
+  console.log('cpu(us)', s.totalCpuTimeUs)
+})
+
 await q
 ```
 
 ## Параметры и типы
 
-Интерполяции `${...}` всегда параметризуются и автоматически конвертируются через `@ydbjs/value`.
+Значения в `${...}` передаются как параметры через `@ydbjs/value`; `identifier()`, `fragment()` и `unsafe()` добавляют структуру SQL.
 
 - Именованные параметры:
 
@@ -126,8 +166,8 @@ await sql`SELECT $id AS id`.parameter('id', 42)
 
 Запрос выбрасывает `YDBError` (или другие ошибки) при неуспехе. Повторные попытки управляются флагом `idempotent()` и кодами ошибок.
 
-- Коды `ABORTED/OVERLOADED/UNAVAILABLE/BAD_SESSION/SESSION_BUSY` — повторяются всегда.
-- Коды `SESSION_EXPIRED/UNDETERMINED/TIMEOUT` — повторяются только при `idempotent(true)`.
+- Статусы YDB `ABORTED/OVERLOADED/UNAVAILABLE/BAD_SESSION/SESSION_BUSY` допускают повтор, пока хватает бюджета callback и операция не отменена.
+- Статусы YDB `SESSION_EXPIRED/UNDETERMINED/TIMEOUT` требуют `idempotent(true)`. Для транспорта действует отдельное правило: gRPC `INTERNAL` и `UNAVAILABLE` тоже требуют идемпотентности. Отмена вызывающим кодом и локальный таймаут завершают операцию.
 
 ```ts
 try {

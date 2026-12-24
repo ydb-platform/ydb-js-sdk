@@ -10,7 +10,7 @@ The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.tea
 - SELECT builders with joins, CTEs, set operators, `WITHOUT`, `FLATTEN`, `SAMPLE`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, windows, and YDB optimizer hints
 - Mutation builders for `insert`, `upsert`, `replace`, `update`, `batchUpdate`, `delete`, `batchDelete`
 - `db.query.*` relational queries through Drizzle relation metadata
-- Direct YQL via `db.execute(sql\`...\`)`and`db.values(...)`
+- Direct YQL through `db.execute()` and `db.values()`
 - `migrate()` with bookkeeping table, optional lock table, and recovery strategy
 - Typed YQL helpers: `numericHash` / `xxHash` / `crc32c` / `crc64`, `currentUtc*`, `random` / `randomNumber` / `randomUuid` with required per-row cache keys, `unwrap`, `maxOf` / `minOf`, `knnCosineDistance` and the rest of the `Knn::*` family
 - YDB-typed errors (`YdbUniqueConstraintViolationError`, `YdbAuthenticationError`, etc.) wrapping Drizzle's `DrizzleQueryError`
@@ -19,7 +19,7 @@ The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.tea
 ## Installation
 
 ```sh
-npm install @ydbjs/drizzle-adapter drizzle-orm
+npm install @ydbjs/drizzle-adapter drizzle-orm@^0.45.2
 ```
 
 Requires Node.js 20.19+ and `drizzle-orm@^0.45.2`.
@@ -35,7 +35,7 @@ Requires Node.js 20.19+ and `drizzle-orm@^0.45.2`.
   | `@ydbjs/drizzle-adapter/sql`      | YQL expression helpers (hash UDFs, `currentUtc*`, `random*`, `unwrap`, `maxOf`/`minOf`, `Knn::*`, set operators, pragmas, scripts) |
   | `@ydbjs/drizzle-adapter/migrator` | `migrate()` plus `build*Sql` DDL builders and migration types                                                                      |
 
-- **Driver ownership**: `createDrizzle({ connectionString })` owns the driver and closes it with `db.$client.close?.()`. Pass `{ driver }` to share an existing `YdbDriver` with other YDB clients.
+- **Driver ownership**: `createDrizzle({ connectionString })` owns the driver and closes it with `db.$client.close?.()`. Pass `{ client: new YdbDriver(driver) }` to borrow an existing SDK `Driver`. `YdbDriver.close()` closes only a driver it created; the application remains responsible for a borrowed SDK driver.
 - **Query execution**: all builders go through `YdbSession`, which uses the same driver/pool as `@ydbjs/query` under the hood.
 - **Result records**: mapped rows and nested selection groups are ordinary JavaScript objects. Selected names such as `__proto__` and `constructor` are own properties. Use `Object.hasOwn(row, name)` to check field presence.
 - **Migrations**: `migrate()` records every applied migration in a YDB table; with `migrationLock` enabled, parallel deploy jobs coordinate through a lock table instead of racing.
@@ -43,6 +43,8 @@ Requires Node.js 20.19+ and `drizzle-orm@^0.45.2`.
 ## Usage
 
 ### Quick Start
+
+Schema declarations do not create database tables. Apply migrations before running these queries. See [Migrations](#migrations) below.
 
 ```ts
 import { eq } from 'drizzle-orm'
@@ -65,7 +67,9 @@ let users = ydbTable(
     email: text('email').notNull(),
     createdAt: timestamp('created_at').notNull(),
   },
-  (t) => [primaryKey(t.hash, t.id)]
+  (t) => {
+    return [primaryKey(t.hash, t.id)]
+  }
 )
 
 let db = createDrizzle({
@@ -108,7 +112,9 @@ let articles = ydbTable(
     slug: text('slug').notNull(),
     title: text('title').notNull(),
   },
-  (t) => [primaryKey(t.hash, t.slug)]
+  (t) => {
+    return [primaryKey(t.hash, t.slug)]
+  }
 )
 
 await db.insert(articles).values({
@@ -134,20 +140,28 @@ Transactions are not nestable through the adapter — open one boundary at the t
 
 #### When to use `idempotent: true`
 
-`idempotent: true` opts the transaction into the `@ydbjs/retry` policy: on a retryable YDB failure the **entire callback re-runs from scratch**, not just the failed statement. Set it only when re-running the whole callback is safe.
+A definite conflict may replay the whole callback even with `idempotent: false`. With `accessMode: 'read only'` and no explicit isolation level, the adapter defaults to `idempotent: true`. Use `false` if replay is unsafe after an uncertain outcome.
 
 ```ts
-// Safe — only YDB mutations inside the callback
+// Repeating the same UPSERT values preserves the intended result.
 await db.transaction(
   async (tx) => {
-    await tx.insert(events).values({/* ... */}).execute()
+    await tx
+      .upsert(users)
+      .values({
+        hash: numericHash(1),
+        id: 1,
+        email: 'ada@example.com',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+      })
+      .execute()
   },
   { isolationLevel: 'serializableReadWrite', idempotent: true }
 )
 ```
 
 ```ts
-// UNSAFE — the Stripe charge will fire twice on retry
+// External side effects can run more than once when the callback is retried.
 await db.transaction(
   async (tx) => {
     await stripe.charges.create({/* ... */}) // external side effect!
@@ -157,7 +171,7 @@ await db.transaction(
 )
 ```
 
-When in doubt, leave `idempotent` unset and handle the retryable error in your own code.
+Keep external side effects outside the transaction callback.
 
 ### YQL Helpers
 

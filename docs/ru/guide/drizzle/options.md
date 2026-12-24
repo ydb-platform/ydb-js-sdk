@@ -46,7 +46,7 @@ let db = createDrizzle({
 
 - `accessMode`: `'read write' | 'read only'`.
 - `isolationLevel`: `'serializableReadWrite' | 'snapshotReadOnly'`.
-- `idempotent`: если `true`, адаптер сможет автоматически перезапустить транзакцию при сетевых ошибках.
+- При `accessMode: 'read only'` без явной изоляции адаптер по умолчанию задаёт `idempotent: true`. Передайте `false`, если повтор при неизвестном результате небезопасен. При конфликте транзакции SDK может повторить весь callback даже с `false`.
 
 ## Опции схемы
 

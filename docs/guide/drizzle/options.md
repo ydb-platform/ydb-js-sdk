@@ -46,7 +46,7 @@ Transaction options:
 
 - `accessMode`: `'read write' | 'read only'`.
 - `isolationLevel`: `'serializableReadWrite' | 'snapshotReadOnly'`.
-- `idempotent`: if `true`, allows automatic retries for the transaction on network errors.
+- With `accessMode: 'read only'` and no explicit isolation, the adapter defaults to `idempotent: true`. Set it to `false` to avoid replay after an uncertain outcome. A transaction conflict can still cause the entire callback to run again.
 
 ## Schema Options
 
