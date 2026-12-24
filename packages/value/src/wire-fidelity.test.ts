@@ -13,11 +13,12 @@ import {
 	Int32,
 	Int32Type,
 	Int64Type,
+	Text,
 	TextType,
 	Uint64Type,
 	Uuid,
 } from './primitive.js'
-import { StructType } from './struct.js'
+import { Struct, StructType } from './struct.js'
 import { TupleType } from './tuple.js'
 import type { Type } from './type.js'
 import type { Value } from './value.js'
@@ -155,6 +156,42 @@ test('keeps declared element types when the final list or dict item is absent', 
 	)
 })
 
+test('rejects list rows with different field names even when all cells are Int32', () => {
+	let rows = [fromJs({ id: 1, cost: 120 }), fromJs({ id: 2, qty: 3 })]
+	expect(() => new List(...rows)).toThrow(
+		'List item 1: expected type Struct<cost:Int32,id:Int32>, got Struct<id:Int32,qty:Int32>'
+	)
+})
+
+test('checks nested types and field positions in lists and declared structs', () => {
+	let fields = { id: new Int32(1), qty: new Int32(120) }
+	let reversed = new StructType(['qty', 'id'], [new Int32Type(), new Int32Type()], true)
+	let mismatches: [Value, Value][] = [
+		[new Int32(1), new Text('one')],
+		[new Optional(new Int32(1)), new Optional(new Text('one'))],
+		[new List(new Int32(1)), new List(new Text('one'))],
+		[new Struct(fields), new Struct(fields, reversed)],
+		[fromJs({ a: 1 }), fromJs({ b: 2 })],
+	]
+	for (let [left, right] of mismatches) {
+		expect(() => new List(left, right)).toThrow(TypeError)
+		let type = new StructType(['value'], [left.type])
+		expect(() => new Struct({ value: right }, type)).toThrow(TypeError)
+	}
+})
+
+test('rejects incompatible nested fields before applying a shared record schema', () => {
+	expect(() => fromJs([{ payload: { a: 1 } }, { payload: { b: 2 } }])).toThrow(
+		/Struct field payload/
+	)
+})
+
+test('distinguishes an explicit Null from a missing optional field in record arrays', () => {
+	expect(() => fromJs([{ qty: 3 }, { qty: null }])).toThrow(TypeError)
+	expect(() => fromJs([{ qty: null }, { qty: 3 }])).toThrow(TypeError)
+	expect(toJs(roundTrip(fromJs([{ qty: 3 }, {}])))).toEqual([{ qty: 3 }, { qty: null }])
+})
+
 test('keeps wire field order for a struct in a declared collection', () => {
 	let type = new ListType(
 		new StructType(['z', 'a'], [new Int32Type(), new OptionalType(new TextType())], true)
@@ -180,9 +217,15 @@ test('infers existing empty numeric typed arrays from their element type', () =>
 	}
 })
 
-test('converts Date, bytes and typed values inside lists by the same rules as standalone inputs', () => {
+test('converts list elements by the same rules as standalone inputs', () => {
 	let date = new globalThis.Date('2025-01-02T03:04:05.001Z')
-	for (let values of [[date], [Uint8Array.of(12, 13)], [new Int32(42)]]) {
+	for (let values of [
+		[date],
+		[Uint8Array.of(12, 13)],
+		[new Int32(42)],
+		[new Map([['a', 1]])],
+		[new Set([1, 'a'])],
+	]) {
 		let first = values[0]!
 		let v = fromJs(values as JSValue)
 		expect(v.type.encode()).toEqual(new ListType(fromJs(first as JSValue).type).encode())

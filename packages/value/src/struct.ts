@@ -4,6 +4,7 @@ import * as Ydb from '@ydbjs/api/value'
 import { Optional, OptionalType } from './optional.js'
 import { typeToString } from './print.js'
 import { type Type, TypeKind } from './type.js'
+import { assertType } from './type-check.js'
 import type { Value } from './value.js'
 
 export class StructType implements Type {
@@ -71,22 +72,15 @@ export class Struct<
 			for (let [name, type] of def) {
 				let objValue = obj[name] ?? null
 
-				if (objValue && objValue.type.kind !== type.kind) {
-					throw new Error(
-						`Invalid type for ${name}: expected ${typeToString(type)}, got ${typeToString(objValue.type)}`
-					)
-				}
-
-				if (objValue === null && type.kind !== TypeKind.OPTIONAL) {
+				if (objValue !== null) {
+					assertType(objValue.type, type, `Struct field ${name}`)
+					this.items.push(objValue)
+				} else if (type.kind === TypeKind.OPTIONAL) {
+					this.items.push(new Optional(null, (type as OptionalType).itemType))
+				} else {
 					throw new Error(
 						`Field ${name} is declared as ${typeToString(type)} but no value provided.`
 					)
-				}
-
-				if (objValue === null) {
-					this.items.push(new Optional(null, (type as OptionalType).itemType))
-				} else {
-					this.items.push(objValue)
 				}
 			}
 

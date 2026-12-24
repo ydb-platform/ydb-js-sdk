@@ -4,6 +4,7 @@ import * as Ydb from '@ydbjs/api/value'
 import { type Type, TypeKind } from './type.js'
 import type { Value } from './value.js'
 import { NullType } from './null.js'
+import { assertType } from './type-check.js'
 
 export class ListType implements Type {
 	readonly item: Type
@@ -30,18 +31,15 @@ export class ListType implements Type {
 
 export class List<T extends Value = Value> implements Value<ListType> {
 	readonly type: ListType
-	readonly items: T[] = []
+	readonly items: T[]
 	#valueInstance?: Ydb.Value
 
 	constructor(...items: T[]) {
-		let type: Type = new NullType()
-
-		for (let item of items) {
-			type = item.type
-			this.items.push(item)
+		this.type = new ListType(items[0]?.type ?? new NullType())
+		for (let i = 0; i < items.length; i++) {
+			assertType(items[i]!.type, this.type.item, `List item ${i}`)
 		}
-
-		this.type = new ListType(type)
+		this.items = items
 	}
 
 	encode(): Ydb.Value {
