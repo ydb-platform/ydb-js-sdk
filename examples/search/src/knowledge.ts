@@ -45,7 +45,7 @@ await using articles = new SearchCollection(sql, {
 await articles.create(signal)
 
 try {
-	await articles.upsert(
+	let imported = await articles.import(
 		[
 			{ id: 1n, title: 'Сбой питания', language: 'ru', year: 2025, embedding: [1, 0, 0] },
 			{ id: 2n, title: 'Сбой сети', language: 'ru', year: 2022, embedding: [9, 1, 0] },
@@ -53,8 +53,10 @@ try {
 			{ id: 4n, title: 'Power outage', language: 'en', year: 2025, embedding: [1, 0, 0] },
 			{ id: 5n, title: 'Monitoring', language: 'en', year: 2026, embedding: [0, 0, 1] },
 		],
+		{ batchSize: 2 },
 		signal
 	)
+	assert.equal(imported, 5)
 
 	await articles.createIndex('lexical', signal)
 	await articles.createIndex('semantic', signal)

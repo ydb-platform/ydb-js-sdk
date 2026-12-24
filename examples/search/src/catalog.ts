@@ -87,8 +87,39 @@ try {
 	assert.equal(exact[1]?.id, 'm3')
 	console.log('Exact matches', exact)
 
-	await products.createIndex('byCategory', signal)
+	// A migration can build the index under a staging name before publishing it.
+	let path = sql.identifier(table)
+	await sql`ALTER TABLE ${path} ADD INDEX building GLOBAL USING vector_kmeans_tree
+		ON (category, embedding)
+		WITH (similarity="cosine", vector_type="float", vector_dimension=3, levels=1, clusters=2)`.signal(
+		signal
+	)
+	await sql`ALTER TABLE ${path} RENAME INDEX building TO byCategory`.signal(signal)
 	await products.validate(signal)
+
+	let [candidates] = await sql<[{ id: string }]>`
+		PRAGMA ydb.KMeansTreeSearchTopSize = "2";
+		SELECT id FROM ${path} VIEW byCategory
+		WHERE category = ${'headphones'}
+		ORDER BY Knn::CosineSimilarity(embedding, ${new Float32Vector(vector)}) DESC
+		LIMIT 2
+	`.signal(signal)
+	assert(candidates.length > 0)
+
+	let ids = candidates.map(({ id }) => id)
+	let reranked = await products.knn(
+		{
+			field: 'embedding',
+			vector,
+			distance: 'euclidean',
+			filter: { id: { in: ids } },
+			fields: ['name', 'price'],
+			limit: ids.length,
+		},
+		signal
+	)
+	assert.deepEqual(new Set(reranked.map(({ id }) => id)), new Set(ids))
+	console.log('Reranked SQL candidates', reranked)
 
 	let nearby = await products.ann(
 		{
