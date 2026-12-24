@@ -16,6 +16,7 @@ await using manuals = new DocumentStore(sql, { table })
 
 try {
 	await manuals.create(signal)
+	await manuals.validate(signal)
 
 	let id = 'manual-42'
 	let first = await manuals.add(

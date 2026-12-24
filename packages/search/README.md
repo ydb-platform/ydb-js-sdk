@@ -4,6 +4,8 @@ Use the same SQL tag for application queries and search over a YDB row table.
 The alpha targets the [YDB main build exercised in CI](../../.github/workflows/search.yml).
 The [catalog](../../examples/search/src/catalog.ts) and [knowledge base](../../examples/search/src/knowledge.ts) examples create temporary tables and remove them on exit.
 
+Install compatible versions of `@ydbjs/core`, `@ydbjs/query`, `@ydbjs/value` and `@ydbjs/search` together. The first three are peer dependencies. An adapter that accepts the application's SQL tag and Value classes must share those package instances. If a valid tag or type is rejected, check for duplicate installations with `npm ls @ydbjs/core @ydbjs/query @ydbjs/value`.
+
 ## Search documents
 
 Use `DocumentStore` for a dedicated table of documents with string IDs and JSON metadata. Use `SearchCollection` below for business columns, custom indexes, ready-made vectors, filters and writes inside an application transaction.
@@ -49,7 +51,8 @@ await using guides = new DocumentStore(sql, {
   embedding: {
     model: 'my-model-v1',
     dimensions: 384,
-    embed: (texts, signal) => myModel.embed(texts, signal),
+    embed: (texts, signal) => myModel.embedDocuments(texts, signal),
+    embedQuery: (text, signal) => myModel.embedQuery(text, signal),
   },
 })
 await guides.create(signal)
@@ -57,8 +60,11 @@ await guides.add({ id: 'guide', text: 'Restore a snapshot.' }, signal)
 let nearest = await guides.search({ mode: 'knn', text: 'recover data', limit: 5 }, signal)
 ```
 
+For asymmetric models use `embed` for documents and `embedQuery` for queries. Omit `embedQuery` to encode a query with `embed([text], signal)`. A single passage always goes through `embed`. BM25 never invokes either encoder.
 Use one model and dimension per table. Return one finite, nonzero float vector per text in order and honor the signal. Unchanged documents skip the model call. Embedding runs outside the transaction and holds no session. A concurrent change during embedding raises `DocumentConflictError`.
 The default mode stays `fulltext`. Exact cosine search (`knn`) needs no vector index. After loading representative documents, call `await guides.createVectorIndex(signal)` once to enable `ann` and `hybrid`. The same index build precautions below apply.
+
+At startup, call `await guides.validate(signal)` for the default BM25 mode or `await guides.validate({ mode: 'hybrid' }, signal)` for both indexes. Mode `knn` checks the table alone and `ann` requires only the vector index. Validation checks schema and index readiness. It never calls the model and cannot detect a change of model with the same dimensions.
 
 ## Open a collection
 
@@ -92,6 +98,26 @@ Use a row table with a single primary key named `id`. Declared scalar types and 
 The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
 Supply an optional final `AbortSignal` to bound the operation, including retries.
 
+### Share a collection with an integration
+
+For portable vector data use one row per passage with a stable `Utf8` key, text, a packed vector, JSON metadata and typed columns for searchable attributes. Preserve original passage IDs and map each source namespace to a separate table or a collision-free key. Restrict reads and writes to the authorized scope in application code. Grouping by an index prefix does not protect operations by ID.
+Let the application own the collection and SQL tag. A borrowing library should use the existing collection for the duration of a request and leave disposal to the application. This keeps the same data available to native code when the framework changes.
+
+```ts
+import type { InferId, InferInput, InferRow } from '@ydbjs/search'
+import type { TX } from '@ydbjs/query'
+
+type ArticleId = InferId<typeof docs> // bigint
+type ArticleInput = InferInput<typeof docs>
+type Article = InferRow<typeof docs> // embedding is Float32Array
+
+export function bindArticles(collection: typeof docs, tx: TX) {
+  return collection.withTransaction(tx)
+}
+```
+
+The inferred return type is a public `SearchRecords` handle with `get`, `upsert` and `delete` for that transaction attempt.
+
 ## Provision a new table
 
 Run schema changes once in the application’s provisioning step.
@@ -112,8 +138,21 @@ After a lost response, inspect the table and index state before retrying DDL. Th
 
 ## Check an existing table
 
+Read `docs.definition` locally for declared fields, vector dimensions and indexes. This snapshot has no connection to server state.
+Use `await docs.describe(signal)` to inspect the actual table after a lost DDL response or a validation error. It returns the primary key, physical columns, index keys and status, reported vector settings and common analyzer settings, even if they differ from the declaration. Unavailable settings and unsupported column types are `null`. Unknown index status stays `unknown`. A missing index in this snapshot does not prove that a pending operation stopped.
+
+```ts
+let actual = await docs.describe(signal)
+let nearby = actual.indexes.find((index) => index.name === 'nearby')
+if (nearby?.kind === 'vector') {
+  console.log(nearby.status, nearby.vector.dimensions)
+}
+await docs.validate({ indexes: ['titles'] }, signal)
+```
+
 Call `await docs.validate(signal)` at startup before serving traffic, after deploying a changed definition, or to confirm that provisioning finished.
 It reads `DescribeTable` once per attempt and checks the primary key, column types and nullability, required extra columns, index readiness, key order, vector settings and BM25 analyzer.
+By default every declared index must be ready. Pass `{ indexes: ['titles'] }` to check only that index or `{ indexes: [] }` to check just the table. Both still check all declared columns and the write contract.
 On failure, inspect the named column or index and the underlying YDB error. Fix the mismatch or wait for the pending build before checking again.
 No data is sampled. A successful check does not establish vector quality, concurrent build consistency or whether HybridRank is enabled.
 Normal operations do not run this check or change the schema.

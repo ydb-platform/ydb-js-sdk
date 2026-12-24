@@ -96,6 +96,12 @@ try {
 	)
 	await sql`ALTER TABLE ${path} RENAME INDEX building TO byCategory`.signal(signal)
 	await products.validate(signal)
+	let actual = await products.describe(signal)
+	assert(
+		actual.indexes.some((index) => {
+			return index.name === 'byCategory' && index.status === 'ready'
+		})
+	)
 
 	let [candidates] = await sql<[{ id: string }]>`
 		PRAGMA ydb.KMeansTreeSearchTopSize = "2";

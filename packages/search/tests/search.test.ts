@@ -259,6 +259,17 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 		fields: { ...fields, embedding: { vector: Float32Vector, dimensions: 4 } },
 	})
 	await expect(incompatible.validate(signal)).rejects.toThrow(/semantic.*4-dimensional/)
+	let actual = await incompatible.describe(signal)
+	expect(incompatible.definition.fields.embedding.dimensions).toBe(4)
+	expect(actual.primaryKey).toEqual(['id'])
+	expect(actual.indexes).toContainEqual(
+		expect.objectContaining({
+			name: 'semantic',
+			kind: 'vector',
+			status: 'ready',
+			vector: expect.objectContaining({ dimensions: 3, metric: 'similarity_cosine' }),
+		})
+	)
 })
 
 test('keywords and score-like column names retain their meaning in exact cosine search', async ({
@@ -477,6 +488,7 @@ test.runIf(main)(
 	async ({ db: { sql, table }, signal }) => {
 		await using store = new DocumentStore(sql, { table })
 		await store.create(signal)
+		await store.validate(signal)
 		let id = 'guide#0'
 		let chunks = ['one', 'two', 'three', 'obsolete', 'stale']
 		let first = await store.add({ id, chunks, ifVersion: null }, signal)
@@ -529,9 +541,18 @@ test.runIf(main)(
 						return text === 'recovery' ? [1, 0] : [0, 1]
 					})
 				},
+				embedQuery: async (text) => {
+					return text === 'recover' ? [1, 0] : [0, 1]
+				},
 			},
 		})
 		await store.create(signal)
+		await store.validate(signal)
+		await store.validate({ mode: 'knn' }, signal)
+		await expect(store.validate({ mode: 'ann' }, signal)).rejects.toThrow(/semantic.*missing/)
+		await expect(store.validate({ mode: 'hybrid' }, signal)).rejects.toThrow(
+			/semantic.*missing/
+		)
 		let id = 'manual'
 		let pending = store.add({ id, text: 'slow' }, signal)
 		try {
@@ -543,15 +564,22 @@ test.runIf(main)(
 		await expect(pending).rejects.toBeInstanceOf(DocumentConflictError)
 		expect((await store.add({ id, text: 'recovery' }, signal)).changed).toBe(false)
 		expect(calls).toBe(2)
-		let hits = await store.search({ mode: 'knn', text: 'recovery', limit: 1 }, signal)
+		let hits = await store.search({ mode: 'knn', text: 'recover', limit: 1 }, signal)
 		expect(hits).toMatchObject([{ id, text: 'recovery', score: 1 }])
 		expect(await store.get(id, signal)).toMatchObject({ chunks: ['recovery'] })
 		await store.add({ id: 'other', chunks: ['snapshots', 'storage'] }, signal)
 		await store.createVectorIndex(signal)
-		let nearest = await store.search({ mode: 'ann', text: 'recovery', limit: 1 }, signal)
+		await store.validate({ mode: 'ann' }, signal)
+		await store.validate({ mode: 'hybrid' }, signal)
+		let nearest = await store.search({ mode: 'ann', text: 'recover', limit: 1 }, signal)
 		expect(nearest).toMatchObject([{ id, text: 'recovery' }])
-		let hybrid = await store.search({ mode: 'hybrid', text: 'recovery', limit: 1 }, signal)
+		let hybrid = await store.search({ mode: 'hybrid', text: 'recover', limit: 1 }, signal)
 		expect(hybrid).toMatchObject([{ id, text: 'recovery' }])
 		expect(hybrid[0]).not.toHaveProperty('score')
+
+		await sql`ALTER TABLE ${sql.identifier(table)} DROP INDEX lexical`.signal(signal)
+		await store.validate({ mode: 'ann' }, signal)
+		await expect(store.validate(signal)).rejects.toThrow(/lexical.*missing/)
+		await expect(store.validate({ mode: 'hybrid' }, signal)).rejects.toThrow(/lexical.*missing/)
 	}
 )

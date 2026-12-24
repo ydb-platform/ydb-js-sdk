@@ -59,6 +59,7 @@ try {
 	assert.equal(imported, 5)
 
 	await articles.createIndex('lexical', signal)
+	await articles.validate({ indexes: ['lexical'] }, signal)
 	await articles.createIndex('semantic', signal)
 	await articles.validate(signal)
 

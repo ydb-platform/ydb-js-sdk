@@ -53,6 +53,16 @@ export type Definition<K extends Key, F extends Fields, I extends Indexes> = {
 			prefix?: readonly Exclude<IndexKeys<F>, I[N]['field']>[]
 		}
 	}
+} & ([keyof I] extends [never] ? {} : { indexes: NoInfer<I> })
+
+type FrozenIndex<T> = {
+	readonly [P in keyof T]: T[P] extends readonly string[] ? Readonly<T[P]> : T[P]
+}
+export type CollectionDefinition<K extends Key, F extends Fields, I extends Indexes = {}> = {
+	readonly table: string
+	readonly id: K
+	readonly fields: { readonly [P in keyof F]: F[P] extends VectorField ? Readonly<F[P]> : F[P] }
+	readonly indexes: { readonly [P in keyof I]: FrozenIndex<I[P]> }
 }
 
 export type JsonData =

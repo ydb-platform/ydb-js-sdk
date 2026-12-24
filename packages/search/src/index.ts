@@ -1,5 +1,14 @@
-export { SearchCollection, SearchImportError } from './collection.js'
+export {
+	SearchCollection,
+	SearchImportError,
+	type SearchRecords,
+	type InferId,
+	type InferInput,
+	type InferRow,
+} from './collection.js'
+export type { CollectionDescription } from './validate.js'
 export type {
+	CollectionDefinition,
 	Definition,
 	Filter,
 	JsonData,

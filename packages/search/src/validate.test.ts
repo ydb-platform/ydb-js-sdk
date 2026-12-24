@@ -15,7 +15,7 @@ import { Float32Vector } from '@ydbjs/value/vector'
 import { expect, test } from 'vitest'
 
 import { Schema } from './schema.js'
-import { validateDescription } from './validate.js'
+import { describeCollection, validateDescription } from './validate.js'
 
 function articles() {
 	return new Schema({
@@ -177,4 +177,73 @@ test('validation rejects plain full-text indexes and incompatible BM25 analyzers
 
 	index.type = { case: 'globalFulltextPlainIndex', value: create(GlobalFulltextPlainIndexSchema) }
 	expect(() => validateDescription(schema, table)).toThrow(/fulltext_relevance/)
+})
+
+test('description reports the server state independently of the expected schema', () => {
+	let table = description()
+	table.indexes[0]!.status = IndexStatus.BUILDING
+	table.primaryKey = ['extra']
+	let actual = describeCollection('articles', table)
+	expect(actual.primaryKey).toEqual(['extra'])
+	expect(actual.columns[4]).toEqual({ name: 'extra', type: 'Utf8', nullable: true })
+	expect(actual.columns[3]).toEqual({ name: 'embedding', type: 'String', nullable: false })
+	expect(actual.indexes).toMatchObject([
+		{
+			name: 'semantic',
+			kind: 'vector',
+			status: 'building',
+			columns: ['language', 'embedding'],
+			vector: {
+				dimensions: 3,
+				type: 'float',
+				metric: 'distance_cosine',
+				levels: 2,
+				clusters: 8,
+				autoupdate: null,
+			},
+		},
+		{
+			name: 'lexical',
+			kind: 'fulltext',
+			status: 'ready',
+			columns: ['body'],
+			analyzers: [
+				{
+					column: 'body',
+					tokenizer: 'standard',
+					language: 'russian',
+					lowercase: true,
+					snowball: true,
+				},
+			],
+		},
+	])
+	let unknown = create(DescribeTableResultSchema, {
+		columns: [{ name: 'opaque' }],
+		indexes: [
+			{ name: 'future' },
+			{ name: 'vector', type: { case: 'globalVectorKmeansTreeIndex', value: {} } },
+		],
+	})
+	expect(describeCollection('docs', unknown)).toMatchObject({
+		columns: [{ type: null, nullable: null }],
+		indexes: [
+			{ kind: 'unknown', status: 'unknown' },
+			{ kind: 'vector', vector: { type: null, dimensions: null, metric: null } },
+		],
+	})
+})
+
+test('partial validation still checks the entire table and each selected index', () => {
+	let schema = articles()
+	let table = description()
+	table.indexes.shift()
+	validateDescription(schema, table, ['lexical'])
+	expect(() => validateDescription(schema, table)).toThrow(/semantic.*missing/)
+	table.indexes[0]!.status = IndexStatus.BUILDING
+	expect(() => validateDescription(schema, table, ['lexical'])).toThrow(/lexical.*not ready/)
+	validateDescription(schema, table, [])
+	table.columns.pop()
+	table.columns.pop()
+	expect(() => validateDescription(schema, table, [])).toThrow(/embedding/)
 })
