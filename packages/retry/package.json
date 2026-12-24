@@ -1,6 +1,6 @@
 {
 	"name": "@ydbjs/retry",
-	"version": "7.0.0-alpha.0",
+	"version": "7.0.0-alpha.1",
 	"description": "Flexible, configurable retry logic for YDB operations. Supports custom strategies, budgets, and integration with async workflows.",
 	"keywords": [
 		"database",
@@ -56,8 +56,8 @@
 		"test": "vitest --run"
 	},
 	"dependencies": {
-		"@ydbjs/abortable": "^7.0.0-alpha.0",
-		"@ydbjs/api": "^7.0.0-alpha.0",
+		"@ydbjs/abortable": "^7.0.0-alpha.1",
+		"@ydbjs/api": "^7.0.0-alpha.1",
 		"@ydbjs/debug": "^7.0.0-alpha.0",
 		"@ydbjs/error": "^7.0.0-alpha.0",
 		"@ydbjs/grpc": "^7.0.0-alpha.0"

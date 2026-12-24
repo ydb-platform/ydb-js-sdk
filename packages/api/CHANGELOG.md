@@ -1,5 +1,11 @@
 # @ydbjs/api
 
+## 7.0.0-alpha.1
+
+### Minor Changes
+
+- [#874](https://github.com/ydb-platform/ydb-js-sdk/pull/874) [`4df1952`](https://github.com/ydb-platform/ydb-js-sdk/commit/4df1952d7a7bbf054bdd5c55b9835c44a7b43d6f) Thanks [@polRk](https://github.com/polRk)! - Expose full-text plain and relevance indexes and their analyzer settings in `TableIndex` and `TableIndexDescription` from `@ydbjs/api/table`.
+
 ## 7.0.0-alpha.0
 
 ### Major Changes

@@ -1,5 +1,22 @@
 # @ydbjs/value
 
+## 7.0.0-alpha.1
+
+### Minor Changes
+
+- [#874](https://github.com/ydb-platform/ydb-js-sdk/pull/874) [`322ad37`](https://github.com/ydb-platform/ydb-js-sdk/commit/322ad379676ae7692be15686b09eaed9900139d5) Thanks [@polRk](https://github.com/polRk)! - Preserve primitive type IDs and optional item types in TypeScript so schemas distinguish values such as Uint64 and Int64.
+  Heterogeneous tuples infer the union of their element types.
+
+### Patch Changes
+
+- [#754](https://github.com/ydb-platform/ydb-js-sdk/pull/754) [`2244bd8`](https://github.com/ydb-platform/ydb-js-sdk/commit/2244bd869b45d30ce73665dd4f49deb7746a672d) Thanks [@polRk](https://github.com/polRk)! - Align SQLClient.identifier() with the string-only identifier builder. Correct public examples for parameter binding, result sets, transactions and Value conversion.
+
+- [#880](https://github.com/ydb-platform/ydb-js-sdk/pull/880) [`5100ee9`](https://github.com/ydb-platform/ydb-js-sdk/commit/5100ee9758fd3897224777a847bc8b5d42034380) Thanks [@polRk](https://github.com/polRk)! - Reject malformed UUIDs to prevent queries from matching a valid key when the input contains extra characters.
+  `new Uuid(text)` and `bigIntsFromUuid(text)` now throw `TypeError` for invalid input, including cases that previously raised a buffer `RangeError`.
+  Both still accept 32 hexadecimal digits in any case, with standard `8-4-4-4-12` grouping or without dashes.
+- Updated dependencies [[`4df1952`](https://github.com/ydb-platform/ydb-js-sdk/commit/4df1952d7a7bbf054bdd5c55b9835c44a7b43d6f)]:
+  - @ydbjs/api@7.0.0-alpha.1
+
 ## 7.0.0-alpha.0
 
 ### Major Changes
