@@ -1,3 +1,4 @@
+import { query } from '@ydbjs/query'
 import { randomUUID } from 'node:crypto'
 import { expect, inject, test } from 'vitest'
 import { relations, sql as yql } from 'drizzle-orm'
@@ -25,7 +26,8 @@ import {
 test('preserves Drizzle column and clock helper types through real YDB', async (tc) => {
 	using core = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 	let adapter = new YdbDriver(core)
-	await using sql = adapter.client
+	await using client = adapter.client
+	void client
 	let db = drizzle(adapter)
 	let columns = ydbTable('scalar_codecs', {
 		legacyDate: date(),
@@ -55,46 +57,50 @@ test('preserves Drizzle column and clock helper types through real YDB', async (
 		double: 16777217,
 		uuid: '00112233-4455-6677-8899-aabbccddeeff',
 	}
-	let rows = await sql.do({ signal: tc.signal }, () =>
-		db
-			.select({
-				legacyDate: yql`${yql.param(values.legacyDate, columns.legacyDate)}`.mapWith(
-					columns.legacyDate
-				),
-				legacyDatetime:
-					yql`${yql.param(values.legacyDatetime, columns.legacyDatetime)}`.mapWith(
-						columns.legacyDatetime
+	let rows = await db.transaction(
+		async () =>
+			db
+				.select({
+					legacyDate: yql`${yql.param(values.legacyDate, columns.legacyDate)}`.mapWith(
+						columns.legacyDate
 					),
-				legacyTimestamp:
-					yql`${yql.param(values.legacyTimestamp, columns.legacyTimestamp)}`.mapWith(
-						columns.legacyTimestamp
+					legacyDatetime:
+						yql`${yql.param(values.legacyDatetime, columns.legacyDatetime)}`.mapWith(
+							columns.legacyDatetime
+						),
+					legacyTimestamp:
+						yql`${yql.param(values.legacyTimestamp, columns.legacyTimestamp)}`.mapWith(
+							columns.legacyTimestamp
+						),
+					date: yql`${yql.param(values.date, columns.date)}`.mapWith(columns.date),
+					datetime: yql`${yql.param(values.datetime, columns.datetime)}`.mapWith(
+						columns.datetime
 					),
-				date: yql`${yql.param(values.date, columns.date)}`.mapWith(columns.date),
-				datetime: yql`${yql.param(values.datetime, columns.datetime)}`.mapWith(
-					columns.datetime
-				),
-				timestamp: yql`${yql.param(values.timestamp, columns.timestamp)}`.mapWith(
-					columns.timestamp
-				),
-				interval: yql`${yql.param(values.interval, columns.interval)}`.mapWith(
-					columns.interval
-				),
-				interval64: yql`${yql.param(values.interval64, columns.interval64)}`.mapWith(
-					columns.interval64
-				),
-				decimal: yql`${yql.param(values.decimal, columns.decimal)}`.mapWith(
-					columns.decimal
-				),
-				dyNumber: yql`${yql.param(values.dyNumber, columns.dyNumber)}`.mapWith(
-					columns.dyNumber
-				),
-				double: yql`${yql.param(values.double, columns.double)}`.mapWith(columns.double),
-				uuid: yql`${yql.param(values.uuid, columns.uuid)}`.mapWith(columns.uuid),
-				currentDate: currentUtcDate(),
-				currentDatetime: currentUtcDatetime(),
-				currentTimestamp: currentUtcTimestamp(),
-			})
-			.execute()
+					timestamp: yql`${yql.param(values.timestamp, columns.timestamp)}`.mapWith(
+						columns.timestamp
+					),
+					interval: yql`${yql.param(values.interval, columns.interval)}`.mapWith(
+						columns.interval
+					),
+					interval64: yql`${yql.param(values.interval64, columns.interval64)}`.mapWith(
+						columns.interval64
+					),
+					decimal: yql`${yql.param(values.decimal, columns.decimal)}`.mapWith(
+						columns.decimal
+					),
+					dyNumber: yql`${yql.param(values.dyNumber, columns.dyNumber)}`.mapWith(
+						columns.dyNumber
+					),
+					double: yql`${yql.param(values.double, columns.double)}`.mapWith(
+						columns.double
+					),
+					uuid: yql`${yql.param(values.uuid, columns.uuid)}`.mapWith(columns.uuid),
+					currentDate: currentUtcDate(),
+					currentDatetime: currentUtcDatetime(),
+					currentTimestamp: currentUtcTimestamp(),
+				})
+				.execute(),
+		{ signal: tc.signal }
 	)
 	expect(rows).toHaveLength(1)
 	let [row] = rows as [Record<string, unknown>]
@@ -111,7 +117,9 @@ test('preserves Drizzle column and clock helper types through real YDB', async (
 test('relational queries preserve typed fields and exact temporal relationship keys', async (tc) => {
 	using core = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 	let adapter = new YdbDriver(core)
-	await using sql = adapter.client
+	await using client = adapter.client
+	void client
+	await using sql = query(core)
 	let suffix = randomUUID().replaceAll('-', '')
 	let parentsName = `rel_parents_${suffix}`
 	let childrenName = `rel_children_${suffix}`
@@ -152,12 +160,14 @@ test('relational queries preserve typed fields and exact temporal relationship k
 		await sql`UPSERT INTO ${childPath} (id, stamp, elapsed) VALUES (11, ${first}, ${elapsed}), (22, ${second}, ${elapsed})`.signal(
 			tc.signal
 		)
-		let rows = await sql.do({ signal: tc.signal }, () =>
-			db.query.parents.findMany({
-				orderBy: (fields, { asc }) => asc(fields.id),
-				columns: { id: true },
-				with: { children: true },
-			})
+		let rows = await db.transaction(
+			async () =>
+				db.query.parents.findMany({
+					orderBy: (fields, { asc }) => asc(fields.id),
+					columns: { id: true },
+					with: { children: true },
+				}),
+			{ signal: tc.signal }
 		)
 		expect(rows).toEqual([
 			{

@@ -1,6 +1,7 @@
+import { query as createQuery } from '@ydbjs/query'
 import { randomUUID } from 'node:crypto'
 import { Driver } from '@ydbjs/core'
-import { eq, relations } from 'drizzle-orm'
+import { eq as equals, relations } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 
 import { YdbDriver, drizzle } from '../src/index.ts'
@@ -52,7 +53,8 @@ test('decodes relational SQL extras once and preserves SQL NULL', async (tc) => 
 	if (!live.requireLiveYdb(tc)) return
 	using driver = new Driver(inject('connectionString'))
 	let adapter = new YdbDriver(driver)
-	await using sql = adapter.client
+	await using client = adapter.client
+	void client
 	let db = drizzle(adapter, { schema: { users } })
 	let id = live.baseIntId + 223
 	let seen: unknown[] = []
@@ -62,25 +64,29 @@ test('decodes relational SQL extras once and preserves SQL NULL', async (tc) => 
 	}
 
 	try {
-		await sql.do({ signal: tc.signal }, () => db.insert(users).values({ id, name: '07' }))
-		let rows = await sql.do({ signal: tc.signal }, () =>
-			db.query.users.findMany({
-				columns: { id: true },
-				where: (fields, { eq }) => eq(fields.id, id),
-				extras: (fields, { sql }) => ({
-					code: sql`${fields.name}`.mapWith(decode).as('normalized'),
-					empty: sql`CAST(NULL AS Utf8)`.mapWith(decode).as('missing'),
-					label: sql`${fields.name}`.as('label'),
+		await db.transaction(async () => db.insert(users).values({ id, name: '07' }), {
+			signal: tc.signal,
+		})
+		let rows = await db.transaction(
+			async () =>
+				db.query.users.findMany({
+					columns: { id: true },
+					where: (fields, { eq }) => eq(fields.id, id),
+					extras: (fields, { sql }) => ({
+						code: sql`${fields.name}`.mapWith(decode).as('normalized'),
+						empty: sql`CAST(NULL AS Utf8)`.mapWith(decode).as('missing'),
+						label: sql`${fields.name}`.as('label'),
+					}),
 				}),
-			})
+			{ signal: tc.signal }
 		)
 		expect(rows).toEqual([{ id, code: 7, empty: null, label: '07' }])
 		expect(seen).toEqual(['07'])
 		expect(Object.getPrototypeOf(rows[0])).toBe(null)
 	} finally {
-		await sql.do({ signal: AbortSignal.timeout(5000) }, () =>
-			db.delete(users).where(eq(users.id, id))
-		)
+		await db.transaction(async () => db.delete(users).where(equals(users.id, id)), {
+			signal: AbortSignal.timeout(5000),
+		})
 	}
 })
 
@@ -240,7 +246,9 @@ test('hydrates one relations on live YDB', async (t) => {
 test('keeps both sides of a composite relation distinct when a key contains separators', async (tc) => {
 	using driver = new Driver(inject('connectionString'))
 	let adapter = new YdbDriver(driver)
-	await using sql = adapter.client
+	await using client = adapter.client
+	void client
+	await using sql = createQuery(driver)
 	let name = 'relation_keys_' + randomUUID().replaceAll('-', '')
 	let nodes = ydbTable(name, {
 		id: integer().notNull(),
@@ -269,15 +277,17 @@ test('keeps both sides of a composite relation distinct when a key contains sepa
 			(2, 'east|string:north', 'west', NULL, NULL),
 			(3, 'leaf', 'a', 'east', 'north|string:west'),
 			(4, 'leaf', 'b', 'east|string:north', 'west')`.signal(tc.signal)
-		let rows = await sql.do({ signal: tc.signal }, () =>
-			db.query.nodes.findMany({
-				columns: { id: true },
-				orderBy: (fields, { asc }) => asc(fields.id),
-				with: {
-					parent: { columns: { id: true } },
-					children: { columns: { id: true } },
-				},
-			})
+		let rows = await db.transaction(
+			async () =>
+				db.query.nodes.findMany({
+					columns: { id: true },
+					orderBy: (fields, { asc }) => asc(fields.id),
+					with: {
+						parent: { columns: { id: true } },
+						children: { columns: { id: true } },
+					},
+				}),
+			{ signal: tc.signal }
 		)
 		expect(rows).toEqual([
 			{ id: 1, parent: null, children: [{ id: 3 }] },
