@@ -12,7 +12,7 @@ description: 'YDB VectorStore for LangChain.js: KNN search, metadata filtering, 
 Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 
 ```bash
-npm install @ydbjs/langchain @langchain/core@^1.1.29
+npm install @ydbjs/langchain @ydbjs/core @ydbjs/query @langchain/core@^1.1.29
 ```
 
 For the OpenAI example, install `@langchain/openai` and set `OPENAI_API_KEY`.
@@ -70,22 +70,25 @@ await store.close()
 driver.close()
 ```
 
-### Sharing a QueryClient
+### Sharing a session pool
 
-Pass `queryClient` to use the same session pool for vector searches and other application queries. The application owns the shared client and its driver. Close all stores first, then the client, then the driver. With `await using`, declaring them in the order below handles cleanup on scope exit.
+Choose exactly one of `connectionString`, `driver`, `sql` or `queryClient`. Only `connectionString` accepts `driverOptions`.
+If the application already calls `query(driver)`, pass its SQL tag to reuse the same session pool.
 
 ```typescript
 import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query'
+import { query } from '@ydbjs/query'
 
 using driver = new Driver('grpc://localhost:2136/local')
-await using queryClient = new QueryClient(driver)
-await using store = new YDBVectorStore(embeddings, { queryClient })
+await using sql = query(driver)
+await using store = new YDBVectorStore(embeddings, { sql })
 
 await store.similaritySearch('YDB vector search', 4)
 ```
 
-`close()` rejects new operations and waits for active store operations, including document ingestion. It leaves a borrowed `QueryClient` and `Driver` open.
+If the application already manages a `QueryClient`, pass `{ queryClient }` instead.
+Store operations acquire their own sessions. Run them outside `sql.do()`, `sql.begin()` and `sql.transaction()` callbacks on the same client. Calls inside those callbacks fail before requesting embeddings.
+Close the store before the shared client and driver. The store's `close()` rejects new operations and waits for active operations, including document ingestion. It leaves all caller-supplied resources open.
 
 ## Static Helpers
 
