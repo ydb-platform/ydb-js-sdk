@@ -38,6 +38,12 @@ let absentCount = new Optional(null, new Int32Type())
 Value and type classes are exported from their subpaths: `@ydbjs/value/primitive`, `/optional`, `/list`, `/dict`, `/tuple`, `/struct`, `/null`, `/decimal`, `/empty`, `/tagged`, `/void`, and `/vector`.
 The package root exports the conversion functions and the `Type` and `Value` interfaces.
 
+### UUIDs
+
+Use `new Uuid(text)` from `@ydbjs/value/primitive` to bind a UUID parameter. `fromJs(text)` infers `Utf8`.
+Pass 32 hexadecimal digits in any case, either grouped as `8-4-4-4-12` or without dashes.
+The constructor and the `bigIntsFromUuid` helper from `@ydbjs/value/uuid` throw `TypeError` for malformed input, including extra characters and misplaced dashes.
+
 ### Explicit container types
 
 Lists require one element schema; dictionaries require one key schema and one value schema.
