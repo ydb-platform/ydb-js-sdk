@@ -13,8 +13,8 @@
 	},
 	"dependencies": {
 		"@ydbjs/api": "^6.1.0",
-		"@ydbjs/auth": "^6.3.2",
-		"@ydbjs/core": "^6.3.2"
+		"@ydbjs/auth": "^6.3.3",
+		"@ydbjs/core": "^6.3.3"
 	},
 	"engines": {
 		"node": ">=20.19.0",
