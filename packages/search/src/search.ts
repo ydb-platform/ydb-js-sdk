@@ -1,5 +1,6 @@
 import { Double, Uint64, Utf8 } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
+
 import { Parameters, filter, prefix } from './filter.js'
 import { type Schema, metric, options, positive, quote } from './schema.js'
 import type { Branches, Fusion, Index, Metric } from './types.js'
@@ -9,6 +10,7 @@ type Common = { limit: number; fields?: readonly string[] | undefined }
 type Text = { index?: string; text: string }
 type Ann = { index?: string; vector: unknown; searchTopSize?: number }
 type Exact = { field: string; vector: unknown; filter?: unknown } & Metric
+
 type Hybrid = {
 	text: string
 	vector: unknown
@@ -26,18 +28,22 @@ function resolve(schema: Schema, kind: Index['kind'], name?: string) {
 	if (name !== undefined) {
 		return name
 	}
+
 	let found: string | undefined
 	for (let [key, index] of schema.indexes) {
 		if (index.kind === kind) {
 			if (found !== undefined) {
 				throw new TypeError(`Specify index when several ${kind} indexes are declared`)
 			}
+
 			found = key
 		}
 	}
+
 	if (!found) {
 		throw new TypeError(`No ${kind} index declared`)
 	}
+
 	return found
 }
 
@@ -49,11 +55,14 @@ function vectorScore(
 	settings: Metric
 ) {
 	let spec = schema.vectors.get(field)
+
 	if (!spec) {
 		throw new TypeError(`Unknown vector field "${field}"`)
 	}
+
 	let { fn, name, order } = metric(settings)
 	let target = params.add(encodeVector(spec, input, name === 'cosine'))
+
 	return { expression: `Knn::${fn}(${quote(field)}, ${target})`, order }
 }
 
@@ -61,6 +70,7 @@ function textScore(field: string, input: string, params: Parameters) {
 	if (typeof input !== 'string' || !input.trim()) {
 		throw new TypeError('Expected non-empty search text')
 	}
+
 	return `FulltextScore(${quote(field)}, ${params.add(new Utf8(input))})`
 }
 
@@ -80,34 +90,45 @@ type Plan = {
 
 function select(schema: Schema, params: Parameters, request: Common, plan: Plan) {
 	let fields = request.fields === undefined ? schema.defaults : request.fields
+
 	if (!Array.isArray(fields) || new Set(fields).size !== fields.length) {
 		throw new TypeError('fields must contain unique field names')
 	}
+
 	let names = [...fields] as string[]
+
 	let columns = ['`id`']
+
 	if (plan.score) {
 		columns.push(plan.score + ' AS ' + schema.scoreAlias)
 	}
+
 	for (let name of names) {
 		if (!schema.columns.has(name) || name === 'id') {
 			throw new TypeError(`Unknown projection field "${name}" (id is always returned)`)
 		}
+
 		columns.push(quote(name))
 	}
+
 	let from = quote(schema.table) + (plan.view ? ' VIEW ' + quote(plan.view) : '')
 	let where = plan.conditions.length ? ' WHERE ' + plan.conditions.join(' AND ') : ''
 	let limit = params.add(new Uint64(BigInt(positive(request.limit, 'limit', 4096))))
+
 	let sql = `${plan.pragma ?? ''}${params.declarations()}
  SELECT ${columns.join(', ')} FROM ${from}${where}
  ORDER BY ${plan.order} LIMIT ${limit}`
+
 	return { sql, names, parameters: params.values, scored: plan.score !== undefined }
 }
 
 export function knn(schema: Schema, request: Common & Exact) {
 	options(request, [...common, 'vector', 'field', 'distance', 'similarity', 'filter'], 'knn')
+
 	let params = new Parameters()
 	let { expression, order } = vectorScore(schema, params, request.field, request.vector, request)
 	let conditions = request.filter === undefined ? [] : [filter(schema, params, request.filter)]
+
 	// Cosine similarity in YDB is 1 for a zero norm, including rows written by other clients.
 	if (request.distance === 'cosine' || request.similarity === 'cosine') {
 		let column = quote(request.field)
@@ -118,6 +139,7 @@ export function knn(schema: Schema, request: Common & Exact) {
 				: norm + ' > 0'
 		)
 	}
+
 	return select(schema, params, request, {
 		score: expression,
 		order: expression + ' ' + order,
@@ -127,14 +149,18 @@ export function knn(schema: Schema, request: Common & Exact) {
 
 export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }) {
 	options(request, [...common, 'vector', 'index', 'searchTopSize', 'prefix'], 'ann')
+
 	let name = resolve(schema, 'vector', request.index)
 	let index = schema.index(name)
+
 	if (index.kind !== 'vector') {
 		throw new TypeError('ann requires a vector index')
 	}
+
 	let params = new Parameters()
 	let conditions = prefix(schema, params, index.prefix ?? [], request.prefix)
 	let { expression, order } = vectorScore(schema, params, index.field, request.vector, index)
+
 	// The prefixed k-means rewrite needs the Knn expression itself as the sort key.
 	return select(schema, params, request, {
 		score: expression,
@@ -150,20 +176,25 @@ export function fulltext(
 	request: Common & Text & { prefix?: unknown; filter?: unknown }
 ) {
 	options(request, [...common, 'text', 'index', 'prefix', 'filter'], 'fulltext')
+
 	let name = resolve(schema, 'fulltext', request.index)
 	let index = schema.index(name)
+
 	if (index.kind !== 'fulltext') {
 		throw new TypeError('fulltext requires a full-text index')
 	}
+
 	let params = new Parameters()
 	let score = textScore(index.field, request.text, params)
 	let conditions = prefix(schema, params, index.prefix ?? [], request.prefix)
 	conditions.push(score + ' > 0')
+
 	if (request.filter !== undefined) {
 		conditions.push(
 			filter(schema, params, request.filter, ['id', ...(index.prefix ?? []), index.field])
 		)
 	}
+
 	return select(schema, params, request, {
 		score,
 		order: schema.scoreAlias + ' DESC',
@@ -175,6 +206,7 @@ export function fulltext(
 function compatible(a: Index, b: Index) {
 	let left = a.prefix ?? []
 	let right = b.prefix ?? []
+
 	return (
 		left.length === right.length &&
 		left.every((key) => {
@@ -185,10 +217,12 @@ function compatible(a: Index, b: Index) {
 
 function pair(schema: Schema) {
 	let found: Branches<string> | undefined
+
 	for (let [text, a] of schema.indexes) {
 		if (a.kind !== 'fulltext') {
 			continue
 		}
+
 		for (let [vector, b] of schema.indexes) {
 			if (b.kind === 'vector' && compatible(a, b)) {
 				if (found) {
@@ -196,15 +230,18 @@ function pair(schema: Schema) {
 						'Specify indexes when several hybrid index pairs are compatible'
 					)
 				}
+
 				found = { text, vector }
 			}
 		}
 	}
+
 	if (!found) {
 		throw new TypeError(
 			'hybrid requires full-text and vector indexes with the same prefix fields'
 		)
 	}
+
 	return found
 }
 
@@ -212,15 +249,19 @@ function weights(fusion?: Fusion) {
 	if (fusion === undefined) {
 		return ''
 	}
+
 	options(fusion, ['kind', 'weights'], 'fusion')
 	if (fusion.kind !== 'rrf') {
 		throw new TypeError('Only RRF fusion is supported')
 	}
+
 	if (fusion.weights === undefined) {
 		return ''
 	}
+
 	options(fusion.weights, ['text', 'vector'], 'weights')
 	let { text, vector } = fusion.weights
+
 	if (
 		!Number.isFinite(text) ||
 		!Number.isFinite(vector) ||
@@ -232,6 +273,7 @@ function weights(fusion?: Fusion) {
 			'Expected finite nonnegative weights with at least one positive weight'
 		)
 	}
+
 	return `, (${text}, ${vector}) AS Weights`
 }
 
@@ -251,37 +293,48 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 		],
 		'hybrid'
 	)
+
 	let indexes = request.indexes === undefined ? pair(schema) : request.indexes
 	options(indexes, ['text', 'vector'], 'indexes')
+
 	let { text: lexical, vector: vectorName } = indexes
 	let text = schema.index(lexical)
 	let semantic = schema.index(vectorName)
+
 	if (text.kind !== 'fulltext' || semantic.kind !== 'vector') {
 		throw new TypeError('hybrid requires full-text and vector indexes')
 	}
+
 	if (!compatible(text, semantic)) {
 		throw new TypeError('Both hybrid indexes must have the same prefix fields')
 	}
+
 	let keys = text.prefix ?? []
 	let params = new Parameters()
 	let conditions = prefix(schema, params, keys, request.prefix)
+
 	if (request.candidateFilter !== undefined) {
 		conditions.push(
 			filter(schema, params, request.candidateFilter, ['id', ...keys, text.field])
 		)
 	}
+
 	let relevance = textScore(text.field, request.text, params)
 	let { expression } = vectorScore(schema, params, semantic.field, request.vector, semantic)
+
 	let count = positive(request.limit, 'limit', 4096) * 10
 	let candidates =
 		request.candidates === undefined ? { text: count, vector: count } : request.candidates
+
 	options(candidates, ['text', 'vector'], 'candidates')
 	let lexicalCount = positive(candidates.text, 'candidates.text', 65536)
 	let vectorCount = positive(candidates.vector, 'candidates.vector', 65536)
+
 	// YQL requires literal tuples. Explicit pools allow LIMIT to be a parameter.
 	let order = `HybridRank(${relevance}, ${expression}, "rrf" AS Mode,
   ("${lexical}", "${vectorName}") AS Indexes,
   (${lexicalCount}, ${vectorCount}) AS Limits${weights(request.fusion)})`
+
 	return select(schema, params, request, {
 		order,
 		conditions,

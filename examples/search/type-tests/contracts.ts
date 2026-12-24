@@ -19,14 +19,17 @@ await using documents = new DocumentStore(sql, { table: 'documents' })
 await documents.add({ id: 'guide', text: 'Sessions' })
 await documents.search({ text: 'sessions', limit: 5 })
 await documents.validate(signal)
+
 // @ts-expect-error No vector model is configured.
 await documents.validate({ mode: 'ann' }, signal)
 // @ts-expect-error Text-only stores cannot embed a query.
 await documents.search({ text: 'sessions', mode: 'hybrid', limit: 5 })
 // @ts-expect-error A text-only store has no semantic index.
 await documents.createVectorIndex()
+
 // @ts-expect-error Chunk boundaries have exactly one source.
 await documents.add({ id: 'guide', text: 'Sessions', chunks: ['Sessions'] })
+
 await using semanticStore = new DocumentStore(sql, {
 	table: 'passages',
 	embedding: {
@@ -39,6 +42,7 @@ await using semanticStore = new DocumentStore(sql, {
 		},
 	},
 })
+
 await semanticStore.validate({ mode: 'knn' }, signal)
 await semanticStore.createVectorIndex()
 await semanticStore.validate({ mode: 'hybrid' }, signal)
@@ -51,9 +55,11 @@ let manual = {
 }
 
 type NamedIndex = { titles: { kind: 'fulltext'; field: 'title' } }
+
 // @ts-expect-error An index promised by the type must be declared at runtime.
 let missing: Definition<typeof manual.id, typeof manual.fields, NamedIndex> = manual
 void missing
+
 let manuals = new SearchCollection(sql, manual)
 await manuals.upsert([{ id: 1n, title: 'Recovery', year: 2025 }])
 
@@ -88,6 +94,7 @@ let articles = new SearchCollection(sql, {
 		metadata: new JsonType(),
 		embedding: { vector: Float32Vector, dimensions: 3 },
 	},
+
 	indexes: {
 		lexical: { kind: 'fulltext', field: 'title', prefix: ['language'], ranking: 'bm25' },
 		semantic: {
@@ -124,17 +131,21 @@ let packed: Float32Array = stored.embedding
 let dimensions: number = articles.definition.fields.embedding.dimensions
 let field: 'title' = articles.definition.indexes.lexical.field
 void [input, key, packed, dimensions, field]
+
 // @ts-expect-error Wrong key type in external integrations.
 let wrong: InferId<typeof articles> = '42'
 void wrong
+
 // @ts-expect-error A collection declaration is read-only.
 articles.definition.fields.embedding.dimensions = 3
 // @ts-expect-error Only declared indexes can be checked.
 await articles.validate({ indexes: ['missing'] }, signal)
+
 await articles.validate({ indexes: ['lexical'] }, signal)
 await articles.createIndex('semantic', signal)
 await articles.upsert([row], signal)
 await articles.withTransaction(tx).delete([42n])
+
 let [record] = await articles.get([42n], signal)
 
 if (record) {
@@ -172,14 +183,18 @@ declare let includeVector: boolean
 let base = { index: 'global', vector, limit: 1 } as const
 let projected = { fields: ['embedding'] } as const
 let optional: { fields?: readonly ['embedding'] } = includeVector ? projected : {}
+
 // @ts-expect-error An optional property cannot promise a vector in every result.
 await articles.ann({ ...base, ...optional })
 // @ts-expect-error A conditional spread may omit fields and select the default projection.
 await articles.ann({ ...base, ...(includeVector ? projected : {}) })
+
 let maybe = await articles.ann({ ...base, fields: includeVector ? projected.fields : undefined })
+
 for (let hit of maybe) {
 	// @ts-expect-error The default projection omits the vector.
 	void hit.fields.embedding
+
 	if ('embedding' in hit.fields) {
 		let embedding: Float32Array = hit.fields.embedding
 		void embedding
@@ -188,6 +203,7 @@ for (let hit of maybe) {
 
 declare let selected: ('title' | 'year')[]
 let dynamic = await articles.ann({ index: 'global', vector, fields: selected, limit: 5 })
+
 for (let hit of dynamic) {
 	let year: number | undefined = hit.fields.year
 	void year
@@ -199,9 +215,11 @@ for (let hit of dynamic) {
 
 declare let choice: readonly ['title'] | readonly ['year']
 let conditional = await articles.ann({ index: 'global', vector, fields: choice, limit: 5 })
+
 for (let hit of conditional) {
 	// @ts-expect-error Only one of the two projections is returned.
 	void hit.fields.title
+
 	if ('title' in hit.fields) {
 		let title: string = hit.fields.title
 		void title
@@ -210,6 +228,7 @@ for (let hit of conditional) {
 
 declare let name: 'title' | 'year'
 let mixed = await articles.ann({ index: 'global', vector, fields: ['author', name], limit: 5 })
+
 for (let hit of mixed) {
 	let author: string | null = hit.fields.author
 	void author
@@ -234,6 +253,7 @@ for (let hit of hybrid) {
 }
 
 await articles.fulltext({ text, prefix, limit: 5 })
+
 // @ts-expect-error Two vector indexes require an explicit choice.
 await articles.ann({ vector, prefix, limit: 5 })
 await articles.ann({ index: 'global', vector, limit: 5 })
@@ -244,12 +264,15 @@ await articles.upsert([{ id: 42n, title: 'Backups' }])
 await articles.upsert([{ ...row, id: 42 }])
 // @ts-expect-error A Uint64 key cannot be deleted with a string.
 await articles.delete(['42'])
+
 // @ts-expect-error An Int8Vector uses a different binary encoding.
 await articles.upsert([{ ...row, embedding: new Int8Vector([1, 2, 3]) }])
+
 // @ts-expect-error An undeclared index cannot be created.
 await articles.createIndex('missing')
 // @ts-expect-error DDL is unavailable in a transaction.
 await articles.withTransaction(tx).create()
+
 await articles.knn({
 	field: 'embedding',
 	vector,
@@ -257,6 +280,7 @@ await articles.knn({
 	filter: { id: { in: [42n] } },
 	limit: 1,
 })
+
 await articles.knn({
 	field: 'embedding',
 	vector,
@@ -265,25 +289,31 @@ await articles.knn({
 	filter: { id: { in: ['42'] } },
 	limit: 1,
 })
+
 // @ts-expect-error Exact search needs a vector field.
 await articles.knn({ field: 'title', vector, distance: 'cosine', limit: 5 })
+
 let conflicting = { distance: 'cosine', similarity: 'cosine' } as const
 // @ts-expect-error A search can use only one metric.
 await articles.knn({ field: 'embedding', vector, ...conflicting, limit: 5 })
+
 // @ts-expect-error ANN requires every declared prefix value.
 await articles.ann({ index: 'semantic', vector, limit: 5 })
 // @ts-expect-error A global index has no prefix.
 await articles.ann({ index: 'global', vector, prefix, limit: 5 })
 // @ts-expect-error ANN requires a vector index.
 await articles.ann({ index: 'lexical', vector, prefix, limit: 5 })
+
 // @ts-expect-error Full-text search requires a text index.
 await articles.fulltext({ index: 'semantic', text: 'backup', prefix, limit: 5 })
 // @ts-expect-error Prefix values use the column type.
 await articles.fulltext({ index: 'lexical', text: 'backup', prefix: { language: 1 }, limit: 5 })
+
 // @ts-expect-error The filter must compare year to a number.
 await articles.fulltext({ text, prefix, filter: { year: { gte: '2024' } }, limit: 5 })
 // @ts-expect-error Projections can only name declared fields.
 await articles.fulltext({ text, prefix, fields: ['abstract'], limit: 5 })
+
 await articles.hybrid({
 	text,
 	vector,
@@ -292,5 +322,6 @@ await articles.hybrid({
 	prefix,
 	limit: 5,
 })
+
 // @ts-expect-error Hybrid search takes a candidateFilter after fusion.
 await articles.hybrid({ text, vector, prefix, filter: { published: true }, limit: 5 })

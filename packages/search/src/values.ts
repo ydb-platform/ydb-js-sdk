@@ -32,9 +32,11 @@ export function json(value: unknown) {
 		) {
 			throw new TypeError('Expected JSON data')
 		}
+
 		if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
 			object(entry, 'JSON value')
 		}
+
 		return entry
 	})
 }
@@ -44,13 +46,16 @@ export function scalar(type: Type, input: unknown): Primitive {
 		if (input.type.id !== type.encode().type.value) {
 			throw new TypeError(`Expected ${typeToString(type)}`)
 		}
+
 		let value = input.encode().value.value
 		if (typeToString(type) === 'Json') {
 			JSON.parse(value as string)
 			return new Json(value as string)
 		}
+
 		input = value
 	}
+
 	switch (typeToString(type)) {
 		case 'Utf8':
 			return new Utf8(input as string)
@@ -68,6 +73,7 @@ export function scalar(type: Type, input: unknown): Primitive {
 			if (!Number.isFinite(input)) {
 				throw new TypeError('Expected a finite Double')
 			}
+
 			return new Double(input as number)
 		case 'Json':
 			return new Json(json(input))
@@ -84,10 +90,12 @@ export let maxCosineSquaredNorm = 2 ** 63
 export function vector(field: VectorField, input: unknown, cosine: boolean) {
 	let Codec = field.vector
 	let packed: InstanceType<typeof Codec>
+
 	if (input instanceof Codec) {
 		if (input.dimension !== field.dimensions) {
 			throw new RangeError(`Expected ${field.dimensions} coordinates`)
 		}
+
 		// fromBytes borrows its buffer. A retry must see the same bytes even if the caller reuses it.
 		packed = Codec.fromBytes(new Uint8Array(input.value))
 	} else {
@@ -97,21 +105,26 @@ export function vector(field: VectorField, input: unknown, cosine: boolean) {
 		if (!('length' in input) || input.length !== field.dimensions) {
 			throw new RangeError(`Expected ${field.dimensions} coordinates`)
 		}
+
 		packed = new Codec(input as ArrayLike<number>)
 	}
+
 	let bytes = packed.value
 	if (packed instanceof Float32Vector) {
 		let squaredNorm = 0
 		let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
 		for (let i = 0; i < packed.dimension; i++) {
 			let x = view.getFloat32(i * 4, true)
 			if (!Number.isFinite(x)) {
 				throw new RangeError(`Vector coordinate ${i} must be finite`)
 			}
+
 			if (cosine) {
 				squaredNorm += x * x
 			}
 		}
+
 		if (cosine && (squaredNorm < minCosineSquaredNorm || squaredNorm > maxCosineSquaredNorm)) {
 			throw new RangeError(
 				'Cosine search requires a nonzero vector with a safe Float32 norm. Normalize the vector first.'
@@ -119,30 +132,38 @@ export function vector(field: VectorField, input: unknown, cosine: boolean) {
 		}
 	} else if (cosine) {
 		let end = bytes.length - (packed instanceof BitVector ? 2 : 1)
+
 		for (let i = 0; i < end; i++) {
 			if (bytes[i] !== 0) {
 				return packed
 			}
 		}
+
 		throw new RangeError('Cosine search requires a nonzero vector')
 	}
+
 	return packed
 }
 
 export function encodeRow(schema: Schema, input: unknown) {
 	object(input, 'record')
+
 	let result: Record<string, Value> = Object.create(null)
+
 	for (let name of Object.keys(input)) {
 		if (!schema.columns.has(name)) {
 			throw new TypeError(`Unknown record field "${name}"`)
 		}
 	}
+
 	for (let [name, type] of schema.columns) {
 		if (!Object.hasOwn(input, name) || input[name] === undefined) {
 			throw new TypeError(`Missing field "${name}"`)
 		}
+
 		let value = input[name]
 		let field = schema.vectors.get(name)
+
 		try {
 			if (field) {
 				result[name] = vector(field, value, schema.cosine.has(name))
@@ -161,26 +182,33 @@ export function encodeRow(schema: Schema, input: unknown) {
 			)
 		}
 	}
+
 	return new Struct(result, schema.row)
 }
 
 // Bound retained payload, independently of server-specific transaction and message limits.
 export let fieldOverheadBytes = 16
 export let maxBatchBytes = 8 * 1024 * 1024
+
 export class Batch {
 	#schema: Schema
 	#ids = new Set<unknown>()
 	#bytes = 0
+
 	rows: Struct[] = []
+
 	constructor(schema: Schema) {
 		this.#schema = schema
 	}
+
 	append(row: Struct) {
 		let bytes = 0
+
 		for (let item of row.items) {
 			let value = (
 				item instanceof Optional ? (item.item as Primitive | null) : (item as Primitive)
 			)?.value
+
 			bytes +=
 				fieldOverheadBytes +
 				(typeof value === 'string'
@@ -189,21 +217,26 @@ export class Batch {
 						? value.byteLength
 						: 0)
 		}
+
 		if (bytes > maxBatchBytes) {
 			throw new RangeError('One record exceeds the 8 MiB batch payload limit')
 		}
 		if (bytes + this.#bytes > maxBatchBytes || this.rows.length >= 4096) {
 			return false
 		}
+
 		let id = (row.items[this.#schema.idPosition] as Primitive).value
 		if (this.#ids.has(id)) {
 			throw new TypeError('Duplicate id in upsert batch')
 		}
+
 		this.#ids.add(id)
 		this.#bytes += bytes
 		this.rows.push(row)
+
 		return true
 	}
+
 	value() {
 		return new List(this.rows, new ListType(this.#schema.row))
 	}
@@ -211,11 +244,13 @@ export class Batch {
 
 export function batch(schema: Schema, records: readonly unknown[]) {
 	let result = new Batch(schema)
+
 	for (let record of records) {
 		if (!result.append(encodeRow(schema, record))) {
 			throw new RangeError('Batch too large. Use import() to commit multiple batches.')
 		}
 	}
+
 	return result.value()
 }
 
@@ -226,6 +261,7 @@ export function decodePart(part: QueryPart<unknown[]>) {
 		for (let i = 0; i < row.length; i++) {
 			let value = fromYdb(row[i] as WireValue, part.columns[i]!.type!)
 			let native = toJs(value)
+
 			row[i] =
 				native === null && value instanceof Optional && value.item !== null
 					? new Json('null')
@@ -236,18 +272,23 @@ export function decodePart(part: QueryPart<unknown[]>) {
 
 export function decode(schema: Schema, names: readonly string[], row: unknown[], offset: number) {
 	let fields: Record<string, unknown> = Object.create(null)
+
 	for (let i = 0; i < names.length; i++) {
 		let name = names[i]!
 		let value = row[i + offset]
 		let field = schema.vectors.get(name)
+
 		if (field) {
 			let packed = field.vector.fromBytes(value as Uint8Array)
 			if (packed.dimension !== field.dimensions) {
 				throw new Error(`Invalid vector dimension for "${name}"`)
 			}
+
 			value = packed.toTypedArray()
 		}
+
 		fields[name] = value
 	}
+
 	return fields
 }

@@ -10,8 +10,10 @@ assert(connectionString, 'Set YDB_CONNECTION_STRING to a YDB database with schem
 
 using driver = new Driver(connectionString)
 await using sql = query(driver)
+
 let table = `manuals_${randomUUID().replaceAll('-', '')}`
 let signal = AbortSignal.timeout(120_000)
+
 await using manuals = new DocumentStore(sql, { table })
 
 try {
@@ -29,8 +31,10 @@ try {
 	)
 
 	let matches = await manuals.search({ text: 'restore backup', limit: 5 }, signal)
+
 	assert.equal(matches[0]?.id, id)
 	assert.equal(matches[0]?.chunkIndex, 1)
+
 	console.log('Matching passages', matches)
 
 	await manuals.add(
@@ -45,6 +49,7 @@ try {
 
 	assert.deepEqual(await manuals.search({ text: 'archive', limit: 5 }, signal), [])
 	assert.deepEqual((await manuals.get(id, signal))?.chunks, ['Create a scheduled backup.'])
+
 	await manuals.delete(id, signal)
 } finally {
 	await sql`DROP TABLE IF EXISTS ${sql.identifier(table)}`.signal(AbortSignal.timeout(15_000))

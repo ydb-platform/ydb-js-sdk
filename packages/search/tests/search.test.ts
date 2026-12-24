@@ -12,6 +12,7 @@ let test = base.extend<{ db: { sql: SQLClient; driver: Driver; table: string } }
 	db: async ({ signal }, use) => {
 		using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 		await driver.ready(signal)
+
 		await using sql = query(driver, { poolOptions: { maxSize: 1 } })
 		let table = 'search_' + randomUUID().replaceAll('-', '')
 
@@ -54,6 +55,7 @@ test('preserves unsigned IDs and vector views across replacement, lookup and del
 	signal,
 }) => {
 	let definition = { table, id: new Uint64Type(), fields }
+
 	let id = 2n ** 63n + 1n
 	let original = { id, title: 'first', language: 'ru', year: 2024, embedding: [1, 0, 0] }
 	let replacement = {
@@ -66,6 +68,7 @@ test('preserves unsigned IDs and vector views across replacement, lookup and del
 	{
 		await using collection = new SearchCollection(sql, definition)
 		await collection.create(signal)
+
 		await collection.upsert([original, { ...original, id: 1n }], signal)
 		await collection.upsert([replacement], signal)
 
@@ -73,11 +76,13 @@ test('preserves unsigned IDs and vector views across replacement, lookup and del
 			replacement,
 			{ ...original, id: 1n, embedding: Float32Array.of(1, 0, 0) },
 		])
+
 		await collection.delete([id], signal)
 	}
 
 	await using reopened = new SearchCollection(sql, definition)
 	await reopened.validate(signal)
+
 	expect(await reopened.get([id, 1n], signal)).toEqual([
 		{ ...original, id: 1n, embedding: Float32Array.of(1, 0, 0) },
 	])
@@ -95,6 +100,7 @@ test('get and search preserve JSON null and SQL NULL through a full replacement'
 			embedding: { vector: Float32Vector, dimensions: 2 },
 		},
 	})
+
 	await docs.create(signal)
 	await docs.upsert(
 		[
@@ -104,15 +110,19 @@ test('get and search preserve JSON null and SQL NULL through a full replacement'
 		],
 		signal
 	)
+
 	let records = await docs.get([1n, 2n, 3n], signal)
 	await docs.upsert(records, signal)
+
 	let [missing] =
 		await sql`SELECT id FROM ${sql.identifier(table)} WHERE metadata IS NULL`.signal(signal)
 	expect(missing).toEqual([{ id: 2n }])
+
 	let hits = await docs.knn(
 		{ field: 'embedding', vector: [1, 0], distance: 'euclidean', limit: 3 },
 		signal
 	)
+
 	expect(hits[0]!.fields.metadata).toBeInstanceOf(Json)
 	expect(hits[1]!.fields.metadata).toBeNull()
 	expect(hits[2]!.fields.metadata).toEqual({ tag: null })
@@ -129,14 +139,17 @@ test('transaction reads its own writes and the outer rollback discards them', as
 		fields: { title: new Utf8Type() },
 	})
 	await collection.create(signal)
+
 	let row = { id: 'draft', title: 'private draft' }
 	let rollback = new Error('discard draft')
 
 	await expect(
 		sql.begin({ signal }, async (tx) => {
 			let scoped = collection.withTransaction(tx)
+
 			await scoped.upsert([row])
 			await tx`UPDATE ${sql.identifier(table)} SET title = ${'edited'} WHERE id = ${row.id}`
+
 			expect(await scoped.get([row.id])).toEqual([{ ...row, title: 'edited' }])
 			throw rollback
 		})
@@ -156,6 +169,7 @@ test('a nested SQL client cannot make a collection escape an outer rollback', as
 		fields: { title: new Utf8Type() },
 	})
 	await docs.create(signal)
+
 	let row = { id: 'draft', title: 'Private draft' }
 	let rollback = new Error('discard draft')
 
@@ -164,14 +178,17 @@ test('a nested SQL client cannot make a collection escape an outer rollback', as
 			await other.do({ signal }, async () => {
 				await expect(docs.upsert([row], signal)).rejects.toThrow(/withTransaction/)
 				await docs.withTransaction(tx).upsert([row])
+
 				let [rows] = await sql`
 					SELECT title FROM ${sql.identifier(table)} WHERE id = ${row.id}
 				`
 				expect(rows).toEqual([{ title: row.title }])
 			})
+
 			throw rollback
 		})
 	).rejects.toMatchObject({ cause: rollback })
+
 	expect(await docs.get([row.id], signal)).toEqual([])
 })
 
@@ -210,6 +227,7 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 }) => {
 	let definition = { table, id: new Uint64Type(), fields, indexes: { semantic } }
 	await using collection = new SearchCollection(sql, definition)
+
 	await collection.create(signal)
 	await collection.upsert(articles, signal)
 	await collection.createIndex('semantic', signal)
@@ -247,6 +265,7 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 		},
 		signal
 	)
+
 	expect(
 		reranked.map((hit) => {
 			return hit.id
@@ -259,6 +278,7 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 		fields: { ...fields, embedding: { vector: Float32Vector, dimensions: 4 } },
 	})
 	await expect(incompatible.validate(signal)).rejects.toThrow(/semantic.*4-dimensional/)
+
 	let actual = await incompatible.describe(signal)
 	expect(incompatible.definition.fields.embedding.dimensions).toBe(4)
 	expect(actual.primaryKey).toEqual(['id'])
@@ -285,6 +305,7 @@ test('keywords and score-like column names retain their meaning in exact cosine 
 			_f0: new Utf8Type(),
 		},
 	})
+
 	await docs.create(signal)
 	let count = await docs.import(
 		[
@@ -295,6 +316,7 @@ test('keywords and score-like column names retain their meaning in exact cosine 
 		signal
 	)
 	expect(count).toBe(2)
+
 	let hits = await docs.knn(
 		{
 			field: '_search_score',
@@ -305,6 +327,7 @@ test('keywords and score-like column names retain their meaning in exact cosine 
 		},
 		signal
 	)
+
 	expect(hits).toHaveLength(1)
 	expect(hits[0]!.fields).toEqual({ list: 'actual', _f0: 'selected' })
 	expect(hits[0]!.score).toBeCloseTo(Math.SQRT1_2)
@@ -319,6 +342,7 @@ test('cosine excludes stored vectors with unsafe norms and rejects unsafe query 
 		id: new Uint64Type(),
 		fields: { embedding: { vector: Float32Vector, dimensions: 2 } },
 	})
+
 	await docs.create(signal)
 	await docs.upsert(
 		[
@@ -328,11 +352,13 @@ test('cosine excludes stored vectors with unsafe norms and rejects unsafe query 
 		],
 		signal
 	)
+
 	let request = { field: 'embedding', similarity: 'cosine', limit: 3 } as const
 	await expect(docs.knn({ ...request, vector: [1e-30, 0] }, signal)).rejects.toThrow(/norm/)
 	expect(await docs.knn({ ...request, vector: [1, 0] }, signal)).toEqual([
 		{ id: 1n, score: -1, fields: {} },
 	])
+
 	let euclidean = await docs.knn(
 		{ field: 'embedding', distance: 'euclidean', vector: [1e-12, 0], limit: 1 },
 		signal
@@ -351,6 +377,7 @@ test.runIf(main)(
 			fields: { title: new Utf8Type(), language: new Utf8Type(), year: new Uint32Type() },
 			indexes: { lexical: { kind: 'fulltext', field: 'title', ranking: 'bm25' } },
 		})
+
 		await collection.create(signal)
 		await collection.upsert(
 			articles.map(({ id, title, language, year }) => {
@@ -358,6 +385,7 @@ test.runIf(main)(
 			}),
 			signal
 		)
+
 		await collection.createIndex('lexical', signal)
 		await collection.validate(signal)
 
@@ -371,6 +399,7 @@ test.runIf(main)(
 			},
 			signal
 		)
+
 		expect(hits).toHaveLength(1)
 		expect(hits[0]!.id).toBe(1n)
 		expect(hits[0]!.fields).toEqual({ title: 'storage' })
@@ -387,6 +416,7 @@ test.runIf(main)(
 			fields: { title: new Utf8Type(), category: new Utf8Type() },
 			indexes: { titles: { kind: 'fulltext', field: 'title', ranking: 'bm25' } },
 		})
+
 		await docs.create(signal)
 		let original = { id: 'manual:42', title: 'Query retries', category: 'sdk' }
 		await docs.upsert([original], signal)
@@ -399,6 +429,7 @@ test.runIf(main)(
 			filter: { $or: [{ category: 'sdk' }, { category: 'operations' }] },
 			limit: 10,
 		} as const
+
 		let before = await docs.fulltext(request, signal)
 		expect(
 			before.map((hit) => {
@@ -414,12 +445,14 @@ test.runIf(main)(
 			],
 			signal
 		)
+
 		let after = await docs.fulltext(request, signal)
 		expect(
 			after.map((hit) => {
 				return hit.id
 			})
 		).toEqual(['manual:43'])
+
 		await docs.delete(['manual:43'], signal)
 		expect(await docs.fulltext(request, signal)).toEqual([])
 	}
@@ -432,6 +465,7 @@ test.runIf(main)(
 			table,
 			id: new Uint64Type(),
 			fields,
+
 			indexes: {
 				lexical: {
 					kind: 'fulltext',
@@ -442,6 +476,7 @@ test.runIf(main)(
 				semantic,
 			},
 		})
+
 		await collection.create(signal)
 		await collection.upsert(articles, signal)
 		await collection.createIndex('lexical', signal)
@@ -458,7 +493,9 @@ test.runIf(main)(
 			fields: ['title'],
 			limit: 2,
 		} as const
+
 		let hits = await collection.hybrid(request, signal)
+
 		expect(hits).toHaveLength(2)
 		expect(hits).toEqual(
 			expect.arrayContaining([
@@ -489,22 +526,27 @@ test.runIf(main)(
 		await using store = new DocumentStore(sql, { table })
 		await store.create(signal)
 		await store.validate(signal)
+
 		let id = 'guide#0'
 		let chunks = ['one', 'two', 'three', 'obsolete', 'stale']
 		let first = await store.add({ id, chunks, ifVersion: null }, signal)
 		await store.add({ id: 'guide', text: 'unrelated' }, signal)
+
 		expect(await store.add({ id, chunks }, signal)).toEqual({ ...first, changed: false })
 		expect(await store.search({ text: 'obsolete', limit: 5 }, signal)).toMatchObject([
 			{ id, chunkIndex: 3 },
 		])
+
 		let metadata = { language: 'en' }
 		let update = await store.add(
 			{ id, chunks: chunks.slice(0, 3), metadata, ifVersion: first.version },
 			signal
 		)
+
 		await expect(
 			store.add({ id, text: 'stale', ifVersion: first.version }, signal)
 		).rejects.toBeInstanceOf(DocumentConflictError)
+
 		expect(await store.get(id, signal)).toEqual({
 			id,
 			version: update.version,
@@ -512,6 +554,7 @@ test.runIf(main)(
 			chunks: chunks.slice(0, 3),
 		})
 		expect(await store.search({ text: 'obsolete', limit: 5 }, signal)).toEqual([])
+
 		expect(await store.delete(id, signal)).toBe(true)
 		expect(await store.delete(id, signal)).toBe(false)
 		expect(await store.get(id, signal)).toBeUndefined()
@@ -526,6 +569,7 @@ test.runIf(main)(
 		let calls = 0
 		let entered = Promise.withResolvers<void>()
 		let resume = Promise.withResolvers<void>()
+
 		await using store = new DocumentStore(sql, {
 			table,
 			embedding: {
@@ -533,46 +577,58 @@ test.runIf(main)(
 				dimensions: 2,
 				embed: async (texts, operation) => {
 					calls++
+
 					if (texts[0] === 'slow') {
 						entered.resolve()
 						await abortable(operation, resume.promise)
 					}
+
 					return texts.map((text) => {
 						return text === 'recovery' ? [1, 0] : [0, 1]
 					})
 				},
+
 				embedQuery: async (text) => {
 					return text === 'recover' ? [1, 0] : [0, 1]
 				},
 			},
 		})
+
 		await store.create(signal)
 		await store.validate(signal)
 		await store.validate({ mode: 'knn' }, signal)
+
 		await expect(store.validate({ mode: 'ann' }, signal)).rejects.toThrow(/semantic.*missing/)
 		await expect(store.validate({ mode: 'hybrid' }, signal)).rejects.toThrow(
 			/semantic.*missing/
 		)
+
 		let id = 'manual'
 		let pending = store.add({ id, text: 'slow' }, signal)
+
 		try {
 			await abortable(signal, Promise.race([entered.promise, pending]))
 			await store.add({ id, text: 'recovery' }, signal)
 		} finally {
 			resume.resolve()
 		}
+
 		await expect(pending).rejects.toBeInstanceOf(DocumentConflictError)
 		expect((await store.add({ id, text: 'recovery' }, signal)).changed).toBe(false)
 		expect(calls).toBe(2)
+
 		let hits = await store.search({ mode: 'knn', text: 'recover', limit: 1 }, signal)
 		expect(hits).toMatchObject([{ id, text: 'recovery', score: 1 }])
 		expect(await store.get(id, signal)).toMatchObject({ chunks: ['recovery'] })
+
 		await store.add({ id: 'other', chunks: ['snapshots', 'storage'] }, signal)
 		await store.createVectorIndex(signal)
 		await store.validate({ mode: 'ann' }, signal)
 		await store.validate({ mode: 'hybrid' }, signal)
+
 		let nearest = await store.search({ mode: 'ann', text: 'recover', limit: 1 }, signal)
 		expect(nearest).toMatchObject([{ id, text: 'recovery' }])
+
 		let hybrid = await store.search({ mode: 'hybrid', text: 'recover', limit: 1 }, signal)
 		expect(hybrid).toMatchObject([{ id, text: 'recovery' }])
 		expect(hybrid[0]).not.toHaveProperty('score')

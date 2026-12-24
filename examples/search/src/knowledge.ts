@@ -12,6 +12,7 @@ assert(connectionString, 'Set YDB_CONNECTION_STRING to a YDB database with schem
 
 using driver = new Driver(connectionString)
 await using sql = query(driver)
+
 let table = `knowledge_${randomUUID().replaceAll('-', '')}`
 let signal = AbortSignal.timeout(120_000)
 
@@ -19,18 +20,21 @@ let signal = AbortSignal.timeout(120_000)
 await using articles = new SearchCollection(sql, {
 	table,
 	id: new Uint64Type(),
+
 	fields: {
 		title: new Utf8Type(),
 		language: new Utf8Type(),
 		year: new Uint32Type(),
 		embedding: { vector: Float32Vector, dimensions: 3 },
 	},
+
 	indexes: {
 		lexical: {
 			kind: 'fulltext',
 			field: 'title',
 			prefix: ['language'],
 		},
+
 		semantic: {
 			kind: 'vector',
 			field: 'embedding',
@@ -56,10 +60,12 @@ try {
 		{ batchSize: 2 },
 		signal
 	)
+
 	assert.equal(imported, 5)
 
 	await articles.createIndex('lexical', signal)
 	await articles.validate({ indexes: ['lexical'] }, signal)
+
 	await articles.createIndex('semantic', signal)
 	await articles.validate(signal)
 
@@ -80,6 +86,7 @@ try {
 
 	assert.equal(lexical.length, 1)
 	assert.equal(lexical[0]?.id, 1n)
+
 	console.log('BM25 matches', lexical)
 
 	// Both branches search Russian documents. The year constraint applies after fusion.
@@ -96,10 +103,12 @@ try {
 	)
 
 	assert(hybrid.length > 0)
+
 	for (let hit of hybrid) {
 		assert.equal(hit.fields.language, 'ru')
 		assert(hit.fields.year >= 2024)
 	}
+
 	console.log('Hybrid ranking', hybrid)
 } finally {
 	await sql`DROP TABLE ${sql.identifier(table)}`.signal(AbortSignal.timeout(15_000))

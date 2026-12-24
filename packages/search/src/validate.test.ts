@@ -26,6 +26,7 @@ function articles() {
 			body: new Utf8Type(),
 			embedding: { vector: Float32Vector, dimensions: 3 },
 		},
+
 		indexes: {
 			semantic: {
 				kind: 'vector',
@@ -48,11 +49,13 @@ function description() {
 			{ name: 'embedding', type: new BytesType().encode(), notNull: true },
 			{ name: 'extra', type: new OptionalType(new Utf8Type()).encode() },
 		],
+
 		indexes: [
 			{
 				name: 'semantic',
 				status: IndexStatus.READY,
 				indexColumns: ['language', 'embedding'],
+
 				type: {
 					case: 'globalVectorKmeansTreeIndex',
 					value: {
@@ -68,10 +71,12 @@ function description() {
 					},
 				},
 			},
+
 			{
 				name: 'lexical',
 				status: IndexStatus.READY,
 				indexColumns: ['body'],
+
 				type: {
 					case: 'globalFulltextRelevanceIndex',
 					value: {
@@ -101,6 +106,7 @@ test('validation accepts the declared fields and ready indexes alongside extra o
 
 test('validation rejects a different primary key, column store, or incompatible nullability', () => {
 	let schema = articles()
+
 	let table = description()
 	table.primaryKey.push('language')
 	expect(() => validateDescription(schema, table)).toThrow(/primary key/)
@@ -129,11 +135,13 @@ test('validation requires the declared index to be ready and have the exact pref
 	let schema = articles()
 	let table = description()
 	let index = table.indexes[0]!
+
 	index.indexColumns.reverse()
 	expect(() => validateDescription(schema, table)).toThrow(/semantic.*language.*embedding/)
 
 	index.status = IndexStatus.BUILDING
 	expect(() => validateDescription(schema, table)).toThrow(/semantic.*not ready/)
+
 	table.indexes.shift()
 	expect(() => validateDescription(schema, table)).toThrow(/semantic.*missing/)
 })
@@ -142,6 +150,7 @@ test('validation distinguishes frozen trees, vector format, dimensions and score
 	let schema = articles()
 	let table = description()
 	let type = table.indexes[0]!.type
+
 	if (type.case !== 'globalVectorKmeansTreeIndex') {
 		throw new Error('Expected a vector index')
 	}
@@ -149,12 +158,15 @@ test('validation distinguishes frozen trees, vector format, dimensions and score
 	let tree = type.value.vectorSettings!
 	tree.autoupdate = false
 	expect(() => validateDescription(schema, table)).toThrow(/autoupdate/)
+
 	tree.autoupdate = true
 	tree.settings!.vectorType = VectorType.INT8
 	expect(() => validateDescription(schema, table)).toThrow(/float/)
+
 	tree.settings!.vectorType = VectorType.FLOAT
 	tree.settings!.vectorDimension = 4
 	expect(() => validateDescription(schema, table)).toThrow(/3-dimensional/)
+
 	tree.settings!.vectorDimension = 3
 	tree.settings!.metric = Metric.SIMILARITY_COSINE
 	expect(() => validateDescription(schema, table)).toThrow(/distance=cosine/)
@@ -164,6 +176,7 @@ test('validation rejects plain full-text indexes and incompatible BM25 analyzers
 	let schema = articles()
 	let table = description()
 	let index = table.indexes[1]!
+
 	if (index.type.case !== 'globalFulltextRelevanceIndex') {
 		throw new Error('Expected a relevance index')
 	}
@@ -171,6 +184,7 @@ test('validation rejects plain full-text indexes and incompatible BM25 analyzers
 	let analyzer = index.type.value.fulltextSettings!.columns[0]!.analyzers!
 	analyzer.language = 'english'
 	expect(() => validateDescription(schema, table)).toThrow(/lexical.*analyzer/)
+
 	analyzer.language = 'russian'
 	analyzer.useFilterLowercase = false
 	expect(() => validateDescription(schema, table)).toThrow(/lexical.*analyzer/)
@@ -183,16 +197,20 @@ test('description reports the server state independently of the expected schema'
 	let table = description()
 	table.indexes[0]!.status = IndexStatus.BUILDING
 	table.primaryKey = ['extra']
+
 	let actual = describeCollection('articles', table)
+
 	expect(actual.primaryKey).toEqual(['extra'])
 	expect(actual.columns[4]).toEqual({ name: 'extra', type: 'Utf8', nullable: true })
 	expect(actual.columns[3]).toEqual({ name: 'embedding', type: 'String', nullable: false })
+
 	expect(actual.indexes).toMatchObject([
 		{
 			name: 'semantic',
 			kind: 'vector',
 			status: 'building',
 			columns: ['language', 'embedding'],
+
 			vector: {
 				dimensions: 3,
 				type: 'float',
@@ -202,11 +220,13 @@ test('description reports the server state independently of the expected schema'
 				autoupdate: null,
 			},
 		},
+
 		{
 			name: 'lexical',
 			kind: 'fulltext',
 			status: 'ready',
 			columns: ['body'],
+
 			analyzers: [
 				{
 					column: 'body',
@@ -218,6 +238,7 @@ test('description reports the server state independently of the expected schema'
 			],
 		},
 	])
+
 	let unknown = create(DescribeTableResultSchema, {
 		columns: [{ name: 'opaque' }],
 		indexes: [
@@ -225,6 +246,7 @@ test('description reports the server state independently of the expected schema'
 			{ name: 'vector', type: { case: 'globalVectorKmeansTreeIndex', value: {} } },
 		],
 	})
+
 	expect(describeCollection('docs', unknown)).toMatchObject({
 		columns: [{ type: null, nullable: null }],
 		indexes: [
@@ -238,10 +260,13 @@ test('partial validation still checks the entire table and each selected index',
 	let schema = articles()
 	let table = description()
 	table.indexes.shift()
+
 	validateDescription(schema, table, ['lexical'])
 	expect(() => validateDescription(schema, table)).toThrow(/semantic.*missing/)
+
 	table.indexes[0]!.status = IndexStatus.BUILDING
 	expect(() => validateDescription(schema, table, ['lexical'])).toThrow(/lexical.*not ready/)
+
 	validateDescription(schema, table, [])
 	table.columns.pop()
 	table.columns.pop()

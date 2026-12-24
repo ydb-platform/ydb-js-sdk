@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 
 let app = createRequire(import.meta.url)
 let search = createRequire(app.resolve('@ydbjs/search'))
+
 for (let name of [
 	'@ydbjs/core',
 	'@ydbjs/query/interop',

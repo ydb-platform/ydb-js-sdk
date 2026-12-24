@@ -55,6 +55,7 @@ export type SearchRecords<K extends Key, F extends Fields> = Pick<
 	Documents<K, F>,
 	'get' | 'upsert' | 'delete'
 >
+
 export type InferRow<C extends SearchRecords<Key, Fields>> = Awaited<ReturnType<C['get']>>[number]
 export type InferInput<C extends SearchRecords<Key, Fields>> = Parameters<C['upsert']>[0][number]
 export type InferId<C extends SearchRecords<Key, Fields>> = InferRow<C>['id']
@@ -80,6 +81,7 @@ class Documents<K extends Key, F extends Fields> {
 		if (this.#tx) {
 			return action(this.#tx)
 		}
+
 		return this.#client.retrySession({ signal, idempotent }, action)
 	}
 
@@ -89,11 +91,14 @@ class Documents<K extends Key, F extends Fields> {
 			if (!Array.isArray(records)) {
 				throw new TypeError('Expected an array of records')
 			}
+
 			if (!records.length) {
 				return
 			}
+
 			let schema = this.#schema
 			let rows = batch(schema, records)
+
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
 					schema.upsertSql,
@@ -109,10 +114,13 @@ class Documents<K extends Key, F extends Fields> {
 			if (!Array.isArray(ids)) {
 				throw new TypeError('Expected an array of IDs')
 			}
+
 			if (!ids.length) {
 				return
 			}
+
 			positive(ids.length, 'Number of IDs', 4096)
+
 			let schema = this.#schema
 			let keys = new List(
 				Array.from(ids, (id) => {
@@ -120,8 +128,10 @@ class Documents<K extends Key, F extends Fields> {
 				}),
 				new ListType(schema.id)
 			)
+
 			let sql = `DECLARE $ids AS ${typeToString(keys.type)};
 				DELETE FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
 					sql,
@@ -138,48 +148,62 @@ class Documents<K extends Key, F extends Fields> {
 			if (!Array.isArray(ids)) {
 				throw new TypeError('Expected an array of IDs')
 			}
+
 			if (!ids.length) {
 				return []
 			}
+
 			positive(ids.length, 'Number of IDs', 4096)
+
 			let schema = this.#schema
 			let unique = new Map<unknown, ReturnType<typeof scalar>>()
+
 			for (let id of ids) {
 				let key = scalar(schema.id, id)
 				unique.set(key.value, key)
 			}
+
 			let keys = new List([...unique.values()], new ListType(schema.id))
 			let names = [...schema.columns.keys()]
 			let sql = `DECLARE $ids AS ${typeToString(keys.type)};
 				SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+
 			let found = await this.#execute(operation, true, async (executor) => {
 				let rows = new Map<unknown, Row<K, F>>()
 				let raw = schema.nullableJson.size > 0
+
 				let stream = executor.stream<unknown[]>(
 					sql,
 					{ ids: keys },
 					{ rowMode: 'array', signal: operation, raw }
 				)
+
 				for await (let part of stream) {
 					if (part.truncated) {
 						throw new Error('YDB truncated the lookup result')
 					}
+
 					if (raw) {
 						decodePart(part)
 					}
+
 					for (let row of part.rows) {
 						rows.set(row[0], decode(schema, names, row, 0) as Row<K, F>)
 					}
 				}
+
 				return rows
 			})
+
 			let ordered: Row<K, F>[] = []
 			for (let id of unique.keys()) {
 				let record = found.get(id)
+
 				if (record) {
 					ordered.push(record)
 				}
 			}
+
 			return ordered
 		})
 	}
@@ -205,26 +229,32 @@ export class Operations {
 		if (this.#closed) {
 			throw new Error('Search collection is disposed')
 		}
+
 		if (!bound && inQueryScope(this.client)) {
 			throw new Error(
 				'Independent collection operations cannot run inside a SQL callback. Use collection.withTransaction(tx) for records in sql.begin().'
 			)
 		}
+
 		let operation = AbortSignal.any(
 			signal
 				? [this.client.signal, this.#lifetime.signal, signal]
 				: [this.client.signal, this.#lifetime.signal]
 		)
+
 		if (operation.aborted) {
 			// A database error used as a cancellation reason must not replay an enclosing transaction.
 			if (operation.reason instanceof DOMException) {
 				throw operation.reason
 			}
+
 			let error = new Error('Search operation cancelled', { cause: operation.reason })
 			error.name = 'AbortError'
 			throw error
 		}
+
 		this.#active++
+
 		try {
 			return await action(operation)
 		} finally {
@@ -243,6 +273,7 @@ export class Operations {
 	/** Let already accepted operations finish before leaving the scope. */
 	async [Symbol.asyncDispose]() {
 		this.#closed = true
+
 		if (this.#active) {
 			this.#drain ??= Promise.withResolvers<void>()
 			await this.#drain.promise
@@ -257,14 +288,18 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	#client: QueryClient
 	#schema: Schema
 	#operations: Operations
+
 	constructor(source: SQLClient | QueryClient, definition: Definition<K, F, I>) {
 		let operations = new Operations(source)
 		let { client } = operations
 		let schema = new Schema(definition)
+
 		super(client, schema, operations.run.bind(operations))
+
 		this.#operations = operations
 		this.#schema = schema
 		this.#client = client
+
 		client.driver[kRegisterLibrary]?.(pkg.name, pkg.version)
 	}
 
@@ -283,26 +318,31 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		signal?: AbortSignal
 	): Promise<number> {
 		let config = settings instanceof AbortSignal ? {} : settings
+
 		return this.#operations.run(
 			settings instanceof AbortSignal ? settings : signal,
 			async (operation) => {
 				if (settings instanceof AbortSignal && signal !== undefined) {
 					throw new TypeError('Provide only one import signal')
 				}
+
 				options(config, ['batchSize'], 'import')
 				let size = positive(
 					config.batchSize === undefined ? 128 : config.batchSize,
 					'batchSize',
 					4096
 				)
+
 				let iterator:
 					| AsyncIterator<RecordInput<K, F>>
 					| Iterator<RecordInput<K, F>>
 					| undefined
 				let completed = 0
 				let current = new Batch(this.#schema)
+
 				let flush = async () => {
 					let rows = current.value()
+
 					await this.#client.retrySession({ signal: operation }, (session) => {
 						return session.execute(
 							this.#schema.upsertSql,
@@ -310,41 +350,51 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 							{ isolation: 'serializableReadWrite' }
 						)
 					})
+
 					completed += current.rows.length
 					current = new Batch(this.#schema)
 				}
+
 				try {
 					if (this.#client.closed) {
 						throw new SessionPoolClosedError()
 					}
+
 					iterator =
 						Symbol.asyncIterator in source
 							? source[Symbol.asyncIterator]()
 							: source[Symbol.iterator]()
+
 					// Do not pull another item while a write is in flight.
 					/* oxlint-disable no-await-in-loop */
 					for (;;) {
 						operation.throwIfAborted()
+
 						if (this.#client.closed) {
 							throw new SessionPoolClosedError()
 						}
+
 						let next = await abortable(operation, Promise.resolve(iterator.next()))
 						if (next.done) {
 							break
 						}
+
 						let row = encodeRow(this.#schema, next.value)
 						if (!current.append(row)) {
 							await flush()
 							current.append(row)
 						}
+
 						if (current.rows.length === size) {
 							await flush()
 						}
 					}
 					/* oxlint-enable no-await-in-loop */
+
 					if (current.rows.length) {
 						await flush()
 					}
+
 					return completed
 				} catch (cause) {
 					try {
@@ -353,6 +403,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 								operation,
 								AbortSignal.timeout(5000),
 							])
+
 							await abortable(cleanupSignal, Promise.resolve(iterator.return()))
 						}
 					} catch (cleanup) {
@@ -365,6 +416,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 							)
 						}
 					}
+
 					throw new SearchImportError(completed, cause)
 				}
 			}
@@ -374,9 +426,11 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	/** Bind get, upsert and delete to this attempt. Only the caller commits or retries. */
 	withTransaction(handle: TX | Transaction): SearchRecords<K, F> {
 		let tx = typeof handle === 'function' ? transactionOf(handle) : handle
+
 		if (!this.#client.ownsTransaction(tx)) {
 			throw new TypeError("Expected a transaction from this collection's QueryClient")
 		}
+
 		return new Documents<K, F>(
 			this.#client,
 			this.#schema,
@@ -416,6 +470,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	describe(signal?: AbortSignal) {
 		return this.#operations.run(signal, async (operation) => {
 			let table = await describeTable(this.#client, this.#schema, operation)
+
 			return describeCollection(this.#schema.table, table)
 		})
 	}
@@ -433,17 +488,21 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				if (settings instanceof AbortSignal && signal !== undefined) {
 					throw new TypeError('Provide only one validation signal')
 				}
+
 				let names: string[] | undefined
 				if (settings !== undefined && !(settings instanceof AbortSignal)) {
 					options(settings, ['indexes'], 'validation')
+
 					if (!Array.isArray(settings.indexes)) {
 						throw new TypeError('Expected an array of index names')
 					}
+
 					names = [...settings.indexes]
 					for (let name of names) {
 						this.#schema.index(name)
 					}
 				}
+
 				let table = await describeTable(this.#client, this.#schema, operation)
 				validateDescription(this.#schema, table, names)
 			}
@@ -458,20 +517,25 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				plan.names.some((name) => {
 					return this.#schema.nullableJson.has(name)
 				})
+
 			let stream = session.stream<unknown[]>(plan.sql, plan.parameters, {
 				rowMode: 'array',
 				raw,
 				isolation: 'snapshotReadOnly',
 			})
+
 			for await (let part of stream) {
 				if (part.truncated) {
 					throw new Error('YDB truncated the search result')
 				}
+
 				if (raw) {
 					decodePart(part)
 				}
+
 				for (let row of part.rows) {
 					let fields = decode(this.#schema, plan.names, row, plan.scored ? 2 : 1)
+
 					if (plan.scored) {
 						let score = row[1]
 						if (typeof score !== 'number' || !Number.isFinite(score)) {
@@ -479,12 +543,14 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 								'YDB returned an invalid score. Check stored vectors and index settings.'
 							)
 						}
+
 						result.push({ id: row[0], fields, score } as T)
 					} else {
 						result.push({ id: row[0], fields } as T)
 					}
 				}
 			}
+
 			return result
 		})
 	}
