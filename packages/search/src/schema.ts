@@ -303,21 +303,16 @@ export class Schema {
 		this.row = new StructType([...this.columns.keys()], [...this.columns.values()])
 		this.idPosition = this.row.names.indexOf('id')
 
-		let columns = this.row.names.map(quote).join(', ')
-		let members = this.row.names
-			.map((name, i) => {
-				return quote(name) + ':' + typeToString(this.row.types[i]!)
-			})
-			.join(', ')
-
 		let alias = '_search_score'
 		while (this.columns.has(alias)) {
 			alias += '_'
 		}
 
 		this.scoreAlias = quote(alias)
-		this.upsertSql = `DECLARE $rows AS List<Struct<${members}>>;
-			UPSERT INTO ${quote(this.table)} (${columns}) SELECT ${columns} FROM AS_TABLE($rows)`
+
+		let columns = this.row.names.map(quote).join(', ')
+		this.upsertSql = `UPSERT INTO ${quote(this.table)} (${columns})
+			SELECT ${columns} FROM AS_TABLE($rows)`
 	}
 
 	index(name: string) {

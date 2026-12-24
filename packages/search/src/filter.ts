@@ -2,7 +2,6 @@ import type { Type, Value } from '@ydbjs/value'
 import { List, ListType } from '@ydbjs/value/list'
 import { OptionalType } from '@ydbjs/value/optional'
 import { BoolType, JsonType, Primitive } from '@ydbjs/value/primitive'
-import { typeToString } from '@ydbjs/value/print'
 
 import { type Schema, base, object, quote } from './schema.js'
 import { scalar } from './values.js'
@@ -18,14 +17,6 @@ export class Parameters {
 		this.values[key] = value
 
 		return '$' + key
-	}
-
-	declarations() {
-		return Object.entries(this.values)
-			.map(([name, value]) => {
-				return 'DECLARE $' + name + ' AS ' + typeToString(value.type) + ';'
-			})
-			.join('\n')
 	}
 }
 

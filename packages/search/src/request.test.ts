@@ -60,6 +60,7 @@ test('nested filters keep values out of YQL and preserve schema types and null t
 		},
 	})
 
+	expect(plan.sql).not.toContain('DECLARE')
 	expect(plan.sql).not.toContain(input)
 	expect(plan.sql).not.toContain('article')
 	expect(plan.sql).toMatch(

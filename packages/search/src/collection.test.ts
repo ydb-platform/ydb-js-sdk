@@ -167,7 +167,7 @@ test('cosine rejects unsafe Float32 norm products before requesting a session', 
 	expect(server.createCount).toBe(0)
 })
 
-test('replays the same declared batch after abort without observing later mutations', async ({
+test('replays the same typed batch after abort without observing later mutations', async ({
 	signal,
 }) => {
 	let attempt = 0
@@ -192,8 +192,11 @@ test('replays the same declared batch after abort without observing later mutati
 	expect(server.executions).toHaveLength(2)
 	let [first, second] = server.executions
 	expect(first!.parameters).toEqual(second!.parameters)
+	expect(first!.query.value).toMatchObject({ text: expect.stringMatching(/^UPSERT INTO /) })
 
 	let batch = first!.parameters['$rows']!
+	expect(batch.type?.type.case).toBe('listType')
+
 	let values = batch.value!.items[0]!.items
 
 	expect(

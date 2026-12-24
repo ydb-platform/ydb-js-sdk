@@ -115,8 +115,7 @@ function select(schema: Schema, params: Parameters, request: Common, plan: Plan)
 	let where = plan.conditions.length ? ' WHERE ' + plan.conditions.join(' AND ') : ''
 	let limit = params.add(new Uint64(BigInt(positive(request.limit, 'limit', 4096))))
 
-	let sql = `${plan.pragma ?? ''}${params.declarations()}
- SELECT ${columns.join(', ')} FROM ${from}${where}
+	let sql = `${plan.pragma ?? ''}SELECT ${columns.join(', ')} FROM ${from}${where}
  ORDER BY ${plan.order} LIMIT ${limit}`
 
 	return { sql, names, parameters: params.values, scored: plan.score !== undefined }
