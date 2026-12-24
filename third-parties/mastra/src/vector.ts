@@ -15,7 +15,7 @@ import {
 	validateTopK,
 	validateUpsertInput,
 } from '@mastra/core/vector'
-import type { QueryClient, SQLClient } from '@ydbjs/query'
+import { QueryClient, type SQLClient } from '@ydbjs/query'
 import { inQueryScope, queryClientOf } from '@ydbjs/query/interop'
 import { type JsonData, SearchCollection } from '@ydbjs/search'
 import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
@@ -26,11 +26,10 @@ import { type Layout, VectorTables } from './vector-table.js'
 
 export type YDBVectorOptions = {
 	id: string
-	sql: SQLClient
 	disableInit?: boolean
 	/** Explicit opt-in for filter-based deletion and source replacement. */
 	maxGroupRows?: number
-}
+} & ({ queryClient: QueryClient; sql?: never } | { sql: SQLClient; queryClient?: never })
 type Request = { signal?: AbortSignal }
 type Create = CreateIndexParams & Request & { metadataFields?: readonly string[] }
 type Query = QueryVectorParams & Request & { minScore?: number }
@@ -137,7 +136,7 @@ export class YDBVector extends MastraVector {
 	#tables: VectorTables
 	#maxGroupRows: number | undefined
 
-	constructor({ id, sql, disableInit, maxGroupRows }: YDBVectorOptions) {
+	constructor({ id, queryClient, sql, disableInit, maxGroupRows }: YDBVectorOptions) {
 		super({ id, disableInit: disableInit ?? false })
 		if (
 			maxGroupRows !== undefined &&
@@ -146,7 +145,16 @@ export class YDBVector extends MastraVector {
 			throw new RangeError('maxGroupRows must be an integer between 1 and 4096')
 		}
 		this.#maxGroupRows = maxGroupRows
-		this.#client = queryClientOf(sql)
+		if ((queryClient === undefined) === (sql === undefined)) {
+			throw new TypeError('Provide exactly one of queryClient or sql')
+		}
+		if (sql !== undefined) {
+			this.#client = queryClientOf(sql)
+		} else if (queryClient instanceof QueryClient) {
+			this.#client = queryClient
+		} else {
+			throw new TypeError('Expected a QueryClient from the shared @ydbjs/query installation')
+		}
 		this.#tables = new VectorTables(this.#client, id)
 	}
 

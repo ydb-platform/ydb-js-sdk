@@ -17,7 +17,7 @@ import {
 	DropTableResponseSchema,
 	TableServiceDefinition,
 } from '@ydbjs/api/table'
-import { query } from '@ydbjs/query'
+import { QueryClient, query } from '@ydbjs/query'
 import { Double, Json, type Primitive, Uint64, Utf8 } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 import { expect, test } from 'vitest'
@@ -117,6 +117,39 @@ async function fixture() {
 		},
 	}
 }
+
+test('the adapter borrows exactly one client and respects its SQL callback scope', async ({
+	signal,
+}) => {
+	using f = await fixture()
+	await using queryClient = new QueryClient(f.server.driver, { poolOptions: { maxSize: 1 } })
+	let sql = query(queryClient)
+	expect(() => {
+		// @ts-expect-error Both inputs would make ownership ambiguous.
+		return new YDBVector({ id: 'ydb', queryClient, sql })
+	}).toThrow(/exactly one/)
+	expect(() => {
+		// @ts-expect-error A store must borrow a pool.
+		return new YDBVector({ id: 'ydb' })
+	}).toThrow(/exactly one/)
+	expect(() => {
+		// @ts-expect-error A driver is not a QueryClient.
+		return new YDBVector({ id: 'ydb', queryClient: f.server.driver })
+	}).toThrow(/shared/)
+	expect(f.server.createCount).toBe(0)
+
+	let store = new YDBVector({ id: 'ydb', queryClient })
+	await store.createIndex({ ...layout, signal })
+	await sql.do({ signal }, async () => {
+		await expect(store.describeIndex({ indexName: 'docs', signal })).rejects.toThrow(
+			/outside SQL/
+		)
+	})
+	let reader = new YDBVector({ id: 'ydb', sql })
+	expect(await reader.describeIndex({ indexName: 'docs', signal })).toMatchObject({ count: 3 })
+	expect(f.server.createCount).toBe(1)
+	expect(queryClient.closed).toBe(false)
+})
 
 test('Mastra registers the vector store and persists the schema independently of the object', async ({
 	signal,

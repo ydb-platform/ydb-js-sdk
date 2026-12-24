@@ -6,17 +6,26 @@ Register `YDBVector` in Mastra to persist dense vectors and JSON metadata in YDB
 npm install @ydbjs/mastra @ydbjs/search @ydbjs/core @ydbjs/query @ydbjs/value @mastra/core@^1.91.0 zod@^4
 ```
 
+## Run the examples
+
+Run the [vector store](../../examples/mastra/src/vector.ts) and [search tool](../../examples/mastra/src/tool.ts) against a test database with schema write access. Both create and drop a uniquely named table and need no external model or API key. From a repository checkout with dependencies installed, run
+
+```sh
+npm run build -- --filter=@ydbjs/examples-mastra...
+YDB_CONNECTION_STRING=grpc://localhost:2136/local npm start --workspace=examples/mastra
+```
+
 ## Store and retrieve vectors
 
 ```ts
 import { Mastra } from '@mastra/core/mastra'
 import { Driver } from '@ydbjs/core'
-import { query } from '@ydbjs/query'
+import { QueryClient } from '@ydbjs/query'
 import { YDBVector } from '@ydbjs/mastra'
 
 using driver = new Driver('grpc://localhost:2136/local')
-await using sql = query(driver)
-let ydb = new YDBVector({ id: 'knowledge', sql, maxGroupRows: 100 })
+await using queryClient = new QueryClient(driver)
+let ydb = new YDBVector({ id: 'knowledge', queryClient, maxGroupRows: 100 })
 let mastra = new Mastra({ vectors: { ydb } })
 let store = mastra.getVector('ydb')
 let indexName = 'guides'
@@ -42,7 +51,18 @@ let hits = await store.query({
 })
 ```
 
-The application supplies the vectors and owns the SQL pool. Use the same store ID and index name to reopen data in another process. Keep model version and preprocessing consistent. Store IDs and index names accept 1–100 ASCII letters, digits, underscores or hyphens. Use separate stores or indexes for separate access scopes. Never let a model choose the index, mutation scope or table name.
+Pass exactly one of `queryClient` or `sql`. If your application already uses the SQL tag, pass it directly to share its existing pool.
+
+```ts
+import { query } from '@ydbjs/query'
+
+await using sql = query(driver)
+let store = new YDBVector({ id: 'knowledge', sql })
+```
+
+The application supplies the vectors and owns the driver and pool. The adapter borrows them for its lifetime. When a client is already available, `let sql = query(queryClient)` uses that same client. Close the client once through its owner. Call vector store methods outside SQL callbacks.
+
+Use the same store ID and index name to reopen data in another process. Keep model version and preprocessing consistent. Store IDs and index names accept 1–100 ASCII letters, digits, underscores or hyphens. Use separate stores or indexes for separate access scopes. Never let a model choose the index, mutation scope or table name.
 
 Each logical Mastra index maps to a row table. `store.tableName(indexName)` gives the physical name for native access with `SearchCollection`. The table has a Utf8 key `id`, a packed Float32 vector in `embedding`, JSON `metadata`, and required Utf8 columns `meta_<field>` for declared filters. Keep those columns consistent with metadata in native writes. The store ID, dimension, metric and field names persist in a table attribute. The adapter reads the layout before data operations and performs an exact KNN search. This may scan the table. Creating the logical index does not build an ANN tree.
 

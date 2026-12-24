@@ -40,6 +40,17 @@ cd examples/query
 npm install && npm start
 ```
 
+### [mastra/](./mastra/)
+
+[Vector storage](./mastra/src/vector.ts) uses an existing QueryClient. The [agent tool](./mastra/src/tool.ts) shares a SQL pool with application queries. Both examples create and remove temporary YDB tables without calling an external model.
+
+[Векторное хранилище](./mastra/src/vector.ts) принимает готовый QueryClient. [Инструмент агента](./mastra/src/tool.ts) использует общий пул с SQL-запросами приложения. Оба примера создают и удаляют временные таблицы YDB. Внешняя модель не нужна.
+
+```bash
+npm run build -- --filter=@ydbjs/examples-mastra...
+YDB_CONNECTION_STRING=grpc://localhost:2136/local npm start --workspace=examples/mastra
+```
+
 ### 📁 [drizzle-adapter/](./drizzle-adapter/)
 
 EN: Compact TypeScript CLI example for the Drizzle ORM adapter: schema, migrations, CRUD, relations, joins, raw helpers, and transactions.

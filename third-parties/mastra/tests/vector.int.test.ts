@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Mastra } from '@mastra/core/mastra'
 import { Driver } from '@ydbjs/core'
-import { query } from '@ydbjs/query'
+import { QueryClient, query } from '@ydbjs/query'
 import { SearchCollection } from '@ydbjs/search'
 import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
@@ -14,9 +14,10 @@ test('Mastra and native callers share durable vectors, updates, groups and origi
 }) => {
 	using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 	await driver.ready(signal)
-	await using sql = query(driver, { poolOptions: { maxSize: 1 } })
+	await using queryClient = new QueryClient(driver, { poolOptions: { maxSize: 1 } })
+	let sql = query(queryClient)
 	let id = 'docs_' + randomUUID().replaceAll('-', '')
-	let config = { id, sql, maxGroupRows: 10 }
+	let config = { id, queryClient, maxGroupRows: 10 }
 	let mastra = new Mastra({ vectors: { ydb: new YDBVector(config) }, logger: false })
 	let store = mastra.getVector('ydb')
 	let indexName = 'guides'
@@ -41,7 +42,7 @@ test('Mastra and native callers share durable vectors, updates, groups and origi
 			signal,
 		})
 		expect(ids).toEqual(['a', 'b', 'c'])
-		let reopened = new YDBVector(config)
+		let reopened = new YDBVector({ id, sql, maxGroupRows: 10 })
 		expect(await reopened.listIndexes(signal)).toEqual([indexName])
 		expect(await reopened.describeIndex({ indexName, signal })).toEqual({
 			dimension: 2,
