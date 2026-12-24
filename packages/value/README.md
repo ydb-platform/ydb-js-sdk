@@ -46,7 +46,9 @@ The constructor and the `bigIntsFromUuid` helper from `@ydbjs/value/uuid` throw 
 
 ### Explicit container types
 
-Use one element type in a List and consistent key and value types in a Dict.
+Lists require one element type. Dictionaries require one key type and one value type.
+The `List` and `Dict` constructors compare nested types, including the names and positions of Struct fields.
+They throw a `TypeError` with the index of the first incompatible element or pair.
 
 ```ts
 import { List } from '@ydbjs/value/list'
@@ -56,7 +58,7 @@ let numbers = new List(new Int32(1), new Int32(2))
 ```
 
 `new List()` uses `List<Null>` and `new Dict()` uses `Dict<Null,Null>`.
-For structs, `new Struct(fields, structType)` uses the supplied field schema and fills missing Optional fields with absent values.
+For structs, `new Struct(fields, structType)` checks the types of declared fields and fills missing Optional fields with absent values.
 
 ## Infer types from JavaScript
 
@@ -117,7 +119,9 @@ toJs(rows)
 // [{ age: null, id: 1, name: 'Alice' }, { age: 30, id: 2, name: null }]
 ```
 
-Use typed Optionals to express nullable integers.
+Each field must have the same type wherever it appears.
+For example, `fromJs([{ x: 1 }, { x: null }])` throws a `TypeError` because an explicit `null` has type `Null`.
+Omit the field for an absent value or use typed Optionals to express nullable integers.
 
 ```ts
 import { List } from '@ydbjs/value/list'

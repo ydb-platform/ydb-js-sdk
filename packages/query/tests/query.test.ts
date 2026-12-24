@@ -7,6 +7,7 @@ import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
 import { TZDate } from '@date-fns/tz'
 import { fromJs } from '@ydbjs/value'
+import { List } from '@ydbjs/value/list'
 import { Optional } from '@ydbjs/value/optional'
 import { Interval, TzTimestamp, Uint64, Uint64Type } from '@ydbjs/value/primitive'
 
@@ -264,6 +265,16 @@ test('executes query with table parameter using AS_TABLE', async () => {
 		  ],
 		]
 	`)
+})
+
+test('AS_TABLE preserves explicit list rows with different JS key order', async ({ signal }) => {
+	await using sql = query(driver)
+	let rows = new List(fromJs({ qty: 120, id: 1 }), fromJs({ id: 2, qty: 3 }))
+	let [result] = await sql`SELECT * FROM AS_TABLE(${rows}) ORDER BY id`.signal(signal)
+	expect(result).toEqual([
+		{ id: 1, qty: 120 },
+		{ id: 2, qty: 3 },
+	])
 })
 
 test('executes query with list of structs', async () => {
