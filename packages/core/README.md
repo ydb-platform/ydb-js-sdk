@@ -16,7 +16,7 @@ The `@ydbjs/core` package provides the core driver and connection management for
 ## Installation
 
 ```sh
-npm install @ydbjs/core
+npm install @ydbjs/core@alpha
 ```
 
 ## How It Works
@@ -95,7 +95,7 @@ await driver.ready()
 // ...
 ```
 
-You can also use `AccessTokenCredentialsProvider`, `AnonymousCredentialsProvider`, or `MetadataCredentialsProvider` from `@ydbjs/auth`.
+You can also use `AccessTokenCredentialsProvider`, `AnonymousCredentialsProvider`, or `MetadataCredentialsProvider` from their respective `@ydbjs/auth/access-token`, `@ydbjs/auth/anonymous`, and `@ydbjs/auth/metadata` entries.
 
 ### Token acquisition timeout
 
@@ -125,7 +125,7 @@ the primary pile — falling back to the synchronized pile only when the primary
 available node — enable `ydb.sdk.prefer_primary_pile`:
 
 ```ts
-const driver = new Driver('grpc://localhost:2136/local', {
+using driver = new Driver('grpc://localhost:2136/local', {
   'ydb.sdk.prefer_primary_pile': true,
 })
 ```
