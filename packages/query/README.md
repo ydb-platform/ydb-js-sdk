@@ -39,7 +39,10 @@ For help writing queries with `@ydbjs/query`, install the `ydb-table` skill for 
 
 ## Usage
 
-### Plain SQL and streaming
+For application code, start with [tagged SQL](#quick-start) and pass the same `sql` to packages that work with YDB.
+Use `sql.begin()` to group application queries and package operations in one transaction.
+
+### Plain SQL and streaming for integrations
 
 V7 exports the raw `QueryClient` class from `@ydbjs/query`. Its execution entry points are `retrySession(options, callback)` and `retryTransaction(options, callback)`, or `retrySession(callback)` and `retryTransaction(callback)` with default options. The callback is always the last argument. The client also owns `close()`, `destroy()` and structured disposal. Each callback receives `(session, signal)` for one attempt. The executor accepts SQL text unchanged, a named parameter object, and statement options. Use explicit YQL `DECLARE` statements when the database does not enable implicit parameter types.
 
@@ -112,6 +115,39 @@ let result = await client.retryTransaction(
   }
 )
 ```
+
+### Sharing a pool with an integration
+
+Use `@ydbjs/query/interop` in packages that accept application connections.
+If the integration always borrows a pool, `queryClientOf(source)` returns the existing client for either a `QueryClient` or the SQL tag from `query()`.
+The application keeps ownership.
+
+For integrations that can also open a pool, use `QueryClientSource` as part of the package options and keep the returned handle until the last operation completes.
+
+```ts
+import { acquireQueryClient, type QueryClientSource } from '@ydbjs/query/interop'
+
+async function checkQuery(options: QueryClientSource, signal: AbortSignal) {
+  await using handle = acquireQueryClient(options)
+  return await handle.client.retrySession({ signal, idempotent: true }, (session) => {
+    return session.execute('SELECT 1')
+  })
+}
+```
+
+Pass exactly one of `sql`, `queryClient`, `driver` or `connectionString`.
+With a driver, the handle owns only the new pool. With a connection string it also owns the new driver and accepts `driverOptions`.
+With a SQL tag or query client, it reuses the application's pool. The application and integration must share the SDK installation.
+Use `await using` or `await handle.close()` to release the owned pool and then the owned driver. Calling `handle.client.close()` directly would also close a borrowed pool.
+
+Use `transactionOf(tx)` to borrow the original transaction for one attempt of `sql.begin()` or `sql.transaction()`.
+Inside nested `sql.do()` and `sql.begin()` callbacks, each SQL tag uses the nearest enclosing session or transaction for its own client. An explicit transaction tag always uses its original transaction.
+Check `inQueryScope(client)` before starting independent work. It also detects an outer callback when the inner one belongs to a different client.
+Use `client.ownsTransaction(tx)` to check that a transaction passed to a helper came from this client's `retryTransaction()` callback.
+Only the original transaction object passes the check, even when two clients share a driver.
+Ownership stays the same after the attempt ends, but the transaction can no longer execute queries.
+
+### Transaction retries and completion
 
 `retryTransaction()` retries the complete transaction callback when the failure policy permits it. `beforeCommit()` runs before the commit RPC, including transactional Topic preparation; the historical `onCommit()` spelling remains as a compatibility alias. `onClose()` runs during completion cleanup, and a failure there never replays a confirmed commit. Its `committed: false` argument means that commit was not confirmed; it does not prove rollback when the outcome is unknown. The original uncertain commit error is preserved even when rollback returns `NOT_FOUND`.
 
