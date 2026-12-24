@@ -9,7 +9,7 @@ import { Float32Vector } from '@ydbjs/value/vector'
 import { Operations, SearchCollection } from './collection.js'
 import { object, options, positive, quote } from './schema.js'
 import type { JsonData } from './types.js'
-import { json, maxBatchBytes } from './values.js'
+import { fieldOverheadBytes, json, maxBatchBytes } from './values.js'
 
 type Metadata = { readonly [key: string]: JsonData }
 export type DocumentInput = {
@@ -114,16 +114,23 @@ function prepare(input: DocumentInput, model?: EmbeddingModel) {
 	let data = input.metadata === undefined ? {} : input.metadata
 	object(data, 'metadata')
 	let metadata = json(data)
-	// Bound repeated columns and model output before calling the embedding provider.
+	// Account for every stored column before opening a session or requesting embeddings.
+	let vectorBytes = model ? fieldOverheadBytes + model.dimensions * 4 + 1 : 0
+	let versionBytes = 64 // SHA-256 in hexadecimal
+	let idBytes = Buffer.byteLength(id)
 	let size =
 		chunkCount *
-		(Buffer.byteLength(id) * 2 + Buffer.byteLength(metadata) + (model?.dimensions ?? 0) * 4)
-	for (let text of chunks) {
+		(7 * fieldOverheadBytes +
+			idBytes * 2 +
+			Buffer.byteLength(metadata) +
+			versionBytes +
+			vectorBytes)
+	for (let [index, text] of chunks.entries()) {
 		checkText(text, 'chunk')
-		size += Buffer.byteLength(text)
-	}
-	if (size > maxBatchBytes) {
-		throw new RangeError('Document exceeds the 8 MiB batch payload limit')
+		size += 1 + String(index).length + Buffer.byteLength(text)
+		if (size > maxBatchBytes) {
+			throw new RangeError('Document exceeds the 8 MiB batch payload limit')
+		}
 	}
 	let version = createHash('sha256')
 		.update(JSON.stringify([chunks, metadata, model?.model, model?.dimensions]))

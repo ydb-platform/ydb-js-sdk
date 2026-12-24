@@ -59,6 +59,31 @@ test('invalid document input and unsupported modes fail before opening a session
 	expect(server.createCount).toBe(0)
 })
 
+test('rejects oversized passage rows before calling the embedding provider', async () => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([])
+		},
+	})
+	await using sql = query(server.driver)
+	let calls = 0
+	await using store = new DocumentStore(sql, {
+		table: 'docs',
+		embedding: {
+			...embedding,
+			async embed(texts) {
+				calls++
+				return embedding.embed(texts)
+			},
+		},
+	})
+	await expect(
+		store.add({ id: 'a', chunks: Array(4096).fill('x'.repeat(2000)) })
+	).rejects.toThrow(/batch/i)
+	expect(calls).toBe(0)
+	expect(server.createCount).toBe(0)
+})
+
 test('embedding survives a transaction replay and is skipped for an unchanged version', async ({
 	signal,
 }) => {
