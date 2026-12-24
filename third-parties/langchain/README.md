@@ -9,7 +9,7 @@
 Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 
 ```bash
-npm install @ydbjs/langchain @langchain/core@^1.1.29
+npm install @ydbjs/langchain@alpha @langchain/core@^1.1.29
 ```
 
 For the OpenAI example, install `@langchain/openai` and set `OPENAI_API_KEY`.
@@ -205,8 +205,8 @@ Store argument and state errors use the `YDBVectorStoreError` classes. YDB, embe
 ```typescript
 import { YDBVectorStore, YDBSearchStrategy } from '@ydbjs/langchain'
 
-let store = new YDBVectorStore(embeddings, {
-  driver,
+await using store = new YDBVectorStore(embeddings, {
+  connectionString: 'grpc://localhost:2136/local',
   strategy: YDBSearchStrategy.EuclideanDistance,
 })
 ```

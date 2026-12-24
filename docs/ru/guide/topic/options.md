@@ -7,10 +7,10 @@ title: Topic — опции
 ## Reader
 
 - `topic`: `string | TopicReaderSource | TopicReaderSource[]`
-  - `TopicReaderSource`: `{ path: string; partitionIds?: bigint[]; maxLag?: number | string | Duration; readFrom?: Date | Timestamp }`
+  - `TopicReaderSource`: `{ path: string; partitionIds?: bigint[]; maxLag?: number | string | Duration; readFrom?: number | Date | Timestamp }`
 - `consumer`: `string`
-- `codecMap?`: `Map<Codec | number, CompressionCodec>` — дополнительные кодеки распаковки (встроенный ZSTD требует Node.js 22.15+ / 23.8+)
-- `maxBufferBytes?`: `bigint` — лимит внутреннего буфера (по умолчанию 8 МиБ)
+- `codecMap?`: `Map<Codec | number, CompressionCodec>` — дополнительные кодеки распаковки (встроенные: RAW, GZIP, ZSTD)
+- `maxBufferBytes?`: `bigint` — бюджет серверного read credit (по умолчанию 8 МиБ), не предел памяти после распаковки; крупное сообщение может его превысить
 - `updateTokenIntervalMs?`: `number` — период обновления токена (по умолчанию 60000)
 - `gracefulShutdownTimeoutMs?`: `number` — дедлайн принудительного закрытия для graceful `close()`, после него ожидающие коммиты отбрасываются (по умолчанию 30000)
 - `recoveryWindowMs?`: `number` — окно терминального реконнекта; по умолчанию неограниченно (реконнект вечно), передайте конечное значение в мс, чтобы ограничить
@@ -53,11 +53,11 @@ title: Topic — опции
 - `write(payload: Uint8Array, extra?)`: `void`
   - Кладёт сообщение в буфер. Опционально можно задать `seqNo` (ручной режим), `createdAt`, `metadataItems`. Запись не блокирует; фактическая отправка выполняется при `flush()` или периодическим флашером. Итоговый `seqNo` можно получить через `flush()` или `onAck`.
   - Почему `seqNo`: на продюсере `producer + seqNo` обеспечивает идемпотентность и детерминизм подтверждений (и упорядоченность в партиции).
-- `flush()`: `Promise<bigint>`
-  - Выгружает накопленные сообщения в сеть, дожидается подтверждений «в полёте» и возвращает последний подтверждённый `seqNo`. Используйте в контрольных точках (например, при остановке сервиса).
-- `close()`: `Promise<void>`
+- `flush(signal?)`: `Promise<bigint>`
+  - Ждёт подтверждения записей, принятых до вызова, и возвращает их границу seqNo. Последующие записи не продлевают ожидание. Отмена ожидания не отзывает уже принятые записи.
+- `close(signal?)`: `Promise<void>`
   - «Мягко» завершает работу: прекращает приём новых сообщений, дожидается флаша, освобождает ресурсы. Отклоняется, если корректно доставить буфер не удалось.
-- `destroy()`: `void`
+- `destroy(reason?)`: `void`
   - Немедленное прекращение без гарантии доставки.
 
 Подтверждения:
@@ -75,5 +75,5 @@ title: Topic — опции
 
 - `createTopicTxReader(tx, ...)` и `createTopicTxWriter(tx, ...)` привязаны к транзакции Query.
   - TxReader отслеживает прочитанные оффсеты и отправляет `updateOffsetsInTransaction` на `tx.onCommit`.
-  - TxWriter инициирует `flush` на `tx.onCommit` и корректно сворачивается на `tx.onRollback/onClose`.
-  - Оба реализуют `AsyncDisposable`/`Disposable`, но `using` не обязателен: жизненным циклом управляет транзакция.
+  - TxWriter дожидается принятых записей через `close(signal)` в `tx.onCommit`; rollback или закрытие без коммита уничтожает ожидающую работу.
+  - Жизненным циклом управляют хуки транзакции. Не закрывайте и не освобождайте reader/writer внутри callback: очистка до коммита может помешать доставке или обновлению оффсетов.
