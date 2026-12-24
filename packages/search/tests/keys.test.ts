@@ -48,6 +48,9 @@ test('point operations reject a partial key on an external table without prior v
 	await using docs = openByDocumentId(sql, table)
 
 	await expect.soft(docs.get(['42'], signal)).rejects.toThrow(/primary key/i)
+	await expect
+		.soft(docs.patch('42', { title: 'changed' }, signal))
+		.rejects.toThrow(/primary key/i)
 	await expect.soft(docs.delete(['42'], signal)).rejects.toThrow(/primary key/i)
 
 	await expectBothTenants(sql, table, signal)
@@ -64,6 +67,7 @@ test('point writes cannot use a cached partial key after an external table repla
 	await sql`DROP TABLE ${sql.identifier(table)}`.signal(signal)
 	await createTenantTable(sql, table, signal)
 
+	await expect.soft(docs.patch('42', { title: 'changed' }, signal)).rejects.toThrow()
 	await expect.soft(docs.delete(['42'], signal)).rejects.toThrow()
 	await expectBothTenants(sql, table, signal)
 

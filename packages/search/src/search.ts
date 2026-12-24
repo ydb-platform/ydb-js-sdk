@@ -90,12 +90,7 @@ type Plan = {
 
 function select(schema: Schema, params: Parameters, request: Common, plan: Plan) {
 	let fields = request.fields === undefined ? schema.defaults : request.fields
-
-	if (!Array.isArray(fields) || new Set(fields).size !== fields.length) {
-		throw new TypeError('fields must contain unique field names')
-	}
-
-	let names = [...fields] as string[]
+	let names = schema.projection(fields)
 
 	let columns = ['`id`']
 
@@ -104,10 +99,6 @@ function select(schema: Schema, params: Parameters, request: Common, plan: Plan)
 	}
 
 	for (let name of names) {
-		if (!schema.columns.has(name) || name === 'id') {
-			throw new TypeError(`Unknown projection field "${name}" (id is always returned)`)
-		}
-
 		columns.push(quote(name))
 	}
 
