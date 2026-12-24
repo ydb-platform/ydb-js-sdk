@@ -1,5 +1,26 @@
 # @ydbjs/drizzle-adapter
 
+## 1.0.0-alpha.1
+
+### Major Changes
+
+- [#743](https://github.com/ydb-platform/ydb-js-sdk/pull/743) [`795457d`](https://github.com/ydb-platform/ydb-js-sdk/commit/795457d71f4a068bfe4686714724975ce657b47f) Thanks [@polRk](https://github.com/polRk)! - Pass a `Driver`, a `QueryClient` or a connection string directly to `drizzle(source, { schema })`. The existing `drizzle({ connectionString, schema })` form remains available. Use `await db.$client.close()` to drain the pool and close the driver created by the adapter. A supplied driver or query client stays open. Install `@ydbjs/core` and `@ydbjs/query` as peer dependencies to share the same SDK instances.
+
+  Remove the remote callback and custom executor inputs, `YdbDriver.fromCallback()`, and the public `YdbRemoteCallback`, `YdbExecutor` and `YdbTransactionalExecutor` types. Replace `drizzle(new YdbDriver(driver))` with `drizzle(driver)`. Pass a shared `QueryClient` to both `query()` and `drizzle()` to reuse its pool. Reject truncated result sets to avoid reporting incomplete results.
+
+  `YdbDriver.client` now returns the underlying QueryClient and is read-only. Replace assignments of a tagged SQLClient with constructor injection. Use `db.transaction()` for Drizzle transactions previously established through a tagged client's `sql.begin()`. Starting an independent Drizzle operation inside `sql.do()` or `sql.begin()` on the same client is rejected. Standalone statements read current parameter types and values on each attempt.
+
+  Retry the whole Drizzle transaction on eligible statement failures, preserve the terminal Drizzle error, and require an explicit `idempotent: true` to replay after an uncertain outcome, including for read-only transactions. Drizzle renders JavaScript `null` in generated queries as the YQL constant `NULL` and binds the remaining values as named parameters.
+
+### Patch Changes
+
+- [#756](https://github.com/ydb-platform/ydb-js-sdk/pull/756) [`939ff10`](https://github.com/ydb-platform/ydb-js-sdk/commit/939ff10d7a7b99a20ceef64bcc001b9f43b73811) Thanks [@polRk](https://github.com/polRk)! - Correct adapter setup, query execution and prepared-query examples to match the supported Drizzle API.
+- Updated dependencies [[`4df1952`](https://github.com/ydb-platform/ydb-js-sdk/commit/4df1952d7a7bbf054bdd5c55b9835c44a7b43d6f), [`39a1b38`](https://github.com/ydb-platform/ydb-js-sdk/commit/39a1b38ed1f940e16183b20300e8e9d3e4472c05), [`2244bd8`](https://github.com/ydb-platform/ydb-js-sdk/commit/2244bd869b45d30ce73665dd4f49deb7746a672d), [`6d1d16a`](https://github.com/ydb-platform/ydb-js-sdk/commit/6d1d16a5fd44b4460b3545768def039799157534), [`48a9ace`](https://github.com/ydb-platform/ydb-js-sdk/commit/48a9ace2eb391bd59cc8357dbb60f6f76bb8f851), [`ad1664e`](https://github.com/ydb-platform/ydb-js-sdk/commit/ad1664e92bc4a4dc5fe8842a5648231494334147), [`322ad37`](https://github.com/ydb-platform/ydb-js-sdk/commit/322ad379676ae7692be15686b09eaed9900139d5), [`5100ee9`](https://github.com/ydb-platform/ydb-js-sdk/commit/5100ee9758fd3897224777a847bc8b5d42034380)]:
+  - @ydbjs/api@7.0.0-alpha.1
+  - @ydbjs/core@7.0.0-alpha.1
+  - @ydbjs/query@7.0.0-alpha.1
+  - @ydbjs/value@7.0.0-alpha.1
+
 ## 1.0.0-alpha.0
 
 ### Major Changes

@@ -1,5 +1,23 @@
 # @ydbjs/langchain
 
+## 0.3.0-alpha.1
+
+### Minor Changes
+
+- [#750](https://github.com/ydb-platform/ydb-js-sdk/pull/750) [`52bd280`](https://github.com/ydb-platform/ydb-js-sdk/commit/52bd280b1085f7efbb372c0f10d152c134578b96) Thanks [@polRk](https://github.com/polRk)! - Propagate caller cancellation through LangChain retrievers, writes and schema operations, covering embedding and query batches. Search methods retain the native LangChain signatures; pass a signal through retriever.invoke() for cancellable text search. Use AbortSignal.timeout() when a time limit is needed and reject work after the underlying QueryClient closes.
+
+  Drain this store's active operations before releasing owned resources. Shared table initialization remains active while another caller needs it, and an uncertain destructive initialization is never repeated implicitly.
+
+- [#888](https://github.com/ydb-platform/ydb-js-sdk/pull/888) [`733f62a`](https://github.com/ydb-platform/ydb-js-sdk/commit/733f62a1798a839bd51475c50d3d0e1b361bf927) Thanks [@polRk](https://github.com/polRk)! - Pass the application's SQL tag as `sql` to share its query pool with `YDBVectorStore`. Store operations reject calls inside SQL callbacks on that pool before requesting embeddings. Install `@ydbjs/core` and `@ydbjs/query` as peer dependencies so the application and the store use the same SDK instances.
+
+### Patch Changes
+
+- Updated dependencies [[`c9e91de`](https://github.com/ydb-platform/ydb-js-sdk/commit/c9e91de4b2c9164b06ad2fdedf33c8061d251186), [`39a1b38`](https://github.com/ydb-platform/ydb-js-sdk/commit/39a1b38ed1f940e16183b20300e8e9d3e4472c05), [`2244bd8`](https://github.com/ydb-platform/ydb-js-sdk/commit/2244bd869b45d30ce73665dd4f49deb7746a672d), [`6d1d16a`](https://github.com/ydb-platform/ydb-js-sdk/commit/6d1d16a5fd44b4460b3545768def039799157534), [`48a9ace`](https://github.com/ydb-platform/ydb-js-sdk/commit/48a9ace2eb391bd59cc8357dbb60f6f76bb8f851), [`ad1664e`](https://github.com/ydb-platform/ydb-js-sdk/commit/ad1664e92bc4a4dc5fe8842a5648231494334147), [`322ad37`](https://github.com/ydb-platform/ydb-js-sdk/commit/322ad379676ae7692be15686b09eaed9900139d5), [`5100ee9`](https://github.com/ydb-platform/ydb-js-sdk/commit/5100ee9758fd3897224777a847bc8b5d42034380)]:
+  - @ydbjs/abortable@7.0.0-alpha.1
+  - @ydbjs/core@7.0.0-alpha.1
+  - @ydbjs/query@7.0.0-alpha.1
+  - @ydbjs/value@7.0.0-alpha.1
+
 ## 0.3.0-alpha.0
 
 ### Minor Changes

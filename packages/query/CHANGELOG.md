@@ -1,5 +1,31 @@
 # @ydbjs/query
 
+## 7.0.0-alpha.1
+
+### Minor Changes
+
+- [#866](https://github.com/ydb-platform/ydb-js-sdk/pull/866) [`48a9ace`](https://github.com/ydb-platform/ydb-js-sdk/commit/48a9ace2eb391bd59cc8357dbb60f6f76bb8f851) Thanks [@polRk](https://github.com/polRk)! - Support `strictSerializableReadWrite` and expose optional commit timestamps on queries, transaction promises and raw query results. Awaiting a transaction still returns the callback result.
+
+- [#887](https://github.com/ydb-platform/ydb-js-sdk/pull/887) [`ad1664e`](https://github.com/ydb-platform/ydb-js-sdk/commit/ad1664e92bc4a4dc5fe8842a5648231494334147) Thanks [@polRk](https://github.com/polRk)! - Keep each client's enclosing SQL session or transaction visible across nested callbacks on other clients.
+  Expose `@ydbjs/query/interop` for packages that borrow an existing client or transaction.
+  Use `acquireQueryClient` with a connection string, driver, query client or SQL tag. Closing the handle releases only the resources created for that integration.
+  Add `QueryClient.ownsTransaction(tx)` so helpers can reject transactions from a different client, even when both clients share a driver.
+
+### Patch Changes
+
+- [#864](https://github.com/ydb-platform/ydb-js-sdk/pull/864) [`39a1b38`](https://github.com/ydb-platform/ydb-js-sdk/commit/39a1b38ed1f940e16183b20300e8e9d3e4472c05) Thanks [@polRk](https://github.com/polRk)! - Honor Query Service shutdown hints without cancelling in-flight requests. Retire the affected session and exclude a shutting-down node from balancing until discovery advertises it again.
+  Refresh discovery when the pessimized fraction reaches the configured threshold, including exactly 50% by default. Retry discovery with backoff if shutdown leaves no routable node or invalidates the entire discovery response.
+
+- [#754](https://github.com/ydb-platform/ydb-js-sdk/pull/754) [`2244bd8`](https://github.com/ydb-platform/ydb-js-sdk/commit/2244bd869b45d30ce73665dd4f49deb7746a672d) Thanks [@polRk](https://github.com/polRk)! - Align SQLClient.identifier() with the string-only identifier builder. Correct public examples for parameter binding, result sets, transactions and Value conversion.
+
+- [#850](https://github.com/ydb-platform/ydb-js-sdk/pull/850) [`6d1d16a`](https://github.com/ydb-platform/ydb-js-sdk/commit/6d1d16a5fd44b4460b3545768def039799157534) Thanks [@polRk](https://github.com/polRk)! - Carry the final query statistics and metadata through generator completion. Streams continue to expose their summary after successful EOF.
+- Updated dependencies [[`c9e91de`](https://github.com/ydb-platform/ydb-js-sdk/commit/c9e91de4b2c9164b06ad2fdedf33c8061d251186), [`4df1952`](https://github.com/ydb-platform/ydb-js-sdk/commit/4df1952d7a7bbf054bdd5c55b9835c44a7b43d6f), [`39a1b38`](https://github.com/ydb-platform/ydb-js-sdk/commit/39a1b38ed1f940e16183b20300e8e9d3e4472c05), [`2244bd8`](https://github.com/ydb-platform/ydb-js-sdk/commit/2244bd869b45d30ce73665dd4f49deb7746a672d), [`322ad37`](https://github.com/ydb-platform/ydb-js-sdk/commit/322ad379676ae7692be15686b09eaed9900139d5), [`5100ee9`](https://github.com/ydb-platform/ydb-js-sdk/commit/5100ee9758fd3897224777a847bc8b5d42034380)]:
+  - @ydbjs/abortable@7.0.0-alpha.1
+  - @ydbjs/api@7.0.0-alpha.1
+  - @ydbjs/core@7.0.0-alpha.1
+  - @ydbjs/value@7.0.0-alpha.1
+  - @ydbjs/retry@7.0.0-alpha.1
+
 ## 7.0.0-alpha.0
 
 ### Major Changes
