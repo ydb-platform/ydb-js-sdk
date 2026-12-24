@@ -69,3 +69,5 @@ export function createYDBSearchTool<Hit, Id extends string>(options: SearchToolO
 		},
 	})
 }
+
+export { YDBVector, type YDBVectorOptions } from './vector.js'

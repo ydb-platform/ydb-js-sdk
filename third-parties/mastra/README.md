@@ -1,11 +1,57 @@
 # @ydbjs/mastra
 
-Expose an existing YDB search to a Mastra agent with `createYDBSearchTool`.
-The tool accepts only `{ text: string }` and returns ranked passages. For vector storage, use the native YDB collection API. This package implements the Mastra tool interface.
+Register `YDBVector` in Mastra to persist dense vectors and JSON metadata in YDB. Use `createYDBSearchTool` separately to expose a text query to an agent, including BM25 and hybrid searches.
 
 ```sh
 npm install @ydbjs/mastra @ydbjs/search @ydbjs/core @ydbjs/query @ydbjs/value @mastra/core@^1.91.0 zod@^4
 ```
+
+## Store and retrieve vectors
+
+```ts
+import { Mastra } from '@mastra/core/mastra'
+import { Driver } from '@ydbjs/core'
+import { query } from '@ydbjs/query'
+import { YDBVector } from '@ydbjs/mastra'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using sql = query(driver)
+let ydb = new YDBVector({ id: 'knowledge', sql, maxGroupRows: 100 })
+let mastra = new Mastra({ vectors: { ydb } })
+let store = mastra.getVector('ydb')
+let indexName = 'guides'
+
+await store.createIndex({ indexName, dimension: 2, metric: 'cosine', metadataFields: ['source'] })
+await store.upsert({
+  indexName,
+  ids: ['p1', 'p2'],
+  vectors: [
+    [1, 0],
+    [0, 1],
+  ],
+  metadata: [
+    { source: 'manual', text: 'Take a snapshot.' },
+    { source: 'manual', text: 'Restore a backup.' },
+  ],
+})
+let hits = await store.query({
+  indexName,
+  queryVector: [0, 1],
+  topK: 5,
+  filter: { source: 'manual' },
+})
+```
+
+The application supplies the vectors and owns the SQL pool. Use the same store ID and index name to reopen data in another process. Keep model version and preprocessing consistent. Store IDs and index names accept 1–100 ASCII letters, digits, underscores or hyphens. Use separate stores or indexes for separate access scopes. Never let a model choose the index, mutation scope or table name.
+
+Each logical Mastra index maps to a row table. `store.tableName(indexName)` gives the physical name for native access with `SearchCollection`. The table has a Utf8 key `id`, a packed Float32 vector in `embedding`, JSON `metadata`, and required Utf8 columns `meta_<field>` for declared filters. Keep those columns consistent with metadata in native writes. The store ID, dimension, metric and field names persist in a table attribute. The adapter reads the layout before data operations and performs an exact KNN search. This may scan the table. Creating the logical index does not build an ANN tree.
+
+- `createIndex` checks the existing layout. `listIndexes()` enumerates managed tables in this store. `describeIndex({ indexName })` includes an exact count. `deleteIndex({ indexName })` drops the managed table and all its data. Coordinate schema changes with other writers. The ownership check and drop are separate RPCs. Use `disableInit: true` or `MASTRA_DISABLE_STORAGE_INIT=true` to validate existing tables without DDL and disallow dropping them.
+- Use up to 4096 records per write, within the search batch budget. Supply stable string IDs for retryable ingestion. Omitted IDs are generated once per call. After a lost commit response inspect the records before resubmitting. Optional `signal` is part of each request.
+- `query` requires a dense vector. The default `topK` is 10. Scores use cosine similarity, inner product or `1 / (1 + distance)` for Euclidean distance. Higher scores rank first. An optional `minScore` is exclusive. Set `includeVector: true` to fetch coordinates.
+- Filters accept strings, `$eq`, `$ne`, `$in`, `$and`, `$or` and `$not` on declared string fields. Unknown predicates fail. Sparse vectors, metadata-only queries and updates by filter are unsupported.
+- `updateVector({ indexName, id, update })` changes the supplied vector or replaces the full metadata object on an existing row. `deleteVector` accepts an ID. `deleteVectors` accepts IDs or a nonempty filter.
+- Set `maxGroupRows` from 1 to 4096 to allow deletion by filter and atomic source replacement. For example, pass `deleteFilter: { source: 'manual' }` in the same upsert as a complete new batch. All replacement rows must match this equality group. A conflicting ID outside the group or a union of old and new IDs over budget aborts the operation.
 
 ## Search a document store
 
