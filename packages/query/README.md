@@ -19,7 +19,7 @@ The `@ydbjs/query` package provides a tagged template API and a raw SQL client f
 ## Installation
 
 ```sh
-npm install @ydbjs/core @ydbjs/query
+npm install @ydbjs/core@alpha @ydbjs/query@alpha
 ```
 
 ## Coding agents

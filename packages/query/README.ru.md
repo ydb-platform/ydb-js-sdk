@@ -19,7 +19,7 @@
 ## Установка
 
 ```sh
-npm install @ydbjs/core @ydbjs/query
+npm install @ydbjs/core@alpha @ydbjs/query@alpha
 ```
 
 ## Инструкции для агентов
