@@ -15,9 +15,13 @@ import {
 	validateTopK,
 	validateUpsertInput,
 } from '@mastra/core/vector'
-import { Driver, type DriverOptions } from '@ydbjs/core'
-import { QueryClient, type SQLClient } from '@ydbjs/query'
-import { inQueryScope, queryClientOf } from '@ydbjs/query/interop'
+import type { QueryClient } from '@ydbjs/query'
+import {
+	type QueryClientHandle,
+	type QueryClientSource,
+	acquireQueryClient,
+	inQueryScope,
+} from '@ydbjs/query/interop'
 import { type JsonData, SearchCollection } from '@ydbjs/search'
 import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
@@ -25,41 +29,12 @@ import { Float32Vector } from '@ydbjs/value/vector'
 import { bindFilter, equalityGroup, translateFilter } from './vector-filter.js'
 import { type Layout, VectorTables, component } from './vector-table.js'
 
-export type YDBVectorOptions = {
+export type YDBVectorOptions = QueryClientSource & {
 	id: string
 	disableInit?: boolean
 	/** Explicit opt-in for filter-based deletion and source replacement. */
 	maxGroupRows?: number
-} & (
-	| {
-			connectionString: string
-			driverOptions?: DriverOptions
-			driver?: never
-			queryClient?: never
-			sql?: never
-	  }
-	| {
-			driver: Driver
-			connectionString?: never
-			driverOptions?: never
-			queryClient?: never
-			sql?: never
-	  }
-	| {
-			queryClient: QueryClient
-			sql?: never
-			driver?: never
-			connectionString?: never
-			driverOptions?: never
-	  }
-	| {
-			sql: SQLClient
-			queryClient?: never
-			driver?: never
-			connectionString?: never
-			driverOptions?: never
-	  }
-)
+}
 
 type Request = { signal?: AbortSignal }
 type Create = CreateIndexParams & Request & { metadataFields?: readonly string[] }
@@ -163,11 +138,9 @@ function open(client: QueryClient, table: string, spec: Layout) {
 
 /** Each logical index is a persistent row table with its own dimension, metric and metadata columns. */
 export class YDBVector extends MastraVector implements AsyncDisposable {
-	#client: QueryClient
+	#handle: QueryClientHandle
 	#tables: VectorTables
 	#maxGroupRows: number | undefined
-	#ownedDriver?: Driver
-	#ownedClient?: QueryClient
 	#active = 0
 	#closing?: Promise<void>
 	#drain?: PromiseWithResolvers<void>
@@ -179,16 +152,8 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		},
 	}
 
-	constructor({
-		id,
-		driver,
-		connectionString,
-		driverOptions,
-		queryClient,
-		sql,
-		disableInit,
-		maxGroupRows,
-	}: YDBVectorOptions) {
+	constructor(config: YDBVectorOptions) {
+		let { id, disableInit, maxGroupRows } = config
 		super({ id, disableInit: disableInit ?? false })
 		if (
 			maxGroupRows !== undefined &&
@@ -198,49 +163,8 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		}
 		component.parse(id)
 		this.#maxGroupRows = maxGroupRows
-		let sources = [driver, connectionString, queryClient, sql].filter(
-			(value) => value !== undefined
-		)
-		if (sources.length !== 1) {
-			throw new TypeError(
-				'Provide exactly one of driver, connectionString, queryClient or sql'
-			)
-		}
-		if (driverOptions !== undefined && connectionString === undefined) {
-			throw new TypeError('driverOptions requires connectionString')
-		}
-		try {
-			if (sql !== undefined) {
-				this.#client = queryClientOf(sql)
-			} else if (queryClient !== undefined) {
-				if (!(queryClient instanceof QueryClient)) {
-					throw new TypeError(
-						'Expected a QueryClient from the shared @ydbjs/query installation'
-					)
-				}
-				this.#client = queryClient
-			} else {
-				if (connectionString !== undefined) {
-					if (typeof connectionString !== 'string' || !connectionString.trim()) {
-						throw new TypeError('Expected a non-empty connectionString')
-					}
-					this.#ownedDriver = new Driver(connectionString, driverOptions)
-					driver = this.#ownedDriver
-				}
-				if (!(driver instanceof Driver)) {
-					throw new TypeError(
-						'Expected a Driver from the shared @ydbjs/core installation'
-					)
-				}
-				this.#ownedClient = new QueryClient(driver)
-				this.#client = this.#ownedClient
-			}
-			this.#tables = new VectorTables(this.#client, id)
-		} catch (error) {
-			this.#ownedClient?.destroy()
-			this.#ownedDriver?.close()
-			throw error
-		}
+		this.#handle = acquireQueryClient(config)
+		this.#tables = new VectorTables(this.#handle.client, id)
 	}
 
 	/** Drain complete store operations before closing any resources created by this adapter. */
@@ -256,11 +180,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 
 	async #finish() {
 		await this.#drain?.promise
-		try {
-			await this.#ownedClient?.close()
-		} finally {
-			this.#ownedDriver?.close()
-		}
+		await this.#handle.close()
 	}
 
 	[Symbol.asyncDispose](): Promise<void> {
@@ -273,7 +193,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 			throw new Error('YDBVector is closed')
 		}
 		signal?.throwIfAborted()
-		if (inQueryScope(this.#client)) {
+		if (inQueryScope(this.#handle.client)) {
 			throw new Error('Use YDBVector outside SQL callbacks')
 		}
 		this.#active++
@@ -312,7 +232,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 				'Existing YDB vector index has a different dimension, metric or metadata fields'
 			)
 		}
-		await using rows = open(this.#client, this.tableName(indexName), spec)
+		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
 		await rows.validate(signal)
 	}
 
@@ -326,7 +246,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		options(request, [])
 		let { indexName, signal } = request
 		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#client, this.tableName(indexName), spec)
+		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
 		let count = await rows.count(signal)
 		if (count > BigInt(Number.MAX_SAFE_INTEGER)) {
 			throw new RangeError('Index count is not exactly representable in Mastra')
@@ -378,7 +298,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		})
 		let data = structuredClone(metadata)
 		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#client, this.tableName(indexName), spec)
+		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
 		let records = packed.map((value, i) => {
 			let fields = attributes(data === undefined ? {} : data[i], spec)
 			return Object.assign(fields, { id: keys[i]!, embedding: validateVector(value, spec) })
@@ -420,7 +340,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		let condition = filter === undefined ? undefined : bindFilter(filter, translateFilter)
 		let target = snapshotVector(queryVector)
 		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#client, this.tableName(indexName), spec)
+		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
 		let hits = await rows.knn(
 			{
 				field: 'embedding',
@@ -470,7 +390,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		let packed = update.vector === undefined ? undefined : snapshotVector(update.vector)
 		let data = structuredClone(update.metadata)
 		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#client, this.tableName(indexName), spec)
+		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
 		let fields = data === undefined ? undefined : attributes(data, spec)
 		if (packed) {
 			await rows.patch(id, { ...fields, embedding: validateVector(packed, spec) }, signal)
@@ -506,7 +426,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 				? { filter: bindFilter(filter, translateFilter), maxRows: this.#groupLimit() }
 				: undefined
 		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#client, this.tableName(indexName), spec)
+		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
 		if (keys) {
 			await rows.delete(keys, signal)
 		} else if (condition) {
