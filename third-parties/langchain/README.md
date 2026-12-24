@@ -2,7 +2,7 @@
 
 [![langchain coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/main/graph/badge.svg?component=langchain)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/main/third-parties/langchain)
 
-[YDB](https://ydb.tech) integration for [LangChain.js](https://js.langchain.com) — a `VectorStore` backed by YDB with KNN search support.
+[YDB](https://ydb.tech) integration for [LangChain.js](https://js.langchain.com) — a vector store and a retriever for native YDB searches.
 
 ## Installation
 
@@ -15,6 +15,62 @@ npm install @ydbjs/langchain @ydbjs/core @ydbjs/query @langchain/core@^1.1.29
 For the OpenAI example, install `@langchain/openai` and set `OPENAI_API_KEY`.
 
 ## Usage
+
+### Retrieve documents with native YDB search
+
+Use `YDBRetriever` to plug a search function into a LangChain pipeline. Install `@ydbjs/search`, `@ydbjs/core`, `@ydbjs/query` and `@ydbjs/value` for the [native search examples](../../packages/search/README.md).
+The application owns the SQL tag and collection. Keep both open until all calls finish. The retriever runs no DDL.
+
+For BM25, open an existing `DocumentStore` table with its text index. Give each passage a distinct ID and keep its source in metadata.
+
+```typescript
+import { Driver } from '@ydbjs/core'
+import { query } from '@ydbjs/query'
+import { DocumentStore } from '@ydbjs/search'
+import { YDBRetriever } from '@ydbjs/langchain'
+
+using driver = new Driver('grpc://localhost:2136/local')
+await using sql = query(driver)
+await using manuals = new DocumentStore(sql, { table: 'manuals' })
+
+let retriever = new YDBRetriever({
+  search: (text, signal) => manuals.search({ text, limit: 5 }, signal),
+  document: ({ id, version, chunkIndex, text }) => ({
+    id: JSON.stringify([id, version, chunkIndex]),
+    pageContent: text,
+    metadata: { documentId: id, version, chunkIndex },
+  }),
+})
+
+let docs = await retriever.invoke('restore backup', { signal: AbortSignal.timeout(5000) })
+```
+
+For hybrid search, use a provisioned `SearchCollection` with matching text and vector index prefixes. This example assumes a string ID, a `body` field, a shared `language` prefix and the same embedding model used at ingestion.
+
+```typescript
+let hybrid = new YDBRetriever({
+  search: async (text, signal) => {
+    let vector = await embeddings.embedQuery(text)
+    signal.throwIfAborted()
+    return articles.hybrid(
+      { text, vector, prefix: { language: 'en' }, fields: ['body'], limit: 5 },
+      signal
+    )
+  },
+  document: ({ id, fields }) => ({
+    id,
+    pageContent: fields.body,
+    metadata: { language: 'en' },
+  }),
+})
+
+let pipeline = hybrid.pipe((docs) => docs.map((doc) => doc.pageContent))
+let passages = await pipeline.invoke('restore backup', { timeout: 5000 })
+```
+
+Bind access rules in trusted application code and select only fields allowed in LangChain callbacks and traces. The search callback receives the query string and the invocation's abort signal.
+Forward the signal to the database and to providers that support cancellation. Cancellation stops waiting for the search, but a provider that ignores the signal can keep running.
+The mapper preserves native order. For scored queries you can include the score explicitly in metadata. Hybrid hits carry no numeric score.
 
 ### Using a connection string
 
