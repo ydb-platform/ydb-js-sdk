@@ -13,7 +13,6 @@ import { createDrizzle } from '@ydbjs/drizzle-adapter'
 
 let db = createDrizzle({
   connectionString: process.env['YDB_CONNECTION_STRING']!,
-  schema,
   logger: true,
 })
 ```
@@ -52,7 +51,7 @@ let db = createDrizzle({
 
 - `ydbTable(name, columns, extraConfig?)`: объявление таблицы.
 - `ydbTableCreator(customizeTableName)`: фабрика таблиц с маппингом имен.
-- `primaryKey({ columns })`: составной первичный ключ.
+- `primaryKey(...columns)`: составной первичный ключ.
 - `unique(name?).on(...columns)`: ограничение уникальности.
 - `index(name?).on(...columns)`: вторичный индекс.
 - `uniqueIndex(name?).on(...columns)`: уникальный вторичный индекс.

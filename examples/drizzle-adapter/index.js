@@ -238,15 +238,15 @@ try {
 
 	let projectDashboard = await db.query.projects.findMany({
 		columns: { id: true, title: true, status: true },
-		where: (table, { eq }) => eq(table.status, 'active'),
-		orderBy: (table, { asc }) => [asc(table.id)],
+		where: (table) => eq(table.status, 'active'),
+		orderBy: (table) => [asc(table.id)],
 		with: {
 			owner: {
 				columns: { id: true, name: true, email: true },
 			},
 			tasks: {
 				columns: { id: true, title: true, status: true, priority: true },
-				orderBy: (table, { asc }) => [asc(table.id)],
+				orderBy: (table) => [asc(table.id)],
 				with: {
 					assignee: {
 						columns: { id: true, name: true },
@@ -264,8 +264,8 @@ try {
 			priority: true,
 			estimateHours: true,
 		},
-		where: (table, { eq }) => eq(table.status, 'review'),
-		orderBy: (table, { asc }) => [asc(table.id)],
+		where: (table) => eq(table.status, 'review'),
+		orderBy: (table) => [asc(table.id)],
 		with: {
 			project: {
 				columns: { id: true, title: true, status: true },
@@ -283,11 +283,11 @@ try {
 
 	let userWorkloads = await db.query.users.findMany({
 		columns: { id: true, name: true, email: true, status: true },
-		orderBy: (table, { asc }) => [asc(table.id)],
+		orderBy: (table) => [asc(table.id)],
 		with: {
 			ownedProjects: {
 				columns: { id: true, title: true, status: true },
-				orderBy: (table, { asc }) => [asc(table.id)],
+				orderBy: (table) => [asc(table.id)],
 				with: {
 					tasks: {
 						columns: {
@@ -297,13 +297,13 @@ try {
 							priority: true,
 							estimateHours: true,
 						},
-						orderBy: (table, { asc }) => [asc(table.id)],
+						orderBy: (table) => [asc(table.id)],
 					},
 				},
 			},
 			assignedTasks: {
 				columns: { id: true, title: true, status: true, priority: true },
-				orderBy: (table, { asc }) => [asc(table.id)],
+				orderBy: (table) => [asc(table.id)],
 				with: {
 					project: {
 						columns: { id: true, title: true },
@@ -337,11 +337,9 @@ try {
 		{
 			accessMode: 'read write',
 			isolationLevel: 'serializableReadWrite',
-			idempotent: true,
 		}
 	)
 
-	console.log('Connection:', connectionString)
 	console.log('Joined rows:', joinedRows)
 	console.log('Project dashboard:', JSON.stringify(projectDashboard, null, 2))
 	console.log('Review task:', JSON.stringify(reviewTask, null, 2))
