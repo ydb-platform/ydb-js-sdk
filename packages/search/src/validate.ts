@@ -12,13 +12,133 @@ import {
 	FulltextIndexSettings_Tokenizer as Tokenizer,
 	VectorIndexSettings_VectorType as VectorType,
 } from '@ydbjs/api/table'
-import { TypeSchema } from '@ydbjs/api/value'
+import { Type_PrimitiveTypeId as PrimitiveId, TypeSchema } from '@ydbjs/api/value'
 import { YDBError } from '@ydbjs/error'
 import type { QueryClient } from '@ydbjs/query'
+import { PrimitiveType } from '@ydbjs/value/primitive'
 import { typeToString } from '@ydbjs/value/print'
 
 import { type Schema, metric, vectorType } from './schema.js'
 import type { Index, VectorField } from './types.js'
+
+type IndexDescription = {
+	name: string
+	columns: string[]
+	status: 'ready' | 'building' | 'unknown'
+} & (
+	| {
+			kind: 'vector'
+			vector: {
+				dimensions: number | null
+				type: string | null
+				levels: number | null
+				clusters: number | null
+				metric: string | null
+				autoupdate: boolean | null
+			}
+	  }
+	| {
+			kind: 'fulltext' | 'plainFulltext'
+			analyzers: {
+				column: string | null
+				tokenizer: string | null
+				lowercase: boolean | null
+				snowball: boolean | null
+				language: string | null
+			}[]
+	  }
+	| { kind: 'other' | 'unknown' }
+)
+
+export type CollectionDescription = {
+	table: string
+	primaryKey: string[]
+	columns: { name: string; type: string | null; nullable: boolean | null }[]
+	indexes: IndexDescription[]
+}
+
+function describeIndex(index: TableIndexDescription): IndexDescription {
+	let common = {
+		name: index.name,
+		columns: index.indexColumns,
+		status:
+			index.status === IndexStatus.READY
+				? 'ready'
+				: index.status === IndexStatus.BUILDING
+					? 'building'
+					: 'unknown',
+	} as const
+	switch (index.type.case) {
+		case 'globalVectorKmeansTreeIndex': {
+			let tree = index.type.value.vectorSettings
+			let settings = tree?.settings
+			return {
+				...common,
+				kind: 'vector',
+				vector: {
+					dimensions: settings?.vectorDimension ?? null,
+					levels: tree?.levels ?? null,
+					clusters: tree?.clusters ?? null,
+					type: settings?.vectorType
+						? (VectorType[settings.vectorType]?.toLowerCase() ?? null)
+						: null,
+					metric: settings?.metric
+						? (Metric[settings.metric]?.toLowerCase() ?? null)
+						: null,
+					autoupdate: tree?.autoupdate ?? null,
+				},
+			}
+		}
+		case 'globalFulltextRelevanceIndex':
+		case 'globalFulltextPlainIndex': {
+			let columns = index.type.value.fulltextSettings?.columns ?? []
+			return {
+				...common,
+				kind:
+					index.type.case === 'globalFulltextRelevanceIndex'
+						? 'fulltext'
+						: 'plainFulltext',
+				analyzers: columns.map(({ column, analyzers }) => {
+					return {
+						column: column ?? null,
+						tokenizer: analyzers?.tokenizer
+							? (Tokenizer[analyzers.tokenizer]?.toLowerCase() ?? null)
+							: null,
+						lowercase: analyzers?.useFilterLowercase ?? null,
+						snowball: analyzers?.useFilterSnowball ?? null,
+						language: analyzers?.language ?? null,
+					}
+				}),
+			}
+		}
+		case undefined:
+			return { ...common, kind: 'unknown' }
+		default:
+			return { ...common, kind: 'other' }
+	}
+}
+
+export function describeCollection(
+	table: string,
+	result: DescribeTableResult
+): CollectionDescription {
+	return {
+		table,
+		primaryKey: result.primaryKey,
+		columns: result.columns.map((column) => {
+			let wire = column.type?.type
+			let item = wire?.case === 'optionalType' ? wire.value.item?.type : wire
+			let id = item?.case === 'typeId' ? item.value : undefined
+			let type = id && PrimitiveId[id] ? typeToString(new PrimitiveType(id)) : null
+			let nullable = wire?.case ? wire.case === 'optionalType' : null
+			if (wire?.case === 'pgType') {
+				nullable = column.notNull === undefined ? null : !column.notNull
+			}
+			return { name: column.name, type, nullable }
+		}),
+		indexes: result.indexes.map(describeIndex),
+	}
+}
 
 function validateVector(
 	index: TableIndexDescription,
@@ -94,7 +214,11 @@ function validateFulltext(
 	}
 }
 
-export function validateDescription(schema: Schema, table: DescribeTableResult): void {
+export function validateDescription(
+	schema: Schema,
+	table: DescribeTableResult,
+	names: Iterable<string> = schema.indexes.keys()
+): void {
 	if (table.storeType === StoreType.COLUMN) {
 		throw new Error(`Search requires a row-oriented table, got "${schema.table}".`)
 	}
@@ -125,7 +249,8 @@ export function validateDescription(schema: Schema, table: DescribeTableResult):
 	}
 
 	let indexes = new Map(table.indexes.map((index) => [index.name, index]))
-	for (let [name, expected] of schema.indexes) {
+	for (let name of names) {
+		let expected = schema.index(name)
 		let index = indexes.get(name)
 		if (!index || index.status !== IndexStatus.READY) {
 			throw new Error(
@@ -148,41 +273,36 @@ export function validateDescription(schema: Schema, table: DescribeTableResult):
 	}
 }
 
-export async function validate(
+export async function describeTable(
 	client: QueryClient,
 	schema: Schema,
 	signal: AbortSignal
-): Promise<void> {
+): Promise<DescribeTableResult> {
 	let path = schema.table.startsWith('/')
 		? schema.table
 		: `${client.driver.database.replace(/\/$/, '')}/${schema.table}`
 
-	let table = await client.retrySession(
-		{ signal, idempotent: true },
-		async (session, attemptSignal) => {
-			let rpc = client.driver.createClient(TableServiceDefinition, session.nodeId)
-			let { operation } = await rpc.describeTable(
-				{
-					path,
-					sessionId: session.sessionId,
-					operationParams: { operationMode: OperationParams_OperationMode.SYNC },
-				},
-				{ signal: attemptSignal }
-			)
-			if (!operation?.ready) {
-				throw new Error('DescribeTable did not return a completed operation.')
-			}
-			if (operation.status !== Status.SUCCESS) {
-				throw new YDBError(operation.status, operation.issues)
-			}
-
-			let result = operation.result && anyUnpack(operation.result, DescribeTableResultSchema)
-			if (!result) {
-				throw new Error('DescribeTable did not return a table description.')
-			}
-			return result
+	return client.retrySession({ signal, idempotent: true }, async (session, attemptSignal) => {
+		let rpc = client.driver.createClient(TableServiceDefinition, session.nodeId)
+		let { operation } = await rpc.describeTable(
+			{
+				path,
+				sessionId: session.sessionId,
+				operationParams: { operationMode: OperationParams_OperationMode.SYNC },
+			},
+			{ signal: attemptSignal }
+		)
+		if (!operation?.ready) {
+			throw new Error('DescribeTable did not return a completed operation.')
 		}
-	)
+		if (operation.status !== Status.SUCCESS) {
+			throw new YDBError(operation.status, operation.issues)
+		}
 
-	validateDescription(schema, table)
+		let result = operation.result && anyUnpack(operation.result, DescribeTableResultSchema)
+		if (!result) {
+			throw new Error('DescribeTable did not return a table description.')
+		}
+		return result
+	})
 }

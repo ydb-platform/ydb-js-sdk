@@ -49,6 +49,15 @@ test('invalid document input and unsupported modes fail before opening a session
 	await expect(store.add({ id: 'a', text: 'a', chunks: ['b'] })).rejects.toThrow(/either/)
 	// @ts-expect-error A model is required for vector queries.
 	await expect(store.search({ text: 'a', mode: 'ann', limit: 1 })).rejects.toThrow(/model/)
+	// @ts-expect-error The same modes are available for validation and search.
+	await expect(store.validate({ mode: 'hybrid' })).rejects.toThrow(/model/)
+	expect(() => {
+		return new DocumentStore(sql, {
+			table: 'docs',
+			// @ts-expect-error JavaScript can supply a non-callable query encoder.
+			embedding: { ...embedding, embedQuery: true },
+		})
+	}).toThrow(/embedQuery/)
 	await expect(
 		store.add({
 			id: 'a',
@@ -199,6 +208,89 @@ test('search preserves passage identity, exposes only native scores and never re
 		{ ...passage, score: 1 },
 	])
 	expect(await store.search({ ...request, mode: 'hybrid' }, signal)).toEqual([passage])
+})
+
+test('asymmetric encoders distinguish a single passage from the same query text', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([])
+		},
+	})
+	await using sql = query(server.driver)
+	let writes: string[][] = []
+	let queries: string[] = []
+	await using store = new DocumentStore(sql, {
+		table: 'docs',
+		embedding: {
+			...embedding,
+			embed: async (texts) => {
+				writes.push([...texts])
+				return embedding.embed(texts)
+			},
+			embedQuery: async (text, operation) => {
+				operation.throwIfAborted()
+				queries.push(text)
+				return Float32Array.of(0, 1)
+			},
+		},
+	})
+	let text = 'restore'
+	await store.add({ id: 'guide', text }, signal)
+	await store.search({ text, limit: 1 }, signal)
+	expect(writes).toEqual([[text]])
+	expect(queries).toEqual([])
+	await store.search({ mode: 'knn', text, limit: 1 }, signal)
+	await store.search({ mode: 'ann', text, limit: 1 }, signal)
+	await store.search({ mode: 'hybrid', text, limit: 1 }, signal)
+	expect(queries).toEqual([text, text, text])
+	expect(writes).toEqual([[text]])
+})
+
+test('query embeddings must pass dimension, finite and cosine checks before opening a session', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	let vector = [1]
+	await using store = new DocumentStore(sql, {
+		table: 'docs',
+		embedding: { ...embedding, embedQuery: async () => vector },
+	})
+	let request = { mode: 'knn', text: 'restore', limit: 1 } as const
+	await expect(store.search(request)).rejects.toThrow(/2 coordinates/)
+	vector = [NaN, 0]
+	await expect(store.search(request)).rejects.toThrow(/finite/)
+	vector = [0, 0]
+	await expect(store.search(request)).rejects.toThrow(/nonzero/)
+	expect(server.createCount).toBe(0)
+})
+
+test('a cancelled query stops waiting for a slow encoder without sending a query', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	let entered = Promise.withResolvers<AbortSignal>()
+	await using store = new DocumentStore(sql, {
+		table: 'docs',
+		embedding: {
+			...embedding,
+			embedQuery: (_text, operation) => {
+				entered.resolve(operation)
+				return new Promise<never>(() => {})
+			},
+		},
+	})
+	let controller = new AbortController()
+	let pending = store.search(
+		{ mode: 'knn', text: 'restore', limit: 1 },
+		AbortSignal.any([signal, controller.signal])
+	)
+	let operation = await entered.promise
+	controller.abort()
+	await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+	expect(operation.aborted).toBe(true)
+	expect(server.createCount).toBe(0)
 })
 
 test('disposal aborts a pending model call before any write and leaves the pool open', async ({

@@ -19,13 +19,13 @@ export type DocumentInput = {
 	ifVersion?: string | null
 } & ({ text: string; chunks?: never } | { chunks: readonly string[]; text?: never })
 
+type Embedding = readonly number[] | Float32Array
 export type EmbeddingModel = {
 	model: string
 	dimensions: number
-	embed: (
-		texts: readonly string[],
-		signal: AbortSignal
-	) => Promise<readonly (readonly number[] | Float32Array)[]>
+	embed: (texts: readonly string[], signal: AbortSignal) => Promise<readonly Embedding[]>
+	/** Encode queries separately for asymmetric models. Defaults to embed([text], signal). */
+	embedQuery?: (text: string, signal: AbortSignal) => Promise<Embedding>
 }
 export type DocumentHit = {
 	id: string
@@ -61,10 +61,13 @@ function collection(client: QueryClient, table: string, model?: EmbeddingModel) 
 	if (model === undefined) {
 		return { rows: new SearchCollection(client, { table, id, fields, indexes: { lexical } }) }
 	}
-	options(model, ['model', 'dimensions', 'embed'], 'embedding')
+	options(model, ['model', 'dimensions', 'embed', 'embedQuery'], 'embedding')
 	checkText(model.model, 'model')
 	if (typeof model.embed !== 'function') {
 		throw new TypeError('Expected an embed function')
+	}
+	if (model.embedQuery !== undefined && typeof model.embedQuery !== 'function') {
+		throw new TypeError('Expected an embedQuery function')
 	}
 	let embedding = { vector: Float32Vector, dimensions: model.dimensions }
 	let rows = new SearchCollection(client, {
@@ -138,6 +141,16 @@ function prepare(input: DocumentInput, model?: EmbeddingModel) {
 	return { id, ifVersion, chunks, metadata: new Json(metadata), version, chunkCount }
 }
 
+function encodeEmbedding(value: Embedding, dimensions: number) {
+	if (
+		(!Array.isArray(value) && !(value instanceof Float32Array)) ||
+		value.length !== dimensions
+	) {
+		throw new RangeError(`Expected ${dimensions} coordinates per embedding`)
+	}
+	return new Float32Vector(value)
+}
+
 async function embed(model: EmbeddingModel, chunks: string[], signal: AbortSignal) {
 	signal.throwIfAborted()
 	let values = await abortable(signal, model.embed(Object.freeze(chunks), signal))
@@ -145,18 +158,30 @@ async function embed(model: EmbeddingModel, chunks: string[], signal: AbortSigna
 		throw new TypeError('Expected one embedding per input text')
 	}
 	return Array.from(values, (value) => {
-		if (
-			(!Array.isArray(value) && !(value instanceof Float32Array)) ||
-			value.length !== model.dimensions
-		) {
-			throw new RangeError(`Expected ${model.dimensions} coordinates per embedding`)
-		}
-		return new Float32Vector(value)
+		return encodeEmbedding(value, model.dimensions)
 	})
+}
+
+async function embedQuery(model: EmbeddingModel, text: string, signal: AbortSignal) {
+	if (!model.embedQuery) {
+		let vectors = await embed(model, [text], signal)
+		return vectors[0]!
+	}
+	signal.throwIfAborted()
+	let value = await abortable(signal, model.embedQuery(text, signal))
+	return encodeEmbedding(value, model.dimensions)
 }
 
 type StoreConfig = { table: string; embedding?: EmbeddingModel }
 type SemanticConfig = { table: string; embedding: EmbeddingModel }
+type DocumentMode<C> = [C] extends [SemanticConfig] ? Mode : 'fulltext'
+
+function semanticStore(store: ReturnType<typeof collection>, mode: string) {
+	if (!store.model || !['knn', 'ann', 'hybrid'].includes(mode)) {
+		throw new TypeError('Expected fulltext, or knn, ann or hybrid with an embedding model')
+	}
+	return store
+}
 
 export class DocumentStore<C extends StoreConfig = StoreConfig>
 	implements Disposable, AsyncDisposable
@@ -202,6 +227,34 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 			}
 			await this.#store.rows.createIndex('semantic', operation)
 		})
+	}
+
+	/** Check the table and indexes required by the requested search mode. Defaults to fulltext. */
+	validate(signal?: AbortSignal): Promise<void>
+	validate(settings: { mode: DocumentMode<C> }, signal?: AbortSignal): Promise<void>
+	validate(settings: { mode: Mode } | AbortSignal = { mode: 'fulltext' }, signal?: AbortSignal) {
+		let config = settings instanceof AbortSignal ? { mode: 'fulltext' as const } : settings
+		return this.#operations.run(
+			settings instanceof AbortSignal ? settings : signal,
+			(operation) => {
+				if (settings instanceof AbortSignal && signal !== undefined) {
+					throw new TypeError('Provide only one validation signal')
+				}
+				options(config, ['mode'], 'document validation')
+				let { mode } = config
+				if (mode === 'fulltext') {
+					return this.#store.rows.validate({ indexes: ['lexical'] }, operation)
+				}
+				let { rows } = semanticStore(this.#store, mode)
+				if (mode === 'knn') {
+					return rows.validate({ indexes: [] }, operation)
+				}
+				return rows.validate(
+					{ indexes: mode === 'ann' ? ['semantic'] : ['lexical', 'semantic'] },
+					operation
+				)
+			}
+		)
 	}
 
 	#header(executor: QueryExecutor, id: string, read: true): Promise<FirstChunk | undefined>
@@ -364,7 +417,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 		request: {
 			text: string
 			limit: number
-			mode?: [C] extends [SemanticConfig] ? Mode : 'fulltext'
+			mode?: DocumentMode<C>
 		},
 		signal?: AbortSignal
 	): Promise<DocumentHit[]> {
@@ -386,24 +439,17 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 				let hits = await reader.fulltext(query, operation)
 				return hits.map(passage)
 			}
-			if (!store.model || !['knn', 'ann', 'hybrid'].includes(mode)) {
-				throw new TypeError(
-					'Expected fulltext, or knn, ann or hybrid with an embedding model'
-				)
-			}
-			let [vector] = await embed(store.model, [text], operation)
-			let query = { vector: vector!, limit, fields }
+			let { model, rows } = semanticStore(store, mode)
+			let vector = await embedQuery(model, text, operation)
+			let query = { vector, limit, fields }
 			if (mode === 'hybrid') {
-				return (await store.rows.hybrid({ ...query, text }, operation)).map(passage)
+				return (await rows.hybrid({ ...query, text }, operation)).map(passage)
 			}
 			if (mode === 'ann') {
-				return (await store.rows.ann(query, operation)).map(passage)
+				return (await rows.ann(query, operation)).map(passage)
 			}
 			return (
-				await store.rows.knn(
-					{ ...query, field: 'embedding', similarity: 'cosine' },
-					operation
-				)
+				await rows.knn({ ...query, field: 'embedding', similarity: 'cosine' }, operation)
 			).map(passage)
 		})
 	}

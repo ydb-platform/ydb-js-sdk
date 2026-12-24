@@ -422,3 +422,29 @@ test('async disposal waits for the last import acknowledgement and prevents new 
 	expect(server.executions).toHaveLength(1)
 	expect(client.closed).toBe(false)
 })
+
+test('the local definition snapshots mutable input without freezing the application schema', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	let prefix = ['language'] as ('language' | 'body')[]
+	let embedding = { vector: Float32Vector, dimensions: 2 }
+	let fields = { ...definition.fields, embedding }
+	let ann = { ...definition.indexes.ann, prefix }
+	let input = { table: 'passages', id: definition.id, fields, indexes: { ann } }
+	await using docs = new SearchCollection(sql, input)
+	input.table = 'other'
+	embedding.dimensions = 4
+	prefix[0] = 'body'
+	expect(docs.definition.table).toBe('passages')
+	expect(docs.definition.fields.embedding.dimensions).toBe(2)
+	expect(docs.definition.indexes.ann.prefix).toEqual(['language'])
+	expect(Object.isFrozen(docs.definition)).toBe(true)
+	expect(Object.isFrozen(docs.definition.fields.embedding)).toBe(true)
+	expect(Object.isFrozen(docs.definition.indexes.ann.prefix)).toBe(true)
+	expect(Object.isFrozen(docs.definition.fields.author)).toBe(true)
+	expect(Object.isFrozen(fields.author)).toBe(false)
+	// @ts-expect-error An undeclared index must fail before DescribeTable.
+	await expect(docs.validate({ indexes: ['missing'] })).rejects.toThrow(/Unknown search index/)
+	await expect(docs.describe(AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+	expect(server.createCount).toBe(0)
+})

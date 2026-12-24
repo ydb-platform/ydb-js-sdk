@@ -1,5 +1,12 @@
 import type { SQLClient, TX } from '@ydbjs/query'
-import { DocumentStore, SearchCollection } from '@ydbjs/search'
+import {
+	type Definition,
+	DocumentStore,
+	type InferId,
+	type InferInput,
+	type InferRow,
+	SearchCollection,
+} from '@ydbjs/search'
 import { OptionalType } from '@ydbjs/value/optional'
 import { BoolType, JsonType, Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector, Int8Vector } from '@ydbjs/value/vector'
@@ -11,6 +18,9 @@ declare let signal: AbortSignal
 await using documents = new DocumentStore(sql, { table: 'documents' })
 await documents.add({ id: 'guide', text: 'Sessions' })
 await documents.search({ text: 'sessions', limit: 5 })
+await documents.validate(signal)
+// @ts-expect-error No vector model is configured.
+await documents.validate({ mode: 'ann' }, signal)
 // @ts-expect-error Text-only stores cannot embed a query.
 await documents.search({ text: 'sessions', mode: 'hybrid', limit: 5 })
 // @ts-expect-error A text-only store has no semantic index.
@@ -29,7 +39,9 @@ await using semanticStore = new DocumentStore(sql, {
 		},
 	},
 })
+await semanticStore.validate({ mode: 'knn' }, signal)
 await semanticStore.createVectorIndex()
+await semanticStore.validate({ mode: 'hybrid' }, signal)
 await semanticStore.search({ mode: 'hybrid', text: 'sessions', limit: 5 })
 
 let manual = {
@@ -38,6 +50,10 @@ let manual = {
 	fields: { title: new Utf8Type(), year: new Uint32Type() },
 }
 
+type NamedIndex = { titles: { kind: 'fulltext'; field: 'title' } }
+// @ts-expect-error An index promised by the type must be declared at runtime.
+let missing: Definition<typeof manual.id, typeof manual.fields, NamedIndex> = manual
+void missing
 let manuals = new SearchCollection(sql, manual)
 await manuals.upsert([{ id: 1n, title: 'Recovery', year: 2025 }])
 
@@ -96,6 +112,26 @@ let row = {
 	embedding: vector,
 }
 
+// The return type must be nameable from an adapter's generated declarations.
+export function bindArticles(collection: typeof articles, transaction: TX) {
+	return collection.withTransaction(transaction)
+}
+
+let key: InferId<typeof articles> = row.id
+let input: InferInput<typeof articles> = row
+declare let stored: InferRow<typeof articles>
+let packed: Float32Array = stored.embedding
+let dimensions: number = articles.definition.fields.embedding.dimensions
+let field: 'title' = articles.definition.indexes.lexical.field
+void [input, key, packed, dimensions, field]
+// @ts-expect-error Wrong key type in external integrations.
+let wrong: InferId<typeof articles> = '42'
+void wrong
+// @ts-expect-error A collection declaration is read-only.
+articles.definition.fields.embedding.dimensions = 3
+// @ts-expect-error Only declared indexes can be checked.
+await articles.validate({ indexes: ['missing'] }, signal)
+await articles.validate({ indexes: ['lexical'] }, signal)
 await articles.createIndex('semantic', signal)
 await articles.upsert([row], signal)
 await articles.withTransaction(tx).delete([42n])

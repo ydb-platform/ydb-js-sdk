@@ -1,7 +1,7 @@
 import { abortable } from '@ydbjs/abortable'
 import { kRegisterLibrary } from '@ydbjs/core'
 import {
-	type QueryClient,
+	QueryClient,
 	type QueryExecutor,
 	type SQLClient,
 	SessionPoolClosedError,
@@ -17,6 +17,7 @@ import { Schema, options, positive, quote } from './schema.js'
 import { ann, fulltext, hybrid, knn } from './search.js'
 import type {
 	Ann,
+	CollectionDefinition,
 	Definition,
 	Fields,
 	Fulltext,
@@ -31,7 +32,7 @@ import type {
 	Row,
 	ScoredHit,
 } from './types.js'
-import { validate } from './validate.js'
+import { describeCollection, describeTable, validateDescription } from './validate.js'
 import { Batch, batch, decode, decodePart, encodeRow, scalar } from './values.js'
 
 /** completed counts only records in acknowledged batches. A failed write may have committed. */
@@ -49,6 +50,14 @@ type Run = <T>(
 	signal: AbortSignal | undefined,
 	action: (signal: AbortSignal) => Promise<T>
 ) => Promise<T>
+
+export type SearchRecords<K extends Key, F extends Fields> = Pick<
+	Documents<K, F>,
+	'get' | 'upsert' | 'delete'
+>
+export type InferRow<C extends SearchRecords<Key, Fields>> = Awaited<ReturnType<C['get']>>[number]
+export type InferInput<C extends SearchRecords<Key, Fields>> = Parameters<C['upsert']>[0][number]
+export type InferId<C extends SearchRecords<Key, Fields>> = InferRow<C>['id']
 
 class Documents<K extends Key, F extends Fields> {
 	#schema: Schema
@@ -182,7 +191,11 @@ export class Operations {
 	#drain?: PromiseWithResolvers<void>
 	#closed = false
 
-	constructor(readonly client: QueryClient) {}
+	constructor(readonly client: QueryClient) {
+		if (!(client instanceof QueryClient)) {
+			throw new TypeError('Expected a QueryClient from the same installation of @ydbjs/query')
+		}
+	}
 
 	async run<T>(
 		signal: AbortSignal | undefined,
@@ -252,7 +265,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		this.#operations = operations
 		this.#schema = schema
 		this.#client = client
-		client.driver[kRegisterLibrary](pkg.name, pkg.version)
+		client.driver[kRegisterLibrary]?.(pkg.name, pkg.version)
 	}
 
 	[Symbol.dispose]() {
@@ -359,7 +372,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Bind get, upsert and delete to this attempt. Only the caller commits or retries. */
-	withTransaction(handle: TX | Transaction) {
+	withTransaction(handle: TX | Transaction): SearchRecords<K, F> {
 		let tx = typeof handle === 'function' ? transactionOf(handle) : handle
 		if (!this.#client.ownsTransaction(tx)) {
 			throw new TypeError("Expected a transaction from this collection's QueryClient")
@@ -394,11 +407,47 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		})
 	}
 
-	/** Check an existing table at startup or after DDL. This inspects schema and index readiness, not stored records. */
-	validate(signal?: AbortSignal) {
-		return this.#operations.run(signal, (operation) => {
-			return validate(this.#client, this.#schema, operation)
+	/** Local declaration. No database access. */
+	get definition(): CollectionDefinition<K, F, I> {
+		return this.#schema.definition as CollectionDefinition<K, F, I>
+	}
+
+	/** Inspect the actual table even when its schema differs from the declaration. */
+	describe(signal?: AbortSignal) {
+		return this.#operations.run(signal, async (operation) => {
+			let table = await describeTable(this.#client, this.#schema, operation)
+			return describeCollection(this.#schema.table, table)
 		})
+	}
+
+	/** Check all columns and either all declared indexes or an explicit subset. */
+	validate(signal?: AbortSignal): Promise<void>
+	validate(
+		settings: { indexes: readonly (keyof I & string)[] },
+		signal?: AbortSignal
+	): Promise<void>
+	validate(settings?: { indexes: readonly string[] } | AbortSignal, signal?: AbortSignal) {
+		return this.#operations.run(
+			settings instanceof AbortSignal ? settings : signal,
+			async (operation) => {
+				if (settings instanceof AbortSignal && signal !== undefined) {
+					throw new TypeError('Provide only one validation signal')
+				}
+				let names: string[] | undefined
+				if (settings !== undefined && !(settings instanceof AbortSignal)) {
+					options(settings, ['indexes'], 'validation')
+					if (!Array.isArray(settings.indexes)) {
+						throw new TypeError('Expected an array of index names')
+					}
+					names = [...settings.indexes]
+					for (let name of names) {
+						this.#schema.index(name)
+					}
+				}
+				let table = await describeTable(this.#client, this.#schema, operation)
+				validateDescription(this.#schema, table, names)
+			}
+		)
 	}
 
 	#search<T>(plan: ReturnType<typeof knn>, signal: AbortSignal): Promise<T[]> {

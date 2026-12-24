@@ -182,10 +182,11 @@ function checkedIndex(schema: Schema, name: string, index: Index): Index {
 	} else {
 		throw new TypeError(`Unknown index kind for ${name}`)
 	}
-	return prefix ? { ...index, prefix: [...prefix] } : { ...index }
+	return Object.freeze(prefix ? { ...index, prefix: Object.freeze([...prefix]) } : { ...index })
 }
 
 export class Schema {
+	readonly definition: { table: string; id: Key; fields: Fields; indexes: Indexes }
 	readonly table: string
 	readonly columns = new Map<string, Type>()
 	readonly vectors = new Map<string, VectorField>()
@@ -203,10 +204,13 @@ export class Schema {
 		this.table = definition.table
 		quote(this.table)
 		if (!keyType(definition.id)) {
-			throw new TypeError('id must be a Utf8 or integer key type')
+			throw new TypeError(
+				'id must be a Utf8 or integer key type from the shared @ydbjs/value installation'
+			)
 		}
 		this.id = definition.id
 		this.columns.set('id', this.id)
+		let fields: Fields = Object.create(null)
 		object(definition.fields, 'fields')
 		for (let [name, field] of Object.entries(definition.fields)) {
 			quote(name)
@@ -217,7 +221,9 @@ export class Schema {
 				options(field, ['vector', 'dimensions'], name)
 				vectorType(field)
 				positive(field.dimensions, `${name}.dimensions`, 16384)
-				this.vectors.set(name, { ...field })
+				let descriptor = Object.freeze({ ...field })
+				this.vectors.set(name, descriptor)
+				fields[name] = descriptor
 				this.columns.set(name, new BytesType())
 			} else {
 				let type = base(field)
@@ -232,7 +238,12 @@ export class Schema {
 				if (field instanceof OptionalType && type instanceof JsonType) {
 					this.nullableJson.add(name)
 				}
-				this.columns.set(name, field)
+				let column = field instanceof OptionalType ? new OptionalType(type) : field
+				if (column instanceof OptionalType) {
+					Object.freeze(column)
+				}
+				fields[name] = column
+				this.columns.set(name, column)
 				this.defaults.push(name)
 			}
 		}
@@ -245,6 +256,12 @@ export class Schema {
 				this.indexes.set(name, checkedIndex(this, name, index))
 			}
 		}
+		this.definition = Object.freeze({
+			table: this.table,
+			id: this.id,
+			fields: Object.freeze(fields),
+			indexes: Object.freeze(Object.fromEntries(this.indexes)),
+		})
 		this.row = new StructType([...this.columns.keys()], [...this.columns.values()])
 		this.idPosition = this.row.names.indexOf('id')
 		let columns = this.row.names.map(quote).join(', ')
