@@ -208,21 +208,18 @@ over provider names.
 ```ts
 import { channel, tracingChannel } from 'node:diagnostics_channel'
 
-tracingChannel('tracing:ydb:auth.token.fetch').subscribe({
-  start(ctx) {
-    span.start({ name: 'auth.token.fetch', attributes: { 'auth.provider': ctx.provider } })
-  },
-  asyncEnd() {
-    span.end()
-  },
-  error(ctx) {
-    span.recordException(ctx.error)
-    span.end()
-  },
+let fetches = tracingChannel('tracing:ydb:auth.token.fetch')
+fetches.asyncEnd.subscribe((message) => {
+  let ctx = message as { provider: string }
+  console.log('Token fetch completed', {
+    provider: ctx.provider,
+    failed: Object.hasOwn(ctx, 'error'),
+  })
 })
 
-channel('ydb:auth.token.expired').subscribe((msg) => {
-  metrics.tokenExpired.add(1, { provider: msg.provider })
+channel('ydb:auth.token.expired').subscribe((message) => {
+  let { provider } = message as { provider: string }
+  console.log('Token expired', { provider })
 })
 ```
 
