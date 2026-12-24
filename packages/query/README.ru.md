@@ -53,9 +53,9 @@ npm install @ydbjs/core@alpha @ydbjs/query@alpha
 ```ts
 import { acquireQueryClient, type QueryClientSource } from '@ydbjs/query/interop'
 
-async function checkConnection(options: QueryClientSource, signal: AbortSignal) {
-  await using connection = acquireQueryClient(options)
-  return await connection.client.retrySession({ signal, idempotent: true }, (session) => {
+async function checkQuery(options: QueryClientSource, signal: AbortSignal) {
+  await using instance = acquireQueryClient(options)
+  return await instance.client.retrySession({ signal, idempotent: true }, (session) => {
     return session.execute('SELECT 1')
   })
 }
@@ -64,7 +64,7 @@ async function checkConnection(options: QueryClientSource, signal: AbortSignal) 
 Передайте ровно один параметр из `sql`, `queryClient`, `driver` и `connectionString`.
 С готовым драйвером пакет создаёт только пул. Со строкой подключения он создаёт ещё и драйвер, для которого можно указать `driverOptions`.
 С SQL-тегом или клиентом пакет использует пул приложения. Приложению и пакету нужна общая копия SDK.
-`await using` или `await connection.close()` закроет собственный пул, затем собственный драйвер. Прямой вызов `connection.client.close()` закрыл бы и чужой пул.
+`await using` или `await instance.close()` закроет собственный пул, затем собственный драйвер. Прямой вызов `instance.client.close()` закрыл бы и чужой пул.
 
 Используйте `transactionOf(tx)`, чтобы получить исходную транзакцию для одной попытки `sql.begin()` или `sql.transaction()`.
 Метод `client.ownsTransaction(tx)` проверяет, что транзакцию выдал этот клиент.

@@ -127,9 +127,9 @@ For integrations that can also open a pool, use `QueryClientSource` as part of t
 ```ts
 import { acquireQueryClient, type QueryClientSource } from '@ydbjs/query/interop'
 
-async function checkConnection(options: QueryClientSource, signal: AbortSignal) {
-  await using connection = acquireQueryClient(options)
-  return await connection.client.retrySession({ signal, idempotent: true }, (session) => {
+async function checkQuery(options: QueryClientSource, signal: AbortSignal) {
+  await using instance = acquireQueryClient(options)
+  return await instance.client.retrySession({ signal, idempotent: true }, (session) => {
     return session.execute('SELECT 1')
   })
 }
@@ -138,7 +138,7 @@ async function checkConnection(options: QueryClientSource, signal: AbortSignal) 
 Pass exactly one of `sql`, `queryClient`, `driver` or `connectionString`.
 With a driver, the handle owns only the new pool. With a connection string it also owns the new driver and accepts `driverOptions`.
 With a SQL tag or query client, it reuses the application's pool. The application and integration must share the SDK installation.
-Use `await using` or `await connection.close()` to release the owned pool and then the owned driver. Calling `connection.client.close()` directly would also close a borrowed pool.
+Use `await using` or `await instance.close()` to release the owned pool and then the owned driver. Calling `instance.client.close()` directly would also close a borrowed pool.
 
 Use `transactionOf(tx)` to borrow the original transaction for one attempt of `sql.begin()` or `sql.transaction()`.
 Inside nested `sql.do()` and `sql.begin()` callbacks, each SQL tag uses the nearest enclosing session or transaction for its own client. An explicit transaction tag always uses its original transaction.
