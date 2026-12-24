@@ -1,5 +1,15 @@
 # @ydbjs/drizzle-adapter
 
+## 0.1.3
+
+### Patch Changes
+
+- [#877](https://github.com/ydb-platform/ydb-js-sdk/pull/877) [`70dec01`](https://github.com/ydb-platform/ydb-js-sdk/commit/70dec01ab08e568c829cd7c906ce5c8459d82715) Thanks [@polRk](https://github.com/polRk)! - Correct public examples for retry budgets, session ownership, logger and error imports, and Drizzle prepared queries.
+- Updated dependencies [[`b0198b5`](https://github.com/ydb-platform/ydb-js-sdk/commit/b0198b5915c9392668502834791ad474b7ec2b35), [`b01e25b`](https://github.com/ydb-platform/ydb-js-sdk/commit/b01e25b20bb88c0e83e2b4e7326fbde729d2098c), [`e7a175d`](https://github.com/ydb-platform/ydb-js-sdk/commit/e7a175d72c215a59dceabfb01f30dbee859b4d36), [`70dec01`](https://github.com/ydb-platform/ydb-js-sdk/commit/70dec01ab08e568c829cd7c906ce5c8459d82715), [`98da301`](https://github.com/ydb-platform/ydb-js-sdk/commit/98da301a3fb90eb6e76034403a7e0a0c618fa193), [`994997a`](https://github.com/ydb-platform/ydb-js-sdk/commit/994997aa16c7a817655be9dbc98becfa50171441)]:
+  - @ydbjs/query@6.4.1
+  - @ydbjs/core@6.3.3
+  - @ydbjs/value@6.0.10
+
 ## 0.1.2
 
 ### Patch Changes
