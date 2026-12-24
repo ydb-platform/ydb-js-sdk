@@ -208,8 +208,8 @@ await store.similaritySearch('query', 4, { '"tenant.id"': 'literal-value' })
 ```typescript
 import { YDBVectorStore, YDBSearchStrategy } from '@ydbjs/langchain'
 
-let store = new YDBVectorStore(embeddings, {
-  driver,
+await using store = new YDBVectorStore(embeddings, {
+  connectionString: 'grpc://localhost:2136/local',
   strategy: YDBSearchStrategy.EuclideanDistance,
 })
 ```

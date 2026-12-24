@@ -205,8 +205,8 @@ Store argument and state errors use the `YDBVectorStoreError` classes. YDB, embe
 ```typescript
 import { YDBVectorStore, YDBSearchStrategy } from '@ydbjs/langchain'
 
-let store = new YDBVectorStore(embeddings, {
-  driver,
+await using store = new YDBVectorStore(embeddings, {
+  connectionString: 'grpc://localhost:2136/local',
   strategy: YDBSearchStrategy.EuclideanDistance,
 })
 ```
