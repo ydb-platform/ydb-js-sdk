@@ -165,6 +165,7 @@ export function encodeRow(schema: Schema, input: unknown) {
 }
 
 // Bound retained payload, independently of server-specific transaction and message limits.
+export let fieldOverheadBytes = 16
 export let maxBatchBytes = 8 * 1024 * 1024
 export class Batch {
 	#schema: Schema
@@ -181,7 +182,7 @@ export class Batch {
 				item instanceof Optional ? (item.item as Primitive | null) : (item as Primitive)
 			)?.value
 			bytes +=
-				16 +
+				fieldOverheadBytes +
 				(typeof value === 'string'
 					? Buffer.byteLength(value)
 					: value instanceof Uint8Array
