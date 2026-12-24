@@ -12,18 +12,21 @@ assert(connectionString, 'Set YDB_CONNECTION_STRING to a YDB database with schem
 
 using driver = new Driver(connectionString)
 await using sql = query(driver)
+
 let table = `catalog_${randomUUID().replaceAll('-', '')}`
 let signal = AbortSignal.timeout(120_000)
 
 await using products = new SearchCollection(sql, {
 	table,
 	id: new Utf8Type(),
+
 	fields: {
 		name: new Utf8Type(),
 		category: new Utf8Type(),
 		price: new Uint32Type(),
 		embedding: { vector: Float32Vector, dimensions: 3 },
 	},
+
 	indexes: {
 		byCategory: {
 			kind: 'vector',
@@ -85,18 +88,22 @@ try {
 	assert.equal(exact.length, 2)
 	assert.equal(exact[0]?.id, 'm1')
 	assert.equal(exact[1]?.id, 'm3')
+
 	console.log('Exact matches', exact)
 
 	// A migration can build the index under a staging name before publishing it.
 	let path = sql.identifier(table)
+
 	await sql`ALTER TABLE ${path} ADD INDEX building GLOBAL USING vector_kmeans_tree
 		ON (category, embedding)
 		WITH (similarity="cosine", vector_type="float", vector_dimension=3, levels=1, clusters=2)`.signal(
 		signal
 	)
 	await sql`ALTER TABLE ${path} RENAME INDEX building TO byCategory`.signal(signal)
+
 	await products.validate(signal)
 	let actual = await products.describe(signal)
+
 	assert(
 		actual.indexes.some((index) => {
 			return index.name === 'byCategory' && index.status === 'ready'
@@ -110,6 +117,7 @@ try {
 		ORDER BY Knn::CosineSimilarity(embedding, ${new Float32Vector(vector)}) DESC
 		LIMIT 2
 	`.signal(signal)
+
 	assert(candidates.length > 0)
 
 	let ids = candidates.map(({ id }) => id)
@@ -124,7 +132,9 @@ try {
 		},
 		signal
 	)
+
 	assert.deepEqual(new Set(reranked.map(({ id }) => id)), new Set(ids))
+
 	console.log('Reranked SQL candidates', reranked)
 
 	let nearby = await products.ann(
@@ -142,6 +152,7 @@ try {
 	for (let hit of nearby) {
 		assert.equal(hit.fields.category, 'headphones')
 	}
+
 	console.log('Similar headphones', nearby)
 } finally {
 	await sql`DROP TABLE ${sql.identifier(table)}`.signal(AbortSignal.timeout(15_000))

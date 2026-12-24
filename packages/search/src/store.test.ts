@@ -4,6 +4,7 @@ import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
 import { QueryClient, query } from '@ydbjs/query'
 import { Double, Json, type Primitive, Uint32, Utf8 } from '@ydbjs/value/primitive'
+
 import { resultPart, startClientServer, statusPart } from '../../query/src/client.fixtures.ts'
 import { DocumentConflictError, DocumentStore } from './index.ts'
 
@@ -39,18 +40,22 @@ test('invalid document input and unsupported modes fail before opening a session
 	using server = await startClientServer()
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'docs' })
+
 	await expect(store.add({ id: '', text: 'article' })).rejects.toThrow(/id/)
 	await expect(store.add({ id: 'a', chunks: [] })).rejects.toThrow(/chunk count/)
 	await expect(store.add({ id: 'a', chunks: ['text', ' '] })).rejects.toThrow(/chunk/)
 	await expect(store.add({ id: 'a', text: 'text', metadata: { rating: NaN } })).rejects.toThrow(
 		/JSON/
 	)
+
 	// @ts-expect-error JavaScript can supply both forms.
 	await expect(store.add({ id: 'a', text: 'a', chunks: ['b'] })).rejects.toThrow(/either/)
+
 	// @ts-expect-error A model is required for vector queries.
 	await expect(store.search({ text: 'a', mode: 'ann', limit: 1 })).rejects.toThrow(/model/)
 	// @ts-expect-error The same modes are available for validation and search.
 	await expect(store.validate({ mode: 'hybrid' })).rejects.toThrow(/model/)
+
 	expect(() => {
 		return new DocumentStore(sql, {
 			table: 'docs',
@@ -58,6 +63,7 @@ test('invalid document input and unsupported modes fail before opening a session
 			embedding: { ...embedding, embedQuery: true },
 		})
 	}).toThrow(/embedQuery/)
+
 	await expect(
 		store.add({
 			id: 'a',
@@ -65,6 +71,7 @@ test('invalid document input and unsupported modes fail before opening a session
 			metadata: { tag: 'x'.repeat(4096) },
 		})
 	).rejects.toThrow(/8 MiB/)
+
 	expect(server.createCount).toBe(0)
 })
 
@@ -74,7 +81,9 @@ test('rejects oversized passage rows before calling the embedding provider', asy
 			yield resultPart([])
 		},
 	})
+
 	await using sql = query(server.driver)
+
 	let calls = 0
 	await using store = new DocumentStore(sql, {
 		table: 'docs',
@@ -86,9 +95,11 @@ test('rejects oversized passage rows before calling the embedding provider', asy
 			},
 		},
 	})
+
 	await expect(
 		store.add({ id: 'a', chunks: Array(4096).fill('x'.repeat(2000)) })
 	).rejects.toThrow(/batch/i)
+
 	expect(calls).toBe(0)
 	expect(server.createCount).toBe(0)
 })
@@ -99,6 +110,7 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 	let version: string | undefined
 	let attempts = 0
 	let calls = 0
+
 	using server = await startClientServer({
 		async *executeQuery(request) {
 			if (request.parameters['$id']) {
@@ -110,6 +122,7 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 			}
 		},
 	})
+
 	await using client = new QueryClient(server.driver)
 	await using store = new DocumentStore(client, {
 		table: 'docs',
@@ -121,15 +134,19 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 			},
 		},
 	})
+
 	let input = { id: 'a', chunks: ['one', 'two'] }
 	let first = await store.add(input, signal)
 	version = first.version
+
 	expect(attempts).toBe(2)
 	expect(first).toMatchObject({ changed: true, chunkCount: 2 })
+
 	expect(await store.add(input, signal)).toEqual({ ...first, changed: false })
 	await expect(store.add({ ...input, ifVersion: null }, signal)).rejects.toBeInstanceOf(
 		DocumentConflictError
 	)
+
 	expect(calls).toBe(1)
 	expect(server.commits).toHaveLength(1)
 })
@@ -146,11 +163,14 @@ test('a failed replacement rolls back the tail deletion in the same transaction'
 			}
 		},
 	})
+
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'docs' })
+
 	await expect(
 		store.add({ id: 'id', chunks: ['a', 'b', 'c'], ifVersion: 'original' }, signal)
 	).rejects.toMatchObject({ code: Status.BAD_REQUEST })
+
 	expect(
 		server.executions[1]?.parameters['$ids']?.value?.items.map((item) => {
 			return item.value.value
@@ -158,9 +178,11 @@ test('a failed replacement rolls back the tail deletion in the same transaction'
 	).toEqual(['id#3', 'id#4'])
 	expect(server.commits).toHaveLength(0)
 	expect(server.rollbacks).toHaveLength(1)
+
 	await expect(
 		store.add({ id: 'id', text: 'other', ifVersion: 'stale' }, signal)
 	).rejects.toBeInstanceOf(DocumentConflictError)
+
 	expect(await store.delete('id', signal)).toBe(true)
 	expect(server.commits).toHaveLength(1)
 })
@@ -171,6 +193,7 @@ test('search preserves passage identity, exposes only native scores and never re
 	using server = await startClientServer({
 		async *executeQuery(request) {
 			let sql = request.query.value
+
 			if (sql && 'text' in sql && sql.text.includes('SELECT')) {
 				let fields = {
 					documentId: new Utf8('guide'),
@@ -180,6 +203,7 @@ test('search preserves passage identity, exposes only native scores and never re
 					version: new Utf8('v'),
 				}
 				let id = new Utf8('guide#1')
+
 				yield sql.text.includes('HybridRank')
 					? row({ id, ...fields })
 					: row({ id, score: new Double(1), ...fields })
@@ -188,10 +212,13 @@ test('search preserves passage identity, exposes only native scores and never re
 			}
 		},
 	})
+
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'docs', embedding })
+
 	await store.create(signal)
 	await store.createVectorIndex(signal)
+
 	let passage = {
 		id: 'guide',
 		chunkIndex: 1,
@@ -200,6 +227,7 @@ test('search preserves passage identity, exposes only native scores and never re
 		version: 'v',
 	}
 	let request = { text: 'restore', limit: 1 }
+
 	expect(await store.search(request, signal)).toEqual([{ ...passage, score: 1 }])
 	expect(await store.search({ ...request, mode: 'knn' }, signal)).toEqual([
 		{ ...passage, score: 1 },
@@ -207,6 +235,7 @@ test('search preserves passage identity, exposes only native scores and never re
 	expect(await store.search({ ...request, mode: 'ann' }, signal)).toEqual([
 		{ ...passage, score: 1 },
 	])
+
 	expect(await store.search({ ...request, mode: 'hybrid' }, signal)).toEqual([passage])
 })
 
@@ -218,9 +247,11 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 			yield resultPart([])
 		},
 	})
+
 	await using sql = query(server.driver)
 	let writes: string[][] = []
 	let queries: string[] = []
+
 	await using store = new DocumentStore(sql, {
 		table: 'docs',
 		embedding: {
@@ -229,6 +260,7 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 				writes.push([...texts])
 				return embedding.embed(texts)
 			},
+
 			embedQuery: async (text, operation) => {
 				operation.throwIfAborted()
 				queries.push(text)
@@ -236,14 +268,18 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 			},
 		},
 	})
+
 	let text = 'restore'
 	await store.add({ id: 'guide', text }, signal)
 	await store.search({ text, limit: 1 }, signal)
+
 	expect(writes).toEqual([[text]])
 	expect(queries).toEqual([])
+
 	await store.search({ mode: 'knn', text, limit: 1 }, signal)
 	await store.search({ mode: 'ann', text, limit: 1 }, signal)
 	await store.search({ mode: 'hybrid', text, limit: 1 }, signal)
+
 	expect(queries).toEqual([text, text, text])
 	expect(writes).toEqual([[text]])
 })
@@ -251,17 +287,22 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 test('query embeddings must pass dimension, finite and cosine checks before opening a session', async () => {
 	using server = await startClientServer()
 	await using sql = query(server.driver)
+
 	let vector = [1]
 	await using store = new DocumentStore(sql, {
 		table: 'docs',
 		embedding: { ...embedding, embedQuery: async () => vector },
 	})
+
 	let request = { mode: 'knn', text: 'restore', limit: 1 } as const
 	await expect(store.search(request)).rejects.toThrow(/2 coordinates/)
+
 	vector = [NaN, 0]
 	await expect(store.search(request)).rejects.toThrow(/finite/)
+
 	vector = [0, 0]
 	await expect(store.search(request)).rejects.toThrow(/nonzero/)
+
 	expect(server.createCount).toBe(0)
 })
 
@@ -270,6 +311,7 @@ test('a cancelled query stops waiting for a slow encoder without sending a query
 }) => {
 	using server = await startClientServer()
 	await using sql = query(server.driver)
+
 	let entered = Promise.withResolvers<AbortSignal>()
 	await using store = new DocumentStore(sql, {
 		table: 'docs',
@@ -281,13 +323,16 @@ test('a cancelled query stops waiting for a slow encoder without sending a query
 			},
 		},
 	})
+
 	let controller = new AbortController()
 	let pending = store.search(
 		{ mode: 'knn', text: 'restore', limit: 1 },
 		AbortSignal.any([signal, controller.signal])
 	)
+
 	let operation = await entered.promise
 	controller.abort()
+
 	await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
 	expect(operation.aborted).toBe(true)
 	expect(server.createCount).toBe(0)
@@ -301,7 +346,9 @@ test('disposal aborts a pending model call before any write and leaves the pool 
 			yield resultPart([])
 		},
 	})
+
 	await using client = new QueryClient(server.driver)
+
 	let entered = Promise.withResolvers<AbortSignal>()
 	using store = new DocumentStore(client, {
 		table: 'docs',
@@ -313,11 +360,14 @@ test('disposal aborts a pending model call before any write and leaves the pool 
 			},
 		},
 	})
+
 	expect(await store.get('x', signal)).toBeUndefined()
 	expect(await store.delete('x', signal)).toBe(false)
+
 	let pending = store.add({ id: 'x', text: 'hello' }, signal)
 	let operation = await entered.promise
 	store[Symbol.dispose]()
+
 	expect(operation.aborted).toBe(true)
 	await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
 	expect(client.closed).toBe(false)
@@ -329,6 +379,7 @@ test('get reads metadata once, skips embeddings and rejects an incomplete snapsh
 }) => {
 	let remaining = 1
 	let shared = { version: new Utf8('v1'), documentId: new Utf8('guide') }
+
 	using server = await startClientServer({
 		async *executeQuery(request) {
 			if (request.parameters['$id']) {
@@ -346,21 +397,26 @@ test('get reads metadata once, skips embeddings and rejects an incomplete snapsh
 			}
 		},
 	})
+
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'guides', embedding })
+
 	expect(await store.get('guide', signal)).toEqual({
 		id: 'guide',
 		version: 'v1',
 		chunks: ['one', 'two'],
 		metadata: { language: 'en' },
 	})
+
 	for (let execution of server.executions) {
 		expect(execution.query.value).not.toMatchObject({
 			text: expect.stringContaining('embedding'),
 		})
 	}
+
 	expect(server.executions[1]?.query.value).not.toMatchObject({
 		text: expect.stringContaining('metadata'),
 	})
+
 	await expect(store.get('guide', signal)).rejects.toThrow(/Missing document passages/)
 })

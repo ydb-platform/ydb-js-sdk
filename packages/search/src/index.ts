@@ -6,6 +6,7 @@ export {
 	type InferInput,
 	type InferRow,
 } from './collection.js'
+
 export type { CollectionDescription } from './validate.js'
 export type {
 	CollectionDefinition,

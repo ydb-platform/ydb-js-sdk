@@ -68,10 +68,12 @@ function describeIndex(index: TableIndexDescription): IndexDescription {
 					? 'building'
 					: 'unknown',
 	} as const
+
 	switch (index.type.case) {
 		case 'globalVectorKmeansTreeIndex': {
 			let tree = index.type.value.vectorSettings
 			let settings = tree?.settings
+
 			return {
 				...common,
 				kind: 'vector',
@@ -89,9 +91,11 @@ function describeIndex(index: TableIndexDescription): IndexDescription {
 				},
 			}
 		}
+
 		case 'globalFulltextRelevanceIndex':
 		case 'globalFulltextPlainIndex': {
 			let columns = index.type.value.fulltextSettings?.columns ?? []
+
 			return {
 				...common,
 				kind:
@@ -111,6 +115,7 @@ function describeIndex(index: TableIndexDescription): IndexDescription {
 				}),
 			}
 		}
+
 		case undefined:
 			return { ...common, kind: 'unknown' }
 		default:
@@ -125,17 +130,21 @@ export function describeCollection(
 	return {
 		table,
 		primaryKey: result.primaryKey,
+
 		columns: result.columns.map((column) => {
 			let wire = column.type?.type
 			let item = wire?.case === 'optionalType' ? wire.value.item?.type : wire
 			let id = item?.case === 'typeId' ? item.value : undefined
 			let type = id && PrimitiveId[id] ? typeToString(new PrimitiveType(id)) : null
+
 			let nullable = wire?.case ? wire.case === 'optionalType' : null
 			if (wire?.case === 'pgType') {
 				nullable = column.notNull === undefined ? null : !column.notNull
 			}
+
 			return { name: column.name, type, nullable }
 		}),
+
 		indexes: result.indexes.map(describeIndex),
 	}
 }
@@ -150,11 +159,13 @@ function validateVector(
 			? index.type.value.vectorSettings
 			: undefined
 	let settings = tree?.settings
+
 	if (!tree || !settings) {
 		throw new Error(
 			`Index "${index.name}" must be a vector_kmeans_tree index with vector settings.`
 		)
 	}
+
 	if (tree.autoupdate === false) {
 		throw new Error(
 			`Index "${index.name}" has autoupdate disabled and can return outdated data.`
@@ -168,6 +179,7 @@ function validateVector(
 	) {
 		throw new Error(`Index "${index.name}" must use ${parameter}=${name}.`)
 	}
+
 	if (
 		settings.vectorType === undefined ||
 		VectorType[settings.vectorType] !== vectorType(field).toUpperCase() ||
@@ -177,6 +189,7 @@ function validateVector(
 			`Index "${index.name}" must use ${field.dimensions}-dimensional ${vectorType(field)} vectors.`
 		)
 	}
+
 	if (
 		(expected.levels !== undefined && expected.levels !== tree.levels) ||
 		(expected.clusters !== undefined && expected.clusters !== tree.clusters)
@@ -195,6 +208,7 @@ function validateFulltext(
 
 	let columns = index.type.value.fulltextSettings?.columns
 	let analyzer = columns?.[0]?.analyzers
+
 	if (
 		columns?.length !== 1 ||
 		columns[0]?.column !== expected.field ||
@@ -222,11 +236,13 @@ export function validateDescription(
 	if (table.storeType === StoreType.COLUMN) {
 		throw new Error(`Search requires a row-oriented table, got "${schema.table}".`)
 	}
+
 	if (table.primaryKey.length !== 1 || table.primaryKey[0] !== 'id') {
 		throw new Error(`Table "${schema.table}" must have id as its only primary key column.`)
 	}
 
 	let columns = new Map(table.columns.map((column) => [column.name, column]))
+
 	for (let [name, expected] of schema.columns) {
 		let column = columns.get(name)
 		if (!column?.type || !equals(TypeSchema, column.type, expected.encode())) {
@@ -235,12 +251,14 @@ export function validateDescription(
 			)
 		}
 	}
+
 	for (let column of table.columns) {
 		// YDB encodes ordinary nullable columns as Optional. Only PG needs the separate flag.
 		let required =
 			column.type?.type.case === 'pgType'
 				? column.notNull
 				: column.type?.type.case !== 'optionalType'
+
 		if (!schema.columns.has(column.name) && required && !column.defaultValue.case) {
 			throw new Error(
 				`Table "${schema.table}" requires undeclared column "${column.name}" without a default.`
@@ -249,14 +267,17 @@ export function validateDescription(
 	}
 
 	let indexes = new Map(table.indexes.map((index) => [index.name, index]))
+
 	for (let name of names) {
 		let expected = schema.index(name)
 		let index = indexes.get(name)
+
 		if (!index || index.status !== IndexStatus.READY) {
 			throw new Error(
 				`Index "${name}" on "${schema.table}" is ${index ? 'not ready' : 'missing'}.`
 			)
 		}
+
 		let keys = [...(expected.prefix ?? []), expected.field]
 		if (
 			index.indexColumns.length !== keys.length ||
@@ -284,6 +305,7 @@ export async function describeTable(
 
 	return client.retrySession({ signal, idempotent: true }, async (session, attemptSignal) => {
 		let rpc = client.driver.createClient(TableServiceDefinition, session.nodeId)
+
 		let { operation } = await rpc.describeTable(
 			{
 				path,
@@ -292,6 +314,7 @@ export async function describeTable(
 			},
 			{ signal: attemptSignal }
 		)
+
 		if (!operation?.ready) {
 			throw new Error('DescribeTable did not return a completed operation.')
 		}
@@ -303,6 +326,7 @@ export async function describeTable(
 		if (!result) {
 			throw new Error('DescribeTable did not return a table description.')
 		}
+
 		return result
 	})
 }
