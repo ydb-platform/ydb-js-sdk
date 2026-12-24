@@ -10,7 +10,7 @@ The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.tea
 - SELECT builders with joins, CTEs, set operators, `WITHOUT`, `FLATTEN`, `SAMPLE`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, windows, and YDB optimizer hints
 - Mutation builders for `insert`, `upsert`, `replace`, `update`, `batchUpdate`, `delete`, `batchDelete`
 - `db.query.*` relational queries through Drizzle relation metadata
-- Direct YQL via `db.execute(sql\`...\`)`and`db.values(...)`
+- Direct YQL through `db.execute()` and `db.values()`
 - `migrate()` with bookkeeping table, optional lock table, and recovery strategy
 - Typed YQL helpers: `numericHash` / `xxHash` / `crc32c` / `crc64`, `currentUtc*`, `random` / `randomNumber` / `randomUuid` with required per-row cache keys, `unwrap`, `maxOf` / `minOf`, `knnCosineDistance` and the rest of the `Knn::*` family
 - YDB-typed errors (`YdbUniqueConstraintViolationError`, `YdbAuthenticationError`, etc.) wrapping Drizzle's `DrizzleQueryError`
@@ -19,7 +19,7 @@ The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.tea
 ## Installation
 
 ```sh
-npm install @ydbjs/drizzle-adapter drizzle-orm
+npm install @ydbjs/drizzle-adapter@alpha drizzle-orm@^0.45.2
 ```
 
 Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1` and `drizzle-orm@^0.45.2`.
@@ -47,6 +47,8 @@ Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1` and `drizzle-orm@^0.45.2`.
 
 ### Quick Start
 
+Schema declarations do not create database tables. Apply migrations before running these queries. See [Migrations](#migrations) below.
+
 ```ts
 import { eq } from 'drizzle-orm'
 import { createDrizzle } from '@ydbjs/drizzle-adapter'
@@ -68,7 +70,9 @@ let users = ydbTable(
     email: text('email').notNull(),
     createdAt: timestamp('created_at').notNull(),
   },
-  (t) => [primaryKey(t.hash, t.id)]
+  (t) => {
+    return [primaryKey(t.hash, t.id)]
+  }
 )
 
 let db = createDrizzle({
@@ -111,7 +115,9 @@ let articles = ydbTable(
     slug: text('slug').notNull(),
     title: text('title').notNull(),
   },
-  (t) => [primaryKey(t.hash, t.slug)]
+  (t) => {
+    return [primaryKey(t.hash, t.slug)]
+  }
 )
 
 await db.insert(articles).values({

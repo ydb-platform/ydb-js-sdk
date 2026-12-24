@@ -30,7 +30,7 @@ Example:
 ```ts
 import { createDrizzle } from '@ydbjs/drizzle-adapter'
 
-const db = createDrizzle({
+let db = createDrizzle({
   connectionString: process.env['YDB_CONNECTION_STRING']!,
   schema,
   logger: true,
@@ -67,11 +67,11 @@ import { sql } from 'drizzle-orm'
 
 await db.execute(sql`DELETE FROM users WHERE id = ${1}`)
 
-const rows = await db.all(sql`SELECT * FROM users`)
-const first = await db.get(sql`SELECT * FROM users LIMIT 1`)
-const values = await db.values<[number, string]>(sql`SELECT id, name FROM users`)
+let rows = await db.all(sql`SELECT * FROM users`)
+let first = await db.get(sql`SELECT * FROM users LIMIT 1`)
+let values = await db.values<[number, string]>(sql`SELECT id, name FROM users`)
 
-const firstBuilt = await db.get(db.select({ id: users.id, name: users.name }).from(users).limit(1))
+let firstBuilt = await db.get(db.select({ id: users.id, name: users.name }).from(users).limit(1))
 ```
 
 In a Drizzle SQL template, `${null}` renders as the YQL constant `NULL`. For prebuilt SQL with a bare null in the positional parameter list, use an explicit declaration.
@@ -109,9 +109,9 @@ await db.execute({
 ```ts
 import { eq } from 'drizzle-orm'
 
-const activeCount = await db.$count(users, eq(users.active, true))
+let activeCount = await db.$count(users, eq(users.active, true))
 
-const rows = await db.select({ id: users.id, name: users.name }).from(users).limit(10).execute()
+let rows = await db.select({ id: users.id, name: users.name }).from(users).limit(10).execute()
 ```
 
 ## Transactions
@@ -151,8 +151,10 @@ await db.transaction(
 Typed relations are enabled by passing a `schema` during initialization. Use `db.query.*` for declarative data fetching without manual JOINs.
 
 ```ts
-const user = await db.query.users.findFirst({
-  where: (u, { eq }) => eq(u.id, 1),
+let user = await db.query.users.findFirst({
+  where: (u, { eq }) => {
+    return eq(u.id, 1)
+  },
   with: {
     posts: {
       columns: {
@@ -160,7 +162,9 @@ const user = await db.query.users.findFirst({
         title: true,
       },
       limit: 5,
-      orderBy: (p, { desc }) => [desc(p.id)],
+      orderBy: (p, { desc }) => {
+        return [desc(p.id)]
+      },
     },
     profile: true,
   },
