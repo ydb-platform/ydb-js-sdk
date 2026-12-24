@@ -31,3 +31,5 @@ export {
 	type DocumentHit,
 	type EmbeddingModel,
 } from './store.js'
+
+export { mmr, rerank, type ScoreTexts } from './ranking.js'
