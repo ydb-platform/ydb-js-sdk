@@ -20,15 +20,15 @@ let db = createDrizzle({
 Опции клиента:
 
 - `connectionString`: создает собственный `YdbDriver` на основе строки подключения.
-- В `client` можно передать общий `QueryClient` из `@ydbjs/query` или собственный `YdbExecutor` либо `YdbTransactionalExecutor`.
 - `schema`: включает типизированный Relational Query API (`db.query.*`).
 - `logger`: `true`, `false` или кастомный логгер Drizzle.
 - `casing`: режим именования Drizzle (`'snake_case'` или `'camelCase'`) для диалекта.
 
 Альтернативные способы инициализации:
 
-- `createDrizzle(executor, config?)`: использование существующего исполнителя.
-- `createDrizzle(callback, config?)`: использование удаленного callback-исполнителя (режим Proxy).
+- `createDrizzle(driver, config?)` создаёт пул сессий поверх переданного `Driver`.
+- `createDrizzle(client, config?)` использует пул переданного `QueryClient`.
+- `createDrizzle(connectionString, config?)` создаёт драйвер и пул. Можно также передать один объект `{ connectionString, schema, logger, casing }`.
 - `drizzle(...)`: алиас для `createDrizzle(...)`.
 
 ## Методы базы данных
@@ -39,7 +39,7 @@ let db = createDrizzle({
 - `values(query)`: возвращает строки в виде массивов значений.
 - `transaction(callback, config?)`: выполняет callback внутри транзакции YDB.
 - `$count(source, filters?)`: вспомогательный метод для эффективного подсчета строк.
-- `$client`: базовый исполнитель; используйте `ready?.()` и `close?.()` для управления жизненным циклом.
+- `$client`: адаптер `YdbDriver`; используйте `ready()` и `close()` для управления жизненным циклом.
 
 Опции транзакции:
 

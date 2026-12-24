@@ -13,11 +13,8 @@ export {
 	YdbDriver,
 	type YdbDriverOptions,
 	type YdbExecuteOptions,
-	type YdbExecutor,
 	type YdbQueryMeta,
 	type YdbQueryResult,
-	type YdbRemoteCallback,
-	type YdbTransactionalExecutor,
 	type YdbTransactionConfig,
 } from './ydb/driver.js'
 export {

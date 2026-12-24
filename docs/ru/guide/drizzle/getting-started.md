@@ -22,60 +22,30 @@ npm install @ydbjs/drizzle-adapter@alpha drizzle-orm@^0.45.2
 
 `createDrizzle()` — основная точка входа. `drizzle` — её алиас.
 
-### По строке подключения
+Передайте первым аргументом строку подключения, `Driver` или `QueryClient`. Во втором аргументе можно указать `schema`, `logger` и `casing`.
 
-Используйте этот способ, когда адаптер должен сам создать и владеть драйвером SDK.
+| Вызов                       | Что закрывает `db.$client.close()`                               |
+| --------------------------- | ---------------------------------------------------------------- |
+| `drizzle(connectionString)` | Драйвер и пул сессий                                             |
+| `drizzle(driver)`           | Только пул, который создал адаптер                               |
+| `drizzle(client)`           | Ничего. Приложение управляет общим `QueryClient` и его драйвером |
 
-```ts
-import { createDrizzle } from '@ydbjs/drizzle-adapter'
+Вариант `drizzle({ connectionString, schema })` тоже поддерживается.
 
-let db = createDrizzle({
-  connectionString: process.env['YDB_CONNECTION_STRING']!,
-})
-```
+### Общий пул сессий
 
-### Существующий драйвер SDK
-
-Если в вашем приложении уже есть `Driver` из `@ydbjs/core`, оберните его в `YdbDriver`.
+Передайте один `QueryClient` в `drizzle()` и `query()`. Для транзакций Drizzle используйте `db.transaction()`.
 
 ```ts
 import { Driver } from '@ydbjs/core'
-import { YdbDriver, createDrizzle } from '@ydbjs/drizzle-adapter'
+import { drizzle } from '@ydbjs/drizzle-adapter'
+import { QueryClient, query } from '@ydbjs/query'
 
-let driver = new Driver('grpc://localhost:2136/local')
-let db = createDrizzle({
-  client: new YdbDriver(driver),
-})
-```
-
-### Общий QueryClient
-
-Если в приложении уже есть `QueryClient`, передайте его в `createDrizzle(client, { schema })`. Запросы Drizzle будут использовать его пул сессий и настройки декодирования.
-
-### Callback-исполнитель
-
-Режим callback подходит для тестов, RPC-прокси, serverless-окружений и любого транспорта, отличного от прямого gRPC к YDB.
-
-```ts
-import { createDrizzle } from '@ydbjs/drizzle-adapter'
-
-let db = createDrizzle(async (sql, params, method, options) => {
-  let rows = await myTransport.execute({
-    sql,
-    params,
-    arrayMode: options?.arrayMode === true,
-  })
-
-  return {
-    rows,
-    rowCount: rows.length,
-    command: method,
-    meta: {
-      arrayMode: options?.arrayMode === true,
-      typings: options?.typings,
-    },
-  }
-})
+using driver = new Driver('grpc://localhost:2136/local')
+await using client = new QueryClient(driver)
+let db = drizzle(client)
+let sql = query(client)
+await sql`SELECT 1`
 ```
 
 ## Описание схемы
@@ -176,7 +146,7 @@ await db.execute(sql`SELECT 1`)
 Закройте ресурсы адаптера при завершении приложения. Пул и драйвер переданного `QueryClient` закрывает владелец.
 
 ```ts
-db.$client.close?.()
+db.$client.close()
 ```
 
 ## Runnable-примеры

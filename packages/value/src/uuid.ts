@@ -33,15 +33,19 @@ export function uuidFromBigInts(low128: bigint, high128: bigint = 0n): string {
 	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+let uuidPattern = /^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{32})$/i
+
 export function bigIntsFromUuid(uuid: string): {
 	low128: bigint
 	high128: bigint
 } {
-	// Remove dashes from the UUID string
-	let hex = uuid.replaceAll('-', '')
+	if (typeof uuid !== 'string' || !uuidPattern.test(uuid)) {
+		throw new TypeError(
+			'UUID requires 32 hexadecimal digits with 8-4-4-4-12 grouping or no dashes'
+		)
+	}
 
-	// Create a buffer from the hexadecimal string
-	let bytes = Buffer.from(hex, 'hex')
+	let bytes = Buffer.from(uuid.replaceAll('-', ''), 'hex')
 
 	// Swap byte order for the first three fields of the UUID (big-endian to little-endian)
 	// First 4 bytes (indices 0-3)

@@ -1,49 +1,36 @@
 import { expect, test } from 'vitest'
 import { eq, sql as yql } from 'drizzle-orm'
-import { YdbDriver, drizzle } from '../src/index.ts'
+import { Driver } from '@ydbjs/core'
+import { QueryClient } from '@ydbjs/query'
+import { drizzle } from '../src/index.ts'
 import { createLiveContext } from './helpers/context.ts'
 import { liveSchema, users, usersTableName, ydbUrl } from './helpers/schema.ts'
 
 let live = createLiveContext()
 
-test('accepts every createDrizzle input shape on live YDB', async (t) => {
-	if (!live.requireLiveYdb(t)) return
-	live.describeDbChange(
-		t,
-		'no persistent data change; verifies that connection-string and callback inputs execute against the same live database'
-	)
-	let connectionDb = drizzle({
-		connectionString: ydbUrl,
-		schema: liveSchema,
-	})
-	let callbackCalls: Array<{ query: string; method: string; params: unknown[] }> = []
-	let callbackDb = drizzle(
-		async (query, params, method, options) => {
-			callbackCalls.push({ query, method, params: [...params] })
-			return live.db.$client.execute(query, params, method, options)
-		},
-		{ schema: liveSchema }
-	)
-
-	try {
-		await (connectionDb.$client as YdbDriver).ready?.()
-
-		let connectionRows = await connectionDb.execute<Array<{ value: number }>>(
-			yql`select ${1} as ${yql.identifier('value')}`
-		)
-		let callbackRows = await callbackDb.execute<Array<{ value: number }>>(
-			yql`select ${2} as ${yql.identifier('value')}`
-		)
-
-		expect(connectionRows).toEqual([{ value: 1 }])
-		expect(callbackRows).toEqual([{ value: 2 }])
-		expect(callbackCalls.length).toBe(1)
-		expect(callbackCalls[0]?.method).toBe('execute')
-		expect(callbackCalls[0]?.query).toBe('select $p0 as `value`')
-	} finally {
-		;(connectionDb.$client as YdbDriver).close()
+test.for(['driver', 'client', 'string', 'options'] as const)(
+	'executes with a schema through the %s input',
+	async (source, { signal }) => {
+		using driver = new Driver(ydbUrl)
+		await using client = new QueryClient(driver)
+		let db =
+			source === 'options'
+				? drizzle({ connectionString: ydbUrl, schema: liveSchema })
+				: drizzle({ driver, client, string: ydbUrl }[source], { schema: liveSchema })
+		try {
+			await db.$client.ready(signal)
+			expect(await db.execute(yql`select ${1} as ${yql.identifier('value')}`)).toEqual([
+				{ value: 1 },
+			])
+			expect(db.query.users).toBeDefined()
+		} finally {
+			db.$client.close()
+		}
+		expect(db.$client.client.closed).toBe(source !== 'client')
+		expect(client.closed).toBe(false)
+		await driver.ready(signal)
 	}
-})
+)
 
 test('runs builder CRUD against live YDB', async (t) => {
 	if (!live.requireLiveYdb(t)) return

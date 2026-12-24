@@ -35,12 +35,13 @@ Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1` and `drizzle-orm@^0.45.2`.
   | `@ydbjs/drizzle-adapter/sql`      | YQL expression helpers (hash UDFs, `currentUtc*`, `random*`, `unwrap`, `maxOf`/`minOf`, `Knn::*`, set operators, pragmas, scripts) |
   | `@ydbjs/drizzle-adapter/migrator` | `migrate()` plus `build*Sql` DDL builders and migration types                                                                      |
 
-- `createDrizzle({ connectionString })` owns the driver and session pool. Call `db.$client.close?.()` to close them. `new YdbDriver(driver)` owns only its pool.
-- Pass a configured `QueryClient` to `drizzle(client, { schema })` or `drizzle({ client, schema })` to share its session pool, admission limits, and Temporal decoding. Its owner closes the client and driver.
+- `drizzle(connectionString, { schema })` or `drizzle({ connectionString, schema })` creates a driver and a session pool. Call `db.$client.close()` to release both.
+- `drizzle(driver, { schema })` borrows the SDK `Driver`. Call `db.$client.close()` to release the adapter's pool before closing your driver.
+- `drizzle(client, { schema })` borrows a `QueryClient` from `@ydbjs/query`. Its owner closes the pool and driver. To share the same pool with tagged queries, pass the client to `query(client)` too.
 - The native Drizzle driver reads parameter types and values on each attempt. Changes to a buffer, a typed value, or the parameter array between attempts affect the retried request. To repeat identical inputs, keep those inputs unchanged until the operation finishes. If you call `QueryClient.retrySession()` directly, each attempt uses the parameters your callback supplies to `session.execute()`.
 - `db.transaction(async (tx) => ...)` retries the whole callback when the SDK can replay it. The callback constructs its statements and parameter values again on each attempt. Statements on `tx` and on the same `db` inside the callback use that transaction. To group Drizzle statements in a transaction, use this callback. A tagged client's `sql.do()` and `sql.begin()` scopes apply only to tagged queries.
 - Generated YQL uses the `NULL` literal for JavaScript `null` and binds other parameter values separately from the query text. For a prebuilt query with positional parameters, declare a bare null explicitly, for example `db.execute({ sql: 'DECLARE $p0 AS Null; SELECT $p0 AS value', params: [null] })`.
-- **Result records**: mapped rows and nested selection groups use `Object.create(null)`. Selected names such as `__proto__` and `constructor` are ordinary own properties. Use `Object.hasOwn(row, name)` to check field presence; records do not inherit object methods. Custom executor input rows still accept ordinary objects.
+- **Result records**: mapped rows and nested selection groups use `Object.create(null)`. Selected names such as `__proto__` and `constructor` are ordinary own properties. Use `Object.hasOwn(row, name)` to check field presence; records do not inherit object methods.
 - **Migrations**: `migrate()` records every applied migration in a YDB table; with `migrationLock` enabled, parallel deploy jobs coordinate through a lock table instead of racing.
 
 ## Usage
@@ -98,7 +99,7 @@ try {
     .prepare()
     .get()
 } finally {
-  await db.$client.close?.()
+  db.$client.close()
 }
 ```
 
@@ -221,7 +222,7 @@ await migrate(db, {
 
 Use `bytes()` for binary `String`, `text()` for `Utf8`.
 
-Date and time columns and `currentUtc*` helpers return JavaScript `Date` values, including when the underlying Query client returns Temporal objects. Date-only columns use UTC midnight; timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`, and `interval64()` reads SDK results as a `bigint`. A remote executor can also return an `interval64()` as a `number`, which is passed through. When writing `Interval64` microseconds outside the safe integer range, pass a `bigint`.
+Date and time columns and `currentUtc*` helpers return JavaScript `Date` values, including when the underlying Query client returns Temporal objects. Date-only columns use UTC midnight; timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`, and `interval64()` reads SDK results as a `bigint`. When writing `Interval64` microseconds outside the safe integer range, pass a `bigint`.
 
 ## Error Handling
 

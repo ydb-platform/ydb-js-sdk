@@ -2,7 +2,8 @@ import { Driver } from '@ydbjs/core'
 import { sql } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 
-import { YdbDriver, drizzle } from '../src/index.ts'
+import { QueryClient } from '@ydbjs/query'
+import { drizzle } from '../src/index.ts'
 import { dyNumber, integer, text, ydbTable } from '../src/schema.ts'
 
 test('returns exact DyNumber text and null-prototype objects through native Drizzle', async ({
@@ -10,10 +11,8 @@ test('returns exact DyNumber text and null-prototype objects through native Driz
 }) => {
 	using driver = new Driver(inject('connectionString'))
 	await driver.ready(signal)
-	let adapter = new YdbDriver(driver)
-	await using client = adapter.client
-	void client
-	let db = drizzle(adapter)
+	await using client = new QueryClient(driver)
+	let db = drizzle(client)
 	let table = ydbTable('drizzle_values_' + crypto.randomUUID().replaceAll('-', ''), {
 		id: integer('id').primaryKey(),
 		amount: dyNumber('amount').notNull(),
@@ -47,10 +46,8 @@ test('round-trips an inline apostrophe and a backslash in a YQL identifier and l
 }) => {
 	using driver = new Driver(inject('connectionString'))
 	await driver.ready(signal)
-	let adapter = new YdbDriver(driver)
-	await using client = adapter.client
-	void client
-	let db = drizzle(adapter)
+	await using client = new QueryClient(driver)
+	let db = drizzle(client)
 	let label = String.raw`ledger\notes`
 	let value = String.raw`O'Brien\notes`
 	let rows = await db.execute(

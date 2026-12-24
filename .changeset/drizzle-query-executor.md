@@ -2,7 +2,9 @@
 '@ydbjs/drizzle-adapter': major
 ---
 
-Execute Drizzle statements with named parameters through the native QueryClient. Pass a shared client to `drizzle(client)`, `drizzle({ client, schema })`, or `new YdbDriver(client)` to reuse its pool and decoding options. The caller owns the shared client. Reject truncated result sets to avoid returning incomplete rows as a successful query.
+Pass a `Driver`, a `QueryClient` or a connection string directly to `drizzle(source, { schema })`. The existing `drizzle({ connectionString, schema })` form remains available. The adapter closes only the pool and driver it creates.
+
+Remove the remote callback and custom executor inputs, `YdbDriver.fromCallback()`, and the public `YdbRemoteCallback`, `YdbExecutor` and `YdbTransactionalExecutor` types. Replace `drizzle(new YdbDriver(driver))` with `drizzle(driver)`. Pass a shared `QueryClient` to both `query()` and `drizzle()` to reuse its pool. Reject truncated result sets to avoid reporting incomplete results.
 
 `YdbDriver.client` now returns the underlying QueryClient and is read-only. Replace assignments of a tagged SQLClient with constructor injection. Use `db.transaction()` for Drizzle transactions previously established through a tagged client's `sql.begin()`. Standalone Drizzle statements now own their retry scope, including when called inside a tagged client's `sql.do()`, and read current parameter types and values on each attempt.
 

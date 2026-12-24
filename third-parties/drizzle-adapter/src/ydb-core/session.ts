@@ -1,17 +1,14 @@
 /* oxlint-disable no-await-in-loop -- batch() runs queries sequentially by contract */
 import { entityKind } from 'drizzle-orm/entity'
-import { TransactionRollbackError } from 'drizzle-orm/errors'
 import { type Logger, NoopLogger } from 'drizzle-orm/logger'
 import type { RelationalSchemaConfig, TablesRelationalConfig } from 'drizzle-orm/relations'
 import type { QueryWithTypings, SQL, SQLWrapper } from 'drizzle-orm/sql/sql'
 import type { YdbDialect } from '../ydb/dialect.js'
 import {
-	YdbDriver,
 	type YdbExecuteOptions,
 	type YdbExecutor,
 	type YdbQueryResult,
 	type YdbTransactionConfig,
-	type YdbTransactionalExecutor,
 	mapStatementError,
 } from '../ydb/driver.js'
 import { type YdbSelectedFieldsOrdered, mapResultRow, rowToArray } from './result-mapping.js'
@@ -55,32 +52,12 @@ function isRunnablePreparedQuery(query: unknown): query is SQLWrapper & YdbRunna
 	)
 }
 
-function supportsTransactions(
-	client: YdbExecutor | YdbTransactionalExecutor
-): client is YdbTransactionalExecutor {
-	return 'transaction' in client && typeof client.transaction === 'function'
-}
-
 function normalizeQuery(query: YdbQuerySource, dialect: YdbDialect): QueryWithTypings {
 	if (isQueryWithTypings(query)) {
 		return query as QueryWithTypings
 	}
 
 	return dialect.sqlToQuery(query.getSQL())
-}
-
-function findTransactionRollbackError(error: unknown): TransactionRollbackError | undefined {
-	let current = error
-
-	while (current instanceof Error) {
-		if (current instanceof TransactionRollbackError) {
-			return current
-		}
-
-		current = current.cause
-	}
-
-	return undefined
 }
 
 function attachResultMeta(rows: unknown[], result: YdbQueryResult): unknown[] {
@@ -212,14 +189,10 @@ export class YdbPreparedQuery<T extends YdbPreparedQueryConfig = YdbPreparedQuer
 export class YdbSession {
 	static readonly [entityKind] = 'YdbSession'
 	readonly #logger: Logger
-	readonly #client: YdbExecutor | YdbTransactionalExecutor
+	readonly #client: YdbExecutor
 	readonly #dialect: YdbDialect
 
-	constructor(
-		client: YdbExecutor | YdbTransactionalExecutor,
-		dialect: YdbDialect,
-		options: YdbSessionOptions = {}
-	) {
+	constructor(client: YdbExecutor, dialect: YdbDialect, options: YdbSessionOptions = {}) {
 		this.#client = client
 		this.#dialect = dialect
 		this.#logger = options.logger ?? new NoopLogger()
@@ -355,32 +328,19 @@ export class YdbSession {
 		config?: YdbTransactionConfig,
 		schema?: RelationalSchemaConfig<TSchemaRelations>
 	): Promise<T> {
-		if (!supportsTransactions(this.#client)) {
-			throw new Error('Transactions are not supported')
+		if (!this.#client.transaction) {
+			throw new Error('Nested YDB transactions are not supported')
 		}
 
-		try {
-			return await this.#client.transaction(async (txClient) => {
-				let session = new YdbSession(txClient, this.#dialect, { logger: this.#logger })
-				let tx = new YdbTransaction<TSchemaDefinition, TSchemaRelations>(
+		return this.#client.transaction(async (txClient) => {
+			let session = new YdbSession(txClient, this.#dialect, { logger: this.#logger })
+			return transaction(
+				new YdbTransaction<TSchemaDefinition, TSchemaRelations>(
 					this.#dialect,
 					session,
 					schema
 				)
-
-				return transaction(tx)
-			}, config)
-		} catch (error) {
-			if (this.#client instanceof YdbDriver) {
-				throw error
-			}
-
-			let rollbackError = findTransactionRollbackError(error)
-			if (rollbackError) {
-				throw rollbackError
-			}
-
-			throw error
-		}
+			)
+		}, config)
 	}
 }
