@@ -88,7 +88,7 @@ await using docs = new SearchCollection(sql, {
 
 Construction checks the definition locally.
 Use a row table with a single primary key named `id`. Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
-`validate()` checks the full read and write contract, including undeclared required columns without defaults. Use the SQL tag directly for read-only projections over incompatible tables.
+`validate()` checks the full read and write contract, including undeclared required columns without defaults. For a read-only projection over an incompatible layout, such as a LangChain table with a nullable embedding, query the table directly with the SQL tag.
 The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
 Supply an optional final `AbortSignal` to bound the operation, including retries.
 
@@ -134,11 +134,15 @@ One `upsert` writes one atomic batch. The alpha accepts at most 4,096 rows and b
 `import` pulls a sync or async iterable once, committing batches sequentially. IDs must be unique within each batch.
 On failure, `SearchImportError.completed` counts acknowledged records. The last write may have committed even if the caller cancelled. Do not blindly replay a write over concurrent updates.
 Pass the same signal to producers that perform their own I/O.
+For a large [knowledge base](../../examples/search/src/knowledge.ts), feed pages from an async generator into `import` to avoid loading the entire corpus into memory.
+The import waits for each batch acknowledgement before continuing. Disposing the collection can stop the import while other application queries keep using the same pool.
 
 ## Combine search records and application SQL
 
 Pass the transaction tag from `sql.begin()` to `docs.withTransaction(tx)` for `get`, `delete` and `upsert`.
 The [catalog example](../../examples/search/src/catalog.ts) updates a price and adds a product in the same transaction.
+The migration builds a vector index under a staging name, renames it with SQL and validates the resulting schema.
+A query using `VIEW` selects candidates by cosine similarity, then `knn` reranks those IDs by Euclidean distance.
 The outer callback owns commit and may run again, so prepare external inputs before entering it.
 
 ```ts
