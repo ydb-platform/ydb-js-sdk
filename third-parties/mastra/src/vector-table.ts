@@ -13,8 +13,10 @@ import { z } from 'zod/v4'
 
 let operationParams = { operationMode: OperationParams_OperationMode.SYNC }
 let marker = 'mastra_vector_v1'
+
 export let component = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)
 let filterName = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,62}$/)
+
 let layout = z.strictObject({
 	store: component,
 	indexName: component,
@@ -25,15 +27,18 @@ let layout = z.strictObject({
 		.max(64)
 		.refine((fields) => new Set(fields).size === fields.length),
 })
+
 export type Layout = z.infer<typeof layout>
 
 function checked(operation?: Operation) {
 	if (!operation?.ready) {
 		throw new Error('YDB did not confirm completion of the schema operation')
 	}
+
 	if (operation.status !== Status.SUCCESS) {
 		throw new YDBError(operation.status, operation.issues)
 	}
+
 	return operation.result
 }
 
@@ -57,6 +62,7 @@ export class VectorTables {
 	async create(config: Omit<Layout, 'store'>, signal?: AbortSignal) {
 		let spec = layout.parse({ ...config, store: this.#store })
 		let path = this.#database + '/' + this.table(spec.indexName)
+
 		let columns = [
 			{ name: 'id', type: new Utf8Type().encode() },
 			{ name: 'embedding', type: new BytesType().encode() },
@@ -66,6 +72,7 @@ export class VectorTables {
 				type: new Utf8Type().encode(),
 			})),
 		]
+
 		await this.#client.retrySession({ signal }, async (session, attempt) => {
 			let rpc = this.#client.driver.createClient(TableServiceDefinition, session.nodeId)
 			let { operation } = await rpc.createTable(
@@ -79,9 +86,11 @@ export class VectorTables {
 				},
 				{ signal: attempt }
 			)
+
 			if (operation?.ready && operation.status === Status.ALREADY_EXISTS) {
 				return
 			}
+
 			checked(operation)
 		})
 	}
@@ -91,30 +100,36 @@ export class VectorTables {
 		if (!spec) {
 			throw new Error('Expected a YDBVector-managed table')
 		}
+
 		return spec
 	}
 
 	async #inspect(indexName: string, signal?: AbortSignal): Promise<Layout | undefined> {
 		let path = this.#database + '/' + this.table(indexName)
+
 		return this.#client.retrySession({ signal, idempotent: true }, async (session, attempt) => {
 			let rpc = this.#client.driver.createClient(TableServiceDefinition, session.nodeId)
 			let { operation } = await rpc.describeTable(
 				{ sessionId: session.sessionId, operationParams, path },
 				{ signal: attempt }
 			)
+
 			let result = checked(operation)
 			let table = result && anyUnpack(result, DescribeTableResultSchema)
 			if (!table) {
 				throw new Error('Missing table description')
 			}
+
 			let value = table.attributes[marker]
 			if (!value) {
 				return undefined
 			}
+
 			let spec = layout.parse(JSON.parse(value))
 			if (spec.store !== this.#store || spec.indexName !== indexName) {
 				throw new Error('YDBVector table ownership mismatch')
 			}
+
 			return spec
 		})
 	}
@@ -122,23 +137,28 @@ export class VectorTables {
 	async list(signal?: AbortSignal) {
 		// Directory listing does not acquire a session, so it must wait for discovery itself.
 		await this.#client.driver.ready(signal)
+
 		let rpc = this.#client.driver.createClient(SchemeServiceDefinition)
 		let { operation } = await rpc.listDirectory(
 			{ path: this.#database, operationParams },
 			signal ? { signal } : undefined
 		)
+
 		let result = checked(operation)
 		let directory = result && anyUnpack(result, ListDirectoryResultSchema)
 		if (!directory) {
 			throw new Error('Expected a YDB directory listing')
 		}
+
 		let names: string[] = []
+
 		for (let item of directory.children) {
 			if (item.type === Entry_Type.TABLE && item.name.startsWith(this.#prefix)) {
 				let name = item.name.slice(this.#prefix.length)
 				if (!component.safeParse(name).success) {
 					continue
 				}
+
 				// Verify ownership before advertising a same-prefix table. Bound work to one session.
 				// oxlint-disable-next-line no-await-in-loop
 				if (await this.#inspect(name, signal)) {
@@ -146,18 +166,22 @@ export class VectorTables {
 				}
 			}
 		}
+
 		return names.sort()
 	}
 
 	async drop(indexName: string, signal?: AbortSignal) {
 		await this.read(indexName, signal)
+
 		let path = this.#database + '/' + this.table(indexName)
+
 		await this.#client.retrySession({ signal }, async (session, attempt) => {
 			let rpc = this.#client.driver.createClient(TableServiceDefinition, session.nodeId)
 			let { operation } = await rpc.dropTable(
 				{ sessionId: session.sessionId, operationParams, path },
 				{ signal: attempt }
 			)
+
 			checked(operation)
 		})
 	}

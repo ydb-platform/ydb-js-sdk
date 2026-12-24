@@ -9,6 +9,7 @@ assert(connectionString, 'Set YDB_CONNECTION_STRING to a test database with sche
 
 using driver = new Driver(connectionString)
 await using store = new YDBVector({ id: 'support', driver })
+
 let indexName = 'articles_' + randomUUID()
 let signal = AbortSignal.timeout(60_000)
 
@@ -25,6 +26,7 @@ try {
 		{ id: 'restore', text: 'Restore a snapshot.', visibility: 'public' },
 		{ id: 'internal', text: 'Restore an internal environment.', visibility: 'private' },
 	]
+
 	await store.upsert({
 		indexName,
 		ids: articles.map((article) => article.id),
@@ -39,6 +41,7 @@ try {
 	let tool = createYDBSearchTool({
 		id: 'search-guides',
 		description: 'Find a public support article.',
+
 		search: (text, operation) => {
 			return store.query({
 				indexName,
@@ -48,19 +51,23 @@ try {
 				signal: operation,
 			})
 		},
+
 		passage: ({ id, metadata }) => {
 			let text: unknown = metadata?.['text']
 			assert(typeof text === 'string', 'Expected article text')
+
 			return { id, text }
 		},
 	})
 
 	assert(tool.execute)
 	let passages = await tool.execute({ text: 'How do I restore data?' }, { abortSignal: signal })
+
 	assert.deepEqual(passages, [
 		{ id: 'restore', text: 'Restore a snapshot.' },
 		{ id: 'backup', text: 'Create a backup.' },
 	])
+
 	console.log('Public passages', passages)
 } finally {
 	await store.deleteIndex({ indexName, signal: AbortSignal.timeout(15_000) })

@@ -2,6 +2,7 @@ import { create } from '@bufbuild/protobuf'
 import { anyPack } from '@bufbuild/protobuf/wkt'
 import { Mastra } from '@mastra/core/mastra'
 import { MastraVector } from '@mastra/core/vector'
+
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
 import {
@@ -37,6 +38,7 @@ async function fixture(beforeDescribe?: () => Promise<void>) {
 	let table = create(DescribeTableResultSchema)
 	let created = 0
 	let dropped = 0
+
 	let server = await startClientServer({
 		async *executeQuery(req) {
 			let q = req.query.value
@@ -44,16 +46,19 @@ async function fixture(beforeDescribe?: () => Promise<void>) {
 				yield statusPart(Status.SUCCESS)
 				return
 			}
+
 			if (q.text.includes('LIMIT') && !q.text.includes('Knn::')) {
 				yield resultPart([])
 				return
 			}
+
 			let cells: Primitive[] = q.text.includes('COUNT(*)')
 				? [new Uint64(3n)]
 				: [new Utf8('a'), new Double(3), new Json('{"language":"ru"}')]
 			if (q.text.includes('AS `_search_score`, `metadata`, `embedding`')) {
 				cells.push(new Float32Vector([1, 0]))
 			}
+
 			yield create(ExecuteQueryResponsePartSchema, {
 				status: Status.SUCCESS,
 				resultSet: {
@@ -63,6 +68,7 @@ async function fixture(beforeDescribe?: () => Promise<void>) {
 			})
 		},
 	})
+
 	server.server.add(TableServiceDefinition, {
 		createTable(req) {
 			created++
@@ -71,24 +77,29 @@ async function fixture(beforeDescribe?: () => Promise<void>) {
 					operation: { ready: true, status: Status.ALREADY_EXISTS },
 				})
 			}
+
 			table = create(DescribeTableResultSchema, {
 				columns: req.columns,
 				primaryKey: req.primaryKey,
 				attributes: req.attributes,
 			})
+
 			return create(CreateTableResponseSchema, { operation: ready })
 		},
+
 		async describeTable() {
 			await beforeDescribe?.()
 			return create(DescribeTableResponseSchema, {
 				operation: { ...ready, result: anyPack(DescribeTableResultSchema, table) },
 			})
 		},
+
 		dropTable() {
 			dropped++
 			return create(DropTableResponseSchema, { operation: ready })
 		},
 	})
+
 	server.server.add(SchemeServiceDefinition, {
 		listDirectory() {
 			let directory = create(ListDirectoryResultSchema, {
@@ -97,22 +108,28 @@ async function fixture(beforeDescribe?: () => Promise<void>) {
 					{ name: 'other', type: Entry_Type.TABLE },
 				],
 			})
+
 			return create(ListDirectoryResponseSchema, {
 				operation: { ...ready, result: anyPack(ListDirectoryResultSchema, directory) },
 			})
 		},
 	})
+
 	return {
 		server,
+
 		get created() {
 			return created
 		},
+
 		get dropped() {
 			return dropped
 		},
+
 		get table() {
 			return table
 		},
+
 		[Symbol.dispose]() {
 			server[Symbol.dispose]()
 		},
@@ -125,18 +142,22 @@ test('the adapter borrows exactly one client and respects its SQL callback scope
 	using f = await fixture()
 	await using queryClient = new QueryClient(f.server.driver, { poolOptions: { maxSize: 1 } })
 	let sql = query(queryClient)
+
 	expect(() => {
 		// @ts-expect-error The constructor accepts one source even when both refer to the same pool.
 		return new YDBVector({ id: 'ydb', queryClient, sql })
 	}).toThrow(/exactly one/)
+
 	expect(() => {
 		// @ts-expect-error The store requires a connection source.
 		return new YDBVector({ id: 'ydb' })
 	}).toThrow(/exactly one/)
+
 	expect(() => {
 		// @ts-expect-error A driver is not a QueryClient.
 		return new YDBVector({ id: 'ydb', queryClient: f.server.driver })
 	}).toThrow(/shared/)
+
 	expect(() => {
 		// @ts-expect-error An existing driver cannot be combined with a connection string.
 		return new YDBVector({
@@ -145,31 +166,39 @@ test('the adapter borrows exactly one client and respects its SQL callback scope
 			connectionString: f.server.driver.cs.href,
 		})
 	}).toThrow(/exactly one/)
+
 	expect(() => {
 		// @ts-expect-error Driver options only apply to a new driver.
 		return new YDBVector({ id: 'ydb', driver: f.server.driver, driverOptions: {} })
 	}).toThrow(/driverOptions/)
+
 	expect(() => {
 		return new YDBVector({ id: 'ydb', connectionString: ' ' })
 	}).toThrow(/connectionString/)
+
 	expect(() => {
 		return new YDBVector({ id: 'bad/path', connectionString: 'bad url' })
 	}).toThrow(/pattern|format/i)
+
 	expect(f.server.createCount).toBe(0)
 
 	let store = new YDBVector({ id: 'ydb', queryClient })
 	await store.createIndex({ ...layout, signal })
+
 	await sql.do({ signal }, async () => {
 		await expect(store.describeIndex({ indexName: 'docs', signal })).rejects.toThrow(
 			/outside SQL/
 		)
 	})
 	await store.close()
+
 	let reader = new YDBVector({ id: 'ydb', sql })
 	expect(await reader.describeIndex({ indexName: 'docs', signal })).toMatchObject({ count: 3 })
 	await reader.close()
+
 	expect(f.server.createCount).toBe(1)
 	expect(queryClient.closed).toBe(false)
+
 	await sql.do({ signal }, async () => {})
 	expect(f.server.deleted).toEqual([])
 })
@@ -179,13 +208,16 @@ test('the adapter drains a multi-step operation before releasing its pool and ke
 }) => {
 	let entered = Promise.withResolvers<void>()
 	let resume = Promise.withResolvers<void>()
+
 	using f = await fixture(() => {
 		entered.resolve()
 		return resume.promise
 	})
+
 	await using store = new YDBVector({ id: 'ydb', driver: f.server.driver })
 	let creating = store.createIndex({ ...layout, signal })
 	await Promise.race([entered.promise, creating])
+
 	let closing = store.close()
 	try {
 		expect(store.close()).toBe(closing)
@@ -194,9 +226,11 @@ test('the adapter drains a multi-step operation before releasing its pool and ke
 	} finally {
 		resume.resolve()
 	}
+
 	await creating
 	await closing
 	expect(f.server.deleted).toHaveLength(1)
+
 	await f.server.driver.ready(signal)
 	await using next = new YDBVector({ id: 'ydb', driver: f.server.driver })
 	expect(await next.describeIndex({ indexName: 'docs', signal })).toMatchObject({ count: 3 })
@@ -211,12 +245,14 @@ test('a connection string opens an independent pool and releases it on async dis
 		connectionString: f.server.driver.cs.href,
 		driverOptions: { 'ydb.sdk.enable_discovery': false },
 	}
+
 	{
 		await using store = new YDBVector(settings)
 		await store.createIndex({ ...layout, signal })
 		expect(f.server.deleted).toHaveLength(0)
 	}
 	expect(f.server.deleted).toHaveLength(1)
+
 	await using reader = new YDBVector(settings)
 	expect(await reader.describeIndex({ indexName: 'docs', signal })).toMatchObject({ count: 3 })
 	expect(f.server.createCount).toBe(2)
@@ -229,8 +265,10 @@ test('Mastra registers the vector store and persists the schema independently of
 	await using sql = query(f.server.driver, { poolOptions: { maxSize: 1 } })
 	let store = new YDBVector({ id: 'ydb', sql })
 	expect(store).toBeInstanceOf(MastraVector)
+
 	let mastra = new Mastra({ vectors: { ydb: store }, logger: false })
 	expect(mastra.getVector('ydb')).toBe(store)
+
 	await store.createIndex({ ...layout, metric: 'euclidean', signal })
 	expect(f.table.columns.map((c) => c.name)).toEqual([
 		'id',
@@ -238,26 +276,31 @@ test('Mastra registers the vector store and persists the schema independently of
 		'metadata',
 		'meta_language',
 	])
+
 	let other = new YDBVector({ id: 'ydb', sql, disableInit: true })
 	await other.createIndex({ ...layout, metric: 'euclidean', signal })
 	await expect(other.createIndex({ ...layout, signal })).rejects.toThrow(/different/)
 	expect(f.created).toBe(1)
+
 	expect(await other.listIndexes(signal)).toEqual(['docs'])
 	expect(await other.describeIndex({ indexName: 'docs', signal })).toEqual({
 		dimension: 2,
 		metric: 'euclidean',
 		count: 3,
 	})
+
 	let req = {
 		indexName: 'docs',
 		queryVector: [1, 2],
 		filter: { language: { $eq: 'ru' } },
 		signal,
 	}
+
 	expect(await other.query({ ...req, includeVector: true })).toEqual([
 		{ id: 'a', score: 0.25, vector: [1, 0], metadata: { language: 'ru' } },
 	])
 	expect(await other.query({ ...req, minScore: 0.25 })).toEqual([])
+
 	await expect(other.deleteIndex({ indexName: 'docs', signal })).rejects.toThrow(/disabled/)
 	await store.deleteIndex({ indexName: 'docs', signal })
 	expect(f.dropped).toBe(1)
@@ -267,8 +310,10 @@ test('incomplete or foreign ownership prevents destructive operations', async ({
 	using f = await fixture()
 	await using sql = query(f.server.driver)
 	let store = new YDBVector({ id: 'ydb', sql })
+
 	await expect(store.deleteIndex({ indexName: 'docs', signal })).rejects.toThrow(/managed/)
 	await store.createIndex({ ...layout, signal })
+
 	let foreign = new YDBVector({ id: 'other', sql })
 	await expect(foreign.deleteIndex({ indexName: 'docs', signal })).rejects.toThrow(/ownership/)
 	expect(f.dropped).toBe(0)
@@ -278,26 +323,33 @@ test('input, dimensions, filter budgets and IDs are checked before DML', async (
 	using f = await fixture()
 	await using sql = query(f.server.driver)
 	let store = new YDBVector({ id: 'ydb', sql })
+
 	await expect(store.createIndex({ ...layout, indexName: '../escape' })).rejects.toThrow(Error)
 	await expect(store.query({ indexName: 'docs', filter: { language: 'ru' } })).rejects.toThrow(
 		/dense/
 	)
+
 	await expect(
 		store.deleteVectors({ indexName: 'docs', filter: { language: 'ru' } })
 	).rejects.toThrow(/maxGroupRows/)
+
 	await expect(
 		store.query({ indexName: 'docs', queryVector: [1, 2], signal: AbortSignal.abort() })
 	).rejects.toMatchObject({ name: 'AbortError' })
 	expect(f.server.createCount).toBe(0)
+
 	await store.createIndex({ ...layout, signal })
 	let input = { indexName: 'docs', vectors: [[1, 0]], metadata: [{ language: 'ru' }], signal }
+
 	await expect(store.upsert({ ...input, vectors: [[0, 0]] })).rejects.toThrow(/normalize/i)
 	await expect(store.upsert({ ...input, vectors: [[1]] })).rejects.toThrow(/dimension/)
 	await expect(store.upsert({ ...input, metadata: [{}] })).rejects.toThrow(/language/)
 	await expect(store.upsert({ ...input, ids: [''] })).rejects.toThrow(/ID/)
+
 	await expect(
 		store.query({ indexName: 'docs', queryVector: [1, 0], filter: { secret: 'x' }, signal })
 	).rejects.toThrow(/declared/)
+
 	await expect(
 		store.updateVector({
 			indexName: 'docs',
@@ -306,18 +358,23 @@ test('input, dimensions, filter budgets and IDs are checked before DML', async (
 			signal,
 		})
 	).rejects.toThrow(/filter/)
+
 	expect(f.server.executions).toHaveLength(0)
+
 	let [id] = await store.upsert(input)
 	expect(id).toMatch(/^[a-f0-9-]{36}$/)
+
 	await store.updateVector({
 		indexName: 'docs',
 		id: id!,
 		update: { metadata: { language: 'en' } },
 		signal,
 	})
+
 	await store.deleteVector({ indexName: 'docs', id: id!, signal })
 	await store.deleteVectors({ indexName: 'docs', ids: ['a', 'b'], signal })
 	expect(f.server.executions).toHaveLength(4)
+
 	await expect(
 		sql.begin({ signal }, async () => {
 			await store.upsert(input)
@@ -334,6 +391,7 @@ test('source replacement and deletion isolate mutable inputs across the schema l
 	await using sql = query(f.server.driver)
 	let store = new YDBVector({ id: 'ydb', sql, maxGroupRows: 10 })
 	await store.createIndex({ ...layout, signal })
+
 	let filter = { language: 'ru' }
 	let incoming = {
 		indexName: 'docs',
@@ -343,17 +401,21 @@ test('source replacement and deletion isolate mutable inputs across the schema l
 		deleteFilter: filter,
 		signal,
 	}
+
 	let pending = store.upsert(incoming)
 	incoming.vectors[0]![0] = 0
 	incoming.metadata[0]!.language = 'fr'
 	filter.language = 'other'
+
 	expect(await pending).toEqual(['r1'])
 	let lookup = f.server.executions[0]!
 	expect(Object.values(lookup.parameters).some((p) => p.value?.value.value === 'ru')).toBe(true)
 	expect(f.server.commits).toHaveLength(1)
+
 	let deleting = store.deleteVectors({ indexName: 'docs', filter, signal })
 	filter.language = 'fr'
 	await deleting
+
 	expect(
 		Object.values(f.server.executions[2]!.parameters).some(
 			(p) => p.value?.value.value === 'other'

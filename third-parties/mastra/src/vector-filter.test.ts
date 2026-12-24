@@ -7,6 +7,7 @@ let fields = ['language', 'source']
 test('translates all predicates, preserving nested groups and string contents', () => {
 	let values = ['en', 'fr']
 	let source = "x' OR 1 = 1 --"
+
 	let translated = translateFilter(
 		{
 			source,
@@ -18,7 +19,9 @@ test('translates all predicates, preserving nested groups and string contents', 
 		},
 		fields
 	)
+
 	values[0] = 'de'
+
 	expect(translated).toEqual({
 		meta_source: source,
 		$or: [
@@ -36,6 +39,7 @@ test('an unsupported term rejects the entire filter even inside another group', 
 		undefined,
 		[],
 		false,
+
 		{ language: ['en'] },
 		{ language: { $eq: null } },
 		{ language: { $in: [] } },
@@ -44,14 +48,17 @@ test('an unsupported term rejects the entire filter even inside another group', 
 		{ language: { $regex: '.*' } },
 		{ language: { $gt: 'en' } },
 		{ language: { $not: { $eq: 'en' } } },
+
 		{ language: '\ud800' },
 		{ language: 42 },
 		{ language: new Date() },
+
 		{ $and: [] },
 		{ $or: { language: 'en' } },
 		{ $nor: [{ language: 'en' }] },
 		{ $or: Array(1) },
 		{ $or: Object.assign([{ language: 'en' }], { bad: 'extra' }) },
+
 		{ 'source.id': '1' },
 		{ id: 'key' },
 		{ 'source` = 1 --': 'x' },
@@ -68,15 +75,18 @@ test('empty or partial equality groups cannot widen a replacement', () => {
 		meta_source: 'manual',
 		meta_language: 'en',
 	})
+
 	for (let invalid of [
 		{},
 		null,
 		undefined,
 		{ source: 'manual', language: { $in: ['en'] } },
+
 		{ source: 'manual', language: { $ne: 'en' } },
 		{ source: 'manual', language: undefined },
 		{ source: 'manual', $or: [{ language: 'en' }] },
 		{ source: 'manual', undeclared: 'en' },
+
 		{ source: 'manual', [Symbol('hidden')]: 'en' },
 		Object.defineProperty({ source: 'manual' }, 'language', { value: 'en' }),
 		Object.create({ language: 'en' }),
@@ -89,9 +99,11 @@ test('rejects cyclic groups and repeated branches that would expand exponentiall
 	let recursive: Record<string, unknown> = {}
 	recursive['$not'] = recursive
 	expect(() => translateFilter(recursive, fields)).toThrow(/32 nested/)
+
 	let branch: unknown = { language: 'ru' }
 	for (let i = 0; i < 16; i++) {
 		branch = { $or: [branch, branch] }
 	}
+
 	expect(() => translateFilter(branch, fields)).toThrow(/4096 nodes/)
 })

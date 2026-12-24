@@ -6,11 +6,12 @@ import { YDBVector } from '@ydbjs/mastra'
 
 let connectionString = process.env['YDB_CONNECTION_STRING']
 assert(connectionString, 'Set YDB_CONNECTION_STRING to a test database with schema write access.')
-
 let signal = AbortSignal.timeout(60_000)
+
 await using ydb = new YDBVector({ id: 'knowledge', connectionString })
 let mastra = new Mastra({ vectors: { ydb }, logger: false })
 let store = mastra.getVector('ydb')
+
 let indexName = 'guides_' + randomUUID()
 
 await store.createIndex({
@@ -58,6 +59,7 @@ try {
 		update: { metadata: { language: 'en', text: 'Restore the latest backup.' } },
 		signal,
 	})
+
 	await store.deleteVector({ indexName, id: 'backup', signal })
 
 	let stats = await store.describeIndex({ indexName, signal })
