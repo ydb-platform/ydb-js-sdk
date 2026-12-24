@@ -12,7 +12,7 @@ description: 'YDB VectorStore для LangChain.js: KNN-поиск, фильтр�
 Требуется Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 
 ```bash
-npm install @ydbjs/langchain @langchain/core@^1.1.29
+npm install @ydbjs/langchain @ydbjs/core @ydbjs/query @langchain/core@^1.1.29
 ```
 
 Для примера с OpenAI установите `@langchain/openai` и задайте `OPENAI_API_KEY`.
@@ -72,22 +72,25 @@ await store.close()
 driver.close()
 ```
 
-### Общий QueryClient
+### Общий пул сессий
 
-Передайте `queryClient`, чтобы векторный поиск и остальные запросы приложения использовали один пул сессий. Общим клиентом и драйвером управляет приложение. Сначала закройте все сторы, затем клиент и последним драйвер. В примере ниже `await using` задаёт такой порядок при выходе из блока.
+Передайте один из четырёх параметров подключения — `connectionString`, `driver`, `sql` или `queryClient`. Параметр `driverOptions` применим только со строкой подключения.
+Если приложение уже вызывает `query(driver)`, передайте полученный `sql`, чтобы использовать тот же пул сессий.
 
 ```typescript
 import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query'
+import { query } from '@ydbjs/query'
 
 using driver = new Driver('grpc://localhost:2136/local')
-await using queryClient = new QueryClient(driver)
-await using store = new YDBVectorStore(embeddings, { queryClient })
+await using sql = query(driver)
+await using store = new YDBVectorStore(embeddings, { sql })
 
 await store.similaritySearch('векторный поиск в YDB', 4)
 ```
 
-`close()` запрещает новые операции и ждёт завершения уже начатых операций стора, включая загрузку документов. Переданные извне `QueryClient` и `Driver` остаются открытыми.
+Если приложение управляет `QueryClient` напрямую, передайте `{ queryClient }`.
+Операции хранилища сами получают сессию. Вызывайте их вне обработчиков `sql.do()`, `sql.begin()` и `sql.transaction()` того же клиента. Внутри этих обработчиков хранилище вернёт ошибку до вызова модели эмбеддингов.
+Сначала закройте хранилище, затем клиент и драйвер. Метод `close()` отклоняет новые операции и ждёт завершения уже начатых, включая загрузку документов. Переданные приложением ресурсы остаются открытыми.
 
 ## Статические хелперы
 

@@ -2,8 +2,9 @@ import { EventEmitter, once } from 'node:events'
 import { FakeEmbeddings } from '@langchain/core/utils/testing'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
-import type { QueryClient } from '@ydbjs/query'
-import { expect, test, vi } from 'vitest'
+import { Driver } from '@ydbjs/core'
+import { QueryClient } from '@ydbjs/query'
+import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { YDBVectorStore } from './index.ts'
 
@@ -12,8 +13,9 @@ type Statement = 'DROP' | 'CREATE' | 'UPSERT'
 // The client boundary lets the test hold a schema response or report an unknown outcome.
 function fixture(execute: (statement: Statement) => void | Promise<void>) {
 	let calls: Statement[] = []
-	let client = {
-		driver: { async ready() {} },
+	let driver = new Driver('grpc://localhost:1/local', { 'ydb.sdk.enable_discovery': false })
+	onTestFinished(() => driver.close())
+	let client = Object.assign(new QueryClient(driver), {
 		retrySession: (
 			_options: unknown,
 			callback: (session: { execute: (text: string) => Promise<void> }) => Promise<unknown>
@@ -25,7 +27,8 @@ function fixture(execute: (statement: Statement) => void | Promise<void>) {
 					await execute(statement)
 				},
 			}),
-	} as unknown as QueryClient
+	})
+	onTestFinished(() => client.destroy())
 	let store = new YDBVectorStore(new FakeEmbeddings(), {
 		queryClient: client,
 		dropExistingTable: true,
