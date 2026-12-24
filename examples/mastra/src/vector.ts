@@ -2,17 +2,13 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
 import { Mastra } from '@mastra/core/mastra'
-import { Driver } from '@ydbjs/core'
 import { YDBVector } from '@ydbjs/mastra'
-import { QueryClient } from '@ydbjs/query'
 
 let connectionString = process.env['YDB_CONNECTION_STRING']
 assert(connectionString, 'Set YDB_CONNECTION_STRING to a test database with schema write access.')
 
-using driver = new Driver(connectionString)
-await using queryClient = new QueryClient(driver)
 let signal = AbortSignal.timeout(60_000)
-let ydb = new YDBVector({ id: 'knowledge', queryClient })
+await using ydb = new YDBVector({ id: 'knowledge', connectionString })
 let mastra = new Mastra({ vectors: { ydb }, logger: false })
 let store = mastra.getVector('ydb')
 let indexName = 'guides_' + randomUUID()
@@ -64,10 +60,9 @@ try {
 	})
 	await store.deleteVector({ indexName, id: 'backup', signal })
 
-	let reader = new YDBVector({ id: 'knowledge', queryClient, disableInit: true })
-	let stats = await reader.describeIndex({ indexName, signal })
+	let stats = await store.describeIndex({ indexName, signal })
 	assert.equal(stats.count, 2)
-	console.log('Reopened index', stats)
+	console.log('Updated index', stats)
 } finally {
 	await store.deleteIndex({ indexName, signal: AbortSignal.timeout(15_000) })
 }

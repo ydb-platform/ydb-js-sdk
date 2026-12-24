@@ -13,7 +13,7 @@ import { z } from 'zod/v4'
 
 let operationParams = { operationMode: OperationParams_OperationMode.SYNC }
 let marker = 'mastra_vector_v1'
-let component = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)
+export let component = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)
 let filterName = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,62}$/)
 let layout = z.strictObject({
 	store: component,
@@ -45,7 +45,7 @@ export class VectorTables {
 
 	constructor(client: QueryClient, store: string) {
 		this.#client = client
-		this.#store = component.parse(store)
+		this.#store = store
 		this.#prefix = 'mastra_' + store.length + '_' + store + '_'
 		this.#database = client.driver.database.replace(/\/$/, '')
 	}
@@ -120,6 +120,8 @@ export class VectorTables {
 	}
 
 	async list(signal?: AbortSignal) {
+		// Directory listing does not acquire a session, so it must wait for discovery itself.
+		await this.#client.driver.ready(signal)
 		let rpc = this.#client.driver.createClient(SchemeServiceDefinition)
 		let { operation } = await rpc.listDirectory(
 			{ path: this.#database, operationParams },

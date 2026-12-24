@@ -51,6 +51,7 @@
 	},
 	"peerDependencies": {
 		"@mastra/core": "^1.91.0",
+		"@ydbjs/core": "~7.0.0-alpha.0",
 		"zod": "^4.0.0",
 		"@ydbjs/query": "^7.0.0-alpha.0",
 		"@ydbjs/value": "^7.0.0-alpha.0",

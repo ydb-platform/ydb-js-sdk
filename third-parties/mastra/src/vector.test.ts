@@ -33,7 +33,7 @@ let ready = { ready: true, status: Status.SUCCESS }
 let layout = { indexName: 'docs', dimension: 2, metadataFields: ['language'] }
 
 // Keep DDL metadata in the fixture, including across adapter instances. A live test checks YDB persistence.
-async function fixture() {
+async function fixture(beforeDescribe?: () => Promise<void>) {
 	let table = create(DescribeTableResultSchema)
 	let created = 0
 	let dropped = 0
@@ -78,7 +78,8 @@ async function fixture() {
 			})
 			return create(CreateTableResponseSchema, { operation: ready })
 		},
-		describeTable() {
+		async describeTable() {
+			await beforeDescribe?.()
 			return create(DescribeTableResponseSchema, {
 				operation: { ...ready, result: anyPack(DescribeTableResultSchema, table) },
 			})
@@ -125,17 +126,35 @@ test('the adapter borrows exactly one client and respects its SQL callback scope
 	await using queryClient = new QueryClient(f.server.driver, { poolOptions: { maxSize: 1 } })
 	let sql = query(queryClient)
 	expect(() => {
-		// @ts-expect-error Both inputs would make ownership ambiguous.
+		// @ts-expect-error The constructor accepts one source even when both refer to the same pool.
 		return new YDBVector({ id: 'ydb', queryClient, sql })
 	}).toThrow(/exactly one/)
 	expect(() => {
-		// @ts-expect-error A store must borrow a pool.
+		// @ts-expect-error The store requires a connection source.
 		return new YDBVector({ id: 'ydb' })
 	}).toThrow(/exactly one/)
 	expect(() => {
 		// @ts-expect-error A driver is not a QueryClient.
 		return new YDBVector({ id: 'ydb', queryClient: f.server.driver })
 	}).toThrow(/shared/)
+	expect(() => {
+		// @ts-expect-error An existing driver cannot be combined with a connection string.
+		return new YDBVector({
+			id: 'ydb',
+			driver: f.server.driver,
+			connectionString: f.server.driver.cs.href,
+		})
+	}).toThrow(/exactly one/)
+	expect(() => {
+		// @ts-expect-error Driver options only apply to a new driver.
+		return new YDBVector({ id: 'ydb', driver: f.server.driver, driverOptions: {} })
+	}).toThrow(/driverOptions/)
+	expect(() => {
+		return new YDBVector({ id: 'ydb', connectionString: ' ' })
+	}).toThrow(/connectionString/)
+	expect(() => {
+		return new YDBVector({ id: 'bad/path', connectionString: 'bad url' })
+	}).toThrow(/pattern|format/i)
 	expect(f.server.createCount).toBe(0)
 
 	let store = new YDBVector({ id: 'ydb', queryClient })
@@ -145,10 +164,62 @@ test('the adapter borrows exactly one client and respects its SQL callback scope
 			/outside SQL/
 		)
 	})
+	await store.close()
 	let reader = new YDBVector({ id: 'ydb', sql })
 	expect(await reader.describeIndex({ indexName: 'docs', signal })).toMatchObject({ count: 3 })
+	await reader.close()
 	expect(f.server.createCount).toBe(1)
 	expect(queryClient.closed).toBe(false)
+	await sql.do({ signal }, async () => {})
+	expect(f.server.deleted).toEqual([])
+})
+
+test('the adapter drains a multi-step operation before releasing its pool and keeps the supplied driver open', async ({
+	signal,
+}) => {
+	let entered = Promise.withResolvers<void>()
+	let resume = Promise.withResolvers<void>()
+	using f = await fixture(() => {
+		entered.resolve()
+		return resume.promise
+	})
+	await using store = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	let creating = store.createIndex({ ...layout, signal })
+	await Promise.race([entered.promise, creating])
+	let closing = store.close()
+	try {
+		expect(store.close()).toBe(closing)
+		await expect(store.listIndexes(signal)).rejects.toThrow(/closed/)
+		expect(f.server.deleted).toEqual([])
+	} finally {
+		resume.resolve()
+	}
+	await creating
+	await closing
+	expect(f.server.deleted).toHaveLength(1)
+	await f.server.driver.ready(signal)
+	await using next = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	expect(await next.describeIndex({ indexName: 'docs', signal })).toMatchObject({ count: 3 })
+})
+
+test('a connection string opens an independent pool and releases it on async disposal', async ({
+	signal,
+}) => {
+	using f = await fixture()
+	let settings = {
+		id: 'ydb',
+		connectionString: f.server.driver.cs.href,
+		driverOptions: { 'ydb.sdk.enable_discovery': false },
+	}
+	{
+		await using store = new YDBVector(settings)
+		await store.createIndex({ ...layout, signal })
+		expect(f.server.deleted).toHaveLength(0)
+	}
+	expect(f.server.deleted).toHaveLength(1)
+	await using reader = new YDBVector(settings)
+	expect(await reader.describeIndex({ indexName: 'docs', signal })).toMatchObject({ count: 3 })
+	expect(f.server.createCount).toBe(2)
 })
 
 test('Mastra registers the vector store and persists the schema independently of the object', async ({

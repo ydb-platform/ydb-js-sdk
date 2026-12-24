@@ -42,6 +42,20 @@ test('Mastra and native callers share durable vectors, updates, groups and origi
 			signal,
 		})
 		expect(ids).toEqual(['a', 'b', 'c'])
+		{
+			await using independent = new YDBVector({
+				id,
+				connectionString: inject('connectionString'),
+			})
+			expect(await independent.listIndexes(signal)).toEqual([indexName])
+			expect(await independent.describeIndex({ indexName, signal })).toMatchObject({
+				count: 3,
+			})
+		}
+		{
+			await using shared = new YDBVector({ id, driver })
+			expect(await shared.describeIndex({ indexName, signal })).toMatchObject({ count: 3 })
+		}
 		let reopened = new YDBVector({ id, sql, maxGroupRows: 10 })
 		expect(await reopened.listIndexes(signal)).toEqual([indexName])
 		expect(await reopened.describeIndex({ indexName, signal })).toEqual({

@@ -19,13 +19,12 @@ YDB_CONNECTION_STRING=grpc://localhost:2136/local npm start --workspace=examples
 
 ```ts
 import { Mastra } from '@mastra/core/mastra'
-import { Driver } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query'
 import { YDBVector } from '@ydbjs/mastra'
 
-using driver = new Driver('grpc://localhost:2136/local')
-await using queryClient = new QueryClient(driver)
-let ydb = new YDBVector({ id: 'knowledge', queryClient, maxGroupRows: 100 })
+await using ydb = new YDBVector({
+  id: 'knowledge',
+  connectionString: 'grpc://localhost:2136/local',
+})
 let mastra = new Mastra({ vectors: { ydb } })
 let store = mastra.getVector('ydb')
 let indexName = 'guides'
@@ -51,16 +50,25 @@ let hits = await store.query({
 })
 ```
 
-Pass exactly one of `queryClient` or `sql`. If your application already uses the SQL tag, pass it directly to share its existing pool.
+If your application already has a driver, pass it directly.
 
 ```ts
-import { query } from '@ydbjs/query'
+import { Driver } from '@ydbjs/core'
 
-await using sql = query(driver)
-let store = new YDBVector({ id: 'knowledge', sql })
+using driver = new Driver(connectionString)
+await using store = new YDBVector({ id: 'knowledge', driver })
 ```
 
-The application supplies the vectors and owns the driver and pool. The adapter borrows them for its lifetime. When a client is already available, `let sql = query(queryClient)` uses that same client. Close the client once through its owner. Call vector store methods outside SQL callbacks.
+Pass exactly one connection source. Keep the store open while Mastra uses it. At shutdown, `await using` or `await store.close()` stops new calls, waits for accepted operations and releases resources in the following order.
+
+| Option             | Resources closed by the store                                                        |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `connectionString` | Its own query pool, then its driver. Optional `driverOptions` configure this driver. |
+| `driver`           | Its own query pool. The caller retains the driver.                                   |
+| `queryClient`      | None. The caller owns the shared pool and driver.                                    |
+| `sql`              | None. The store borrows the pool behind the application's SQL tag.                   |
+
+Call vector store methods outside SQL callbacks.
 
 Use the same store ID and index name to reopen data in another process. Keep model version and preprocessing consistent. Store IDs and index names accept 1–100 ASCII letters, digits, underscores or hyphens. Use separate stores or indexes for separate access scopes. Never let a model choose the index, mutation scope or table name.
 

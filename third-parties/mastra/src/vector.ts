@@ -15,6 +15,7 @@ import {
 	validateTopK,
 	validateUpsertInput,
 } from '@mastra/core/vector'
+import { Driver, type DriverOptions } from '@ydbjs/core'
 import { QueryClient, type SQLClient } from '@ydbjs/query'
 import { inQueryScope, queryClientOf } from '@ydbjs/query/interop'
 import { type JsonData, SearchCollection } from '@ydbjs/search'
@@ -22,14 +23,44 @@ import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import { bindFilter, equalityGroup, translateFilter } from './vector-filter.js'
-import { type Layout, VectorTables } from './vector-table.js'
+import { type Layout, VectorTables, component } from './vector-table.js'
 
 export type YDBVectorOptions = {
 	id: string
 	disableInit?: boolean
 	/** Explicit opt-in for filter-based deletion and source replacement. */
 	maxGroupRows?: number
-} & ({ queryClient: QueryClient; sql?: never } | { sql: SQLClient; queryClient?: never })
+} & (
+	| {
+			connectionString: string
+			driverOptions?: DriverOptions
+			driver?: never
+			queryClient?: never
+			sql?: never
+	  }
+	| {
+			driver: Driver
+			connectionString?: never
+			driverOptions?: never
+			queryClient?: never
+			sql?: never
+	  }
+	| {
+			queryClient: QueryClient
+			sql?: never
+			driver?: never
+			connectionString?: never
+			driverOptions?: never
+	  }
+	| {
+			sql: SQLClient
+			queryClient?: never
+			driver?: never
+			connectionString?: never
+			driverOptions?: never
+	  }
+)
+
 type Request = { signal?: AbortSignal }
 type Create = CreateIndexParams & Request & { metadataFields?: readonly string[] }
 type Query = QueryVectorParams & Request & { minScore?: number }
@@ -131,12 +162,33 @@ function open(client: QueryClient, table: string, spec: Layout) {
 }
 
 /** Each logical index is a persistent row table with its own dimension, metric and metadata columns. */
-export class YDBVector extends MastraVector {
+export class YDBVector extends MastraVector implements AsyncDisposable {
 	#client: QueryClient
 	#tables: VectorTables
 	#maxGroupRows: number | undefined
+	#ownedDriver?: Driver
+	#ownedClient?: QueryClient
+	#active = 0
+	#closing?: Promise<void>
+	#drain?: PromiseWithResolvers<void>
+	#lease = {
+		[Symbol.dispose]: () => {
+			if (--this.#active === 0) {
+				this.#drain?.resolve()
+			}
+		},
+	}
 
-	constructor({ id, queryClient, sql, disableInit, maxGroupRows }: YDBVectorOptions) {
+	constructor({
+		id,
+		driver,
+		connectionString,
+		driverOptions,
+		queryClient,
+		sql,
+		disableInit,
+		maxGroupRows,
+	}: YDBVectorOptions) {
 		super({ id, disableInit: disableInit ?? false })
 		if (
 			maxGroupRows !== undefined &&
@@ -144,25 +196,88 @@ export class YDBVector extends MastraVector {
 		) {
 			throw new RangeError('maxGroupRows must be an integer between 1 and 4096')
 		}
+		component.parse(id)
 		this.#maxGroupRows = maxGroupRows
-		if ((queryClient === undefined) === (sql === undefined)) {
-			throw new TypeError('Provide exactly one of queryClient or sql')
+		let sources = [driver, connectionString, queryClient, sql].filter(
+			(value) => value !== undefined
+		)
+		if (sources.length !== 1) {
+			throw new TypeError(
+				'Provide exactly one of driver, connectionString, queryClient or sql'
+			)
 		}
-		if (sql !== undefined) {
-			this.#client = queryClientOf(sql)
-		} else if (queryClient instanceof QueryClient) {
-			this.#client = queryClient
-		} else {
-			throw new TypeError('Expected a QueryClient from the shared @ydbjs/query installation')
+		if (driverOptions !== undefined && connectionString === undefined) {
+			throw new TypeError('driverOptions requires connectionString')
 		}
-		this.#tables = new VectorTables(this.#client, id)
+		try {
+			if (sql !== undefined) {
+				this.#client = queryClientOf(sql)
+			} else if (queryClient !== undefined) {
+				if (!(queryClient instanceof QueryClient)) {
+					throw new TypeError(
+						'Expected a QueryClient from the shared @ydbjs/query installation'
+					)
+				}
+				this.#client = queryClient
+			} else {
+				if (connectionString !== undefined) {
+					if (typeof connectionString !== 'string' || !connectionString.trim()) {
+						throw new TypeError('Expected a non-empty connectionString')
+					}
+					this.#ownedDriver = new Driver(connectionString, driverOptions)
+					driver = this.#ownedDriver
+				}
+				if (!(driver instanceof Driver)) {
+					throw new TypeError(
+						'Expected a Driver from the shared @ydbjs/core installation'
+					)
+				}
+				this.#ownedClient = new QueryClient(driver)
+				this.#client = this.#ownedClient
+			}
+			this.#tables = new VectorTables(this.#client, id)
+		} catch (error) {
+			this.#ownedClient?.destroy()
+			this.#ownedDriver?.close()
+			throw error
+		}
 	}
 
-	#check(signal?: AbortSignal) {
+	/** Drain complete store operations before closing any resources created by this adapter. */
+	close(): Promise<void> {
+		if (!this.#closing) {
+			if (this.#active) {
+				this.#drain = Promise.withResolvers<void>()
+			}
+			this.#closing = this.#finish()
+		}
+		return this.#closing
+	}
+
+	async #finish() {
+		await this.#drain?.promise
+		try {
+			await this.#ownedClient?.close()
+		} finally {
+			this.#ownedDriver?.close()
+		}
+	}
+
+	[Symbol.asyncDispose](): Promise<void> {
+		return this.close()
+	}
+
+	// A single request can span multiple session leases, from DescribeTable through DML.
+	#begin(signal?: AbortSignal) {
+		if (this.#closing) {
+			throw new Error('YDBVector is closed')
+		}
 		signal?.throwIfAborted()
 		if (inQueryScope(this.#client)) {
 			throw new Error('Use YDBVector outside SQL callbacks')
 		}
+		this.#active++
+		return this.#lease
 	}
 
 	#groupLimit() {
@@ -175,7 +290,7 @@ export class YDBVector extends MastraVector {
 	}
 
 	override async createIndex(request: Create) {
-		this.#check(request.signal)
+		using _ = this.#begin(request.signal)
 		options(request, ['dimension', 'metric', 'metadataFields'])
 		let { indexName, dimension, metric = 'cosine', signal } = request
 		if (request.metadataFields !== undefined && !Array.isArray(request.metadataFields)) {
@@ -202,12 +317,12 @@ export class YDBVector extends MastraVector {
 	}
 
 	override async listIndexes(signal?: AbortSignal) {
-		this.#check(signal)
-		return this.#tables.list(signal)
+		using _ = this.#begin(signal)
+		return await this.#tables.list(signal)
 	}
 
 	override async describeIndex(request: DescribeIndexParams & Request): Promise<IndexStats> {
-		this.#check(request.signal)
+		using _ = this.#begin(request.signal)
 		options(request, [])
 		let { indexName, signal } = request
 		let spec = await this.#tables.read(indexName, signal)
@@ -220,7 +335,7 @@ export class YDBVector extends MastraVector {
 	}
 
 	override async deleteIndex(request: DeleteIndexParams & Request) {
-		this.#check(request.signal)
+		using _ = this.#begin(request.signal)
 		options(request, [])
 		if (this.disableInit || process.env['MASTRA_DISABLE_STORAGE_INIT'] === 'true') {
 			unsupported('Schema management is disabled')
@@ -229,7 +344,7 @@ export class YDBVector extends MastraVector {
 	}
 
 	override async upsert(request: UpsertVectorParams & Request) {
-		this.#check(request.signal)
+		using _ = this.#begin(request.signal)
 		options(request, ['vectors', 'ids', 'metadata', 'deleteFilter'])
 		let { indexName, vectors, metadata, ids, deleteFilter, signal } = request
 		validateUpsertInput('YDB', vectors, metadata, ids)
@@ -281,7 +396,7 @@ export class YDBVector extends MastraVector {
 	}
 
 	override async query(request: Query): Promise<QueryResult[]> {
-		this.#check(request.signal)
+		using _ = this.#begin(request.signal)
 		options(request, ['queryVector', 'topK', 'filter', 'includeVector', 'minScore'])
 		let {
 			indexName,
@@ -339,7 +454,7 @@ export class YDBVector extends MastraVector {
 	}
 
 	override async updateVector(request: UpdateVectorParams & Request) {
-		this.#check(request.signal)
+		using _ = this.#begin(request.signal)
 		options(request, ['id', 'update'])
 		let { indexName, id, signal } = request
 		let { update } = request
@@ -376,7 +491,7 @@ export class YDBVector extends MastraVector {
 	}
 
 	override async deleteVectors(request: DeleteVectorsParams & Request) {
-		this.#check(request.signal)
+		using _ = this.#begin(request.signal)
 		options(request, ['ids', 'filter'])
 		let { indexName, filter, ids, signal } = request
 		if ((ids === undefined) === (filter === undefined)) {

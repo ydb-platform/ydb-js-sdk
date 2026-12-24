@@ -42,9 +42,9 @@ npm install && npm start
 
 ### [mastra/](./mastra/)
 
-[Vector storage](./mastra/src/vector.ts) uses an existing QueryClient. The [agent tool](./mastra/src/tool.ts) shares a SQL pool with application queries. Both examples create and remove temporary YDB tables without calling an external model.
+[Vector storage](./mastra/src/vector.ts) takes a connection string. The [agent tool](./mastra/src/tool.ts) uses an existing Driver. Both examples create and remove temporary YDB tables without calling an external model.
 
-[Векторное хранилище](./mastra/src/vector.ts) принимает готовый QueryClient. [Инструмент агента](./mastra/src/tool.ts) использует общий пул с SQL-запросами приложения. Оба примера создают и удаляют временные таблицы YDB. Внешняя модель не нужна.
+[Векторное хранилище](./mastra/src/vector.ts) принимает строку подключения. [Инструмент агента](./mastra/src/tool.ts) использует готовый Driver. Оба примера создают и удаляют временные таблицы YDB. Внешняя модель не нужна.
 
 ```bash
 npm run build -- --filter=@ydbjs/examples-mastra...

@@ -3,14 +3,12 @@ import { randomUUID } from 'node:crypto'
 
 import { Driver } from '@ydbjs/core'
 import { YDBVector, createYDBSearchTool } from '@ydbjs/mastra'
-import { query } from '@ydbjs/query'
 
 let connectionString = process.env['YDB_CONNECTION_STRING']
 assert(connectionString, 'Set YDB_CONNECTION_STRING to a test database with schema write access.')
 
 using driver = new Driver(connectionString)
-await using sql = query(driver, { poolOptions: { maxSize: 1 } })
-let store = new YDBVector({ id: 'support', sql })
+await using store = new YDBVector({ id: 'support', driver })
 let indexName = 'articles_' + randomUUID()
 let signal = AbortSignal.timeout(60_000)
 
@@ -35,11 +33,8 @@ try {
 		signal,
 	})
 
-	let table = sql.identifier(store.tableName(indexName))
-	let [counts] = await sql<[{ total: bigint }]>`SELECT COUNT(*) AS total FROM ${table}`.signal(
-		signal
-	)
-	assert.equal(counts[0]?.total, 3n)
+	let stats = await store.describeIndex({ indexName, signal })
+	assert.equal(stats.count, 3)
 
 	let tool = createYDBSearchTool({
 		id: 'search-guides',
