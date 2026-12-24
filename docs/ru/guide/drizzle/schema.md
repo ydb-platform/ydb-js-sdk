@@ -13,7 +13,7 @@ title: Drizzle Adapter — Схема данных
 ```ts
 import { integer, text, ydbTable } from '@ydbjs/drizzle-adapter/schema'
 
-export const users = ydbTable('users', {
+export let users = ydbTable('users', {
   id: integer('id').primaryKey(),
   name: text('name').notNull(),
 })
@@ -28,13 +28,15 @@ export const users = ydbTable('users', {
 ```ts
 import { integer, primaryKey, ydbTable } from '@ydbjs/drizzle-adapter/schema'
 
-export const memberships = ydbTable(
+export let memberships = ydbTable(
   'memberships',
   {
     userId: integer('user_id').notNull(),
     orgId: integer('org_id').notNull(),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.orgId] })]
+  (table) => {
+    return [primaryKey(table.userId, table.orgId)]
+  }
 )
 ```
 
@@ -45,11 +47,11 @@ export const memberships = ydbTable(
 ```ts
 import { ydbTableCreator } from '@ydbjs/drizzle-adapter/schema'
 
-const appTable = ydbTableCreator((name) => `myapp/${name}`)
-
-export const users = appTable('users', {
-  /* ... */
+let appTable = ydbTableCreator((name) => {
+  return `myapp/${name}`
 })
+
+export let users = appTable('users', {/* ... */})
 ```
 
 ## Типы данных
@@ -108,7 +110,7 @@ import { bigint, bytes, json, text, timestamp, ydbTable } from '@ydbjs/drizzle-a
 
 type Profile = { timezone: string; flags: string[] }
 
-export const profiles = ydbTable('profiles', {
+export let profiles = ydbTable('profiles', {
   id: bigint('id').primaryKey(),
   displayName: text('display_name').notNull(),
   avatar: bytes('avatar'),
@@ -141,13 +143,15 @@ id: integer('id').primaryKey()
 ```ts
 import { integer, primaryKey, ydbTable } from '@ydbjs/drizzle-adapter/schema'
 
-export const details = ydbTable(
+export let details = ydbTable(
   'details',
   {
     orderId: integer('order_id').notNull(),
     lineNum: integer('line_num').notNull(),
   },
-  (table) => [primaryKey({ columns: [table.orderId, table.lineNum] })]
+  (table) => {
+    return [primaryKey(table.orderId, table.lineNum)]
+  }
 )
 ```
 
@@ -156,12 +160,16 @@ export const details = ydbTable(
 Вторичные индексы в YDB хранятся как отдельные внутренние таблицы.
 
 ```ts
-import { index, uniqueIndex, ydbTable } from '@ydbjs/drizzle-adapter/schema'
+import { index, integer, text, uniqueIndex, ydbTable } from '@ydbjs/drizzle-adapter/schema'
 
-export const users = ydbTable(
+export let users = ydbTable(
   'users',
   {
-    /* ... */
+    id: integer('id').primaryKey(),
+    tenantId: integer('tenant_id').notNull(),
+    email: text('email').notNull(),
+    name: text('name'),
+    login: text('login').notNull(),
   },
   (table) => [
     index('users_tenant_idx').on(table.tenantId),
@@ -182,7 +190,7 @@ YDB поддерживает специализированные индексы
 ```ts
 import { bytes, integer, vectorIndex, ydbTable } from '@ydbjs/drizzle-adapter/schema'
 
-export const embeddings = ydbTable(
+export let embeddings = ydbTable(
   'embeddings',
   {
     id: integer('id').primaryKey(),

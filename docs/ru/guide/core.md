@@ -131,7 +131,6 @@ import * as fs from 'node:fs'
 const driver = new Driver('grpcs://ydb.example.com:2135/your-db', {
   secureOptions: {
     ca: fs.readFileSync('/etc/ssl/custom/ca.pem'),
-    servername: 'ydb.example.com', // SNI, если нужно
   },
 })
 await driver.ready()

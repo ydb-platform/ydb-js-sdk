@@ -158,20 +158,18 @@ A gauge of "alive channels" can be reconstructed from the delta between `connect
 ```ts
 import { channel, tracingChannel } from 'node:diagnostics_channel'
 
-channel('ydb:driver.ready').subscribe((msg) => {
-  console.log('driver ready', msg)
+channel('ydb:driver.ready').subscribe((message) => {
+  let { driver } = message as { driver: { database: string } }
+  console.log('Driver ready', driver.database)
 })
 
-tracingChannel('tracing:ydb:driver.discovery').subscribe({
-  start(ctx) {
-    // ctx.driver.database === '/local'
-  },
-  asyncEnd(ctx) {
-    // discovery round succeeded
-  },
-  error(ctx) {
-    // ctx.error is the failure
-  },
+let discovery = tracingChannel('tracing:ydb:driver.discovery')
+discovery.asyncEnd.subscribe((message) => {
+  let ctx = message as { driver: { database: string } }
+  console.log('Discovery completed', {
+    database: ctx.driver.database,
+    failed: Object.hasOwn(ctx, 'error'),
+  })
 })
 ```
 
@@ -180,9 +178,10 @@ tracingChannel('tracing:ydb:driver.discovery').subscribe({
 Node.js runs diagnostics subscribers synchronously. An exception thrown by a subscriber triggers an `uncaughtException` and can terminate the process. Catch errors inside the subscriber. [Node.js diagnostics_channel](https://nodejs.org/api/diagnostics_channel.html#channelsubscribeonmessage)
 
 ```ts
-channel('ydb:driver.ready').subscribe((msg) => {
+channel('ydb:driver.ready').subscribe((message) => {
   try {
-    metrics.driverReady.add(1, { database: msg.driver.database })
+    let { driver } = message as { driver: { database: string } }
+    metrics.driverReady.add(1, { database: driver.database })
   } catch (err) {
     // Never let a metrics failure escape — log it locally and move on.
     console.error('telemetry subscriber failed', err)
