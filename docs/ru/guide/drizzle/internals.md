@@ -23,21 +23,21 @@ import { Driver } from '@ydbjs/core'
 import { YdbDriver } from '@ydbjs/drizzle-adapter'
 
 // 1. Из строки подключения
-let fromString = new YdbDriver('grpc://localhost:2136/local')
+await using fromString = new YdbDriver('grpc://localhost:2136/local')
 
 // 2. Из существующего экземпляра Driver SDK
 using sdkDriver = new Driver('grpc://localhost:2136/local')
-let driver = new YdbDriver(sdkDriver)
+await using driver = new YdbDriver(sdkDriver)
 ```
 
-Вызов `driver.close()` освобождает пул и драйвер, созданные адаптером. Если передать `new YdbDriver(client)` существующий `QueryClient`, и пулом, и драйвером продолжает управлять приложение.
+Вызов `await driver.close()` освобождает пул и драйвер, созданные адаптером. Если передать `new YdbDriver(client)` существующий `QueryClient`, и пулом, и драйвером продолжает управлять приложение.
 
 ### Основные методы
 
 - `await driver.ready(signal?)`: Проверяет готовность драйвера и наличие соединения.
 - `await driver.execute(yql, params, method, options?)`: Низкоуровневое выполнение YQL.
 - `await driver.transaction(callback, config?)`: Низкоуровневое выполнение транзакции.
-- `driver.close()`: Освобождает ресурсы драйвера. Синхронный; возвращает `void`.
+- `await driver.close()`: Ждёт завершения запросов в собственном пуле, затем закрывает созданный адаптером драйвер. Переданные приложением ресурсы остаются открытыми.
 
 ## YdbSession
 

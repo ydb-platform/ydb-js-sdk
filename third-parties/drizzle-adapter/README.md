@@ -19,7 +19,7 @@ The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.tea
 ## Installation
 
 ```sh
-npm install @ydbjs/drizzle-adapter@alpha drizzle-orm@^0.45.2
+npm install @ydbjs/drizzle-adapter@alpha @ydbjs/core@alpha @ydbjs/query@alpha drizzle-orm@^0.45.2
 ```
 
 Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1` and `drizzle-orm@^0.45.2`.
@@ -35,11 +35,11 @@ Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1` and `drizzle-orm@^0.45.2`.
   | `@ydbjs/drizzle-adapter/sql`      | YQL expression helpers (hash UDFs, `currentUtc*`, `random*`, `unwrap`, `maxOf`/`minOf`, `Knn::*`, set operators, pragmas, scripts) |
   | `@ydbjs/drizzle-adapter/migrator` | `migrate()` plus `build*Sql` DDL builders and migration types                                                                      |
 
-- `drizzle(connectionString, { schema })` or `drizzle({ connectionString, schema })` creates a driver and a session pool. Call `db.$client.close()` to release both.
-- `drizzle(driver, { schema })` borrows the SDK `Driver`. Call `db.$client.close()` to release the adapter's pool before closing your driver.
+- `drizzle(connectionString, { schema })` or `drizzle({ connectionString, schema })` creates a driver and a session pool. Call `await db.$client.close()` to release both.
+- `drizzle(driver, { schema })` borrows the SDK `Driver`. Call `await db.$client.close()` to release the adapter's pool before closing your driver.
 - `drizzle(client, { schema })` borrows a `QueryClient` from `@ydbjs/query`. Its owner closes the pool and driver. To share the same pool with tagged queries, pass the client to `query(client)` too.
 - The native Drizzle driver reads parameter types and values on each attempt. Changes to a buffer, a typed value, or the parameter array between attempts affect the retried request. To repeat identical inputs, keep those inputs unchanged until the operation finishes. If you call `QueryClient.retrySession()` directly, each attempt uses the parameters your callback supplies to `session.execute()`.
-- `db.transaction(async (tx) => ...)` retries the whole callback when the SDK can replay it. The callback constructs its statements and parameter values again on each attempt. Statements on `tx` and on the same `db` inside the callback use that transaction. To group Drizzle statements in a transaction, use this callback. A tagged client's `sql.do()` and `sql.begin()` scopes apply only to tagged queries.
+- `db.transaction(async (tx) => ...)` retries the whole callback when the SDK can replay it. The callback constructs its statements and parameter values again on each attempt. Statements on `tx` and on the same `db` inside the callback use that transaction. To group Drizzle statements in a transaction, use this callback. Starting an independent Drizzle operation inside `sql.do()` or `sql.begin()` on the same pool fails before acquiring a second session.
 - Generated YQL uses the `NULL` literal for JavaScript `null` and binds other parameter values separately from the query text. For a prebuilt query with positional parameters, declare a bare null explicitly, for example `db.execute({ sql: 'DECLARE $p0 AS Null; SELECT $p0 AS value', params: [null] })`.
 - **Result records**: mapped rows and nested selection groups use `Object.create(null)`. Selected names such as `__proto__` and `constructor` are ordinary own properties. Use `Object.hasOwn(row, name)` to check field presence; records do not inherit object methods.
 - **Migrations**: `migrate()` records every applied migration in a YDB table; with `migrationLock` enabled, parallel deploy jobs coordinate through a lock table instead of racing.
@@ -99,7 +99,7 @@ try {
     .prepare()
     .get()
 } finally {
-  db.$client.close()
+  await db.$client.close()
 }
 ```
 

@@ -61,14 +61,16 @@
 	},
 	"dependencies": {
 		"@ydbjs/api": "^7.0.0-alpha.0",
-		"@ydbjs/core": "~7.0.0-alpha.0",
-		"@ydbjs/query": "^7.0.0-alpha.0",
 		"@ydbjs/value": "^7.0.0-alpha.0"
 	},
 	"peerDependencies": {
+		"@ydbjs/core": "~7.0.0-alpha.0",
+		"@ydbjs/query": "^7.0.0-alpha.0",
 		"drizzle-orm": "^0.45.2"
 	},
 	"devDependencies": {
+		"@ydbjs/core": "~7.0.0-alpha.0",
+		"@ydbjs/query": "^7.0.0-alpha.0",
 		"drizzle-orm": "^0.45.4"
 	},
 	"engines": {

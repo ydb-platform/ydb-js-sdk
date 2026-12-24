@@ -573,6 +573,7 @@ export class QueryClient implements AsyncDisposable, Disposable {
 	#driver: Driver
 	#pool: SessionPool
 	#destroyed = new AbortController()
+	#transactions = new WeakSet<Transaction>()
 
 	constructor(driver: Driver, options: QueryClientOptions = {}) {
 		if (options === null || typeof options !== 'object' || Array.isArray(options))
@@ -632,6 +633,11 @@ export class QueryClient implements AsyncDisposable, Disposable {
 				Promise.resolve(caller(executorScope(attempt), attempt.signal))
 			)
 		)
+	}
+
+	/** Checks which client issued the transaction, even after its attempt ends. */
+	ownsTransaction(transaction: Transaction): boolean {
+		return this.#transactions.has(transaction)
 	}
 
 	retryTransaction<T>(
@@ -716,9 +722,11 @@ export class QueryClient implements AsyncDisposable, Disposable {
 					let result: T | undefined
 					try {
 						attempt.check()
+						let transaction = transactionScope(attempt, summary)
+						this.#transactions.add(transaction)
 						result = await abortable(
 							attempt.cancellationSignal,
-							Promise.resolve(caller(transactionScope(attempt, summary), signal))
+							Promise.resolve(caller(transaction, signal))
 						)
 						attempt.assertConsumed()
 						attempt.check()

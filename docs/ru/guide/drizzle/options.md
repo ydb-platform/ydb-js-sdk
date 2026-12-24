@@ -28,7 +28,7 @@ let db = createDrizzle({
 
 - `createDrizzle(driver, config?)` создаёт пул сессий поверх переданного `Driver`.
 - `createDrizzle(client, config?)` использует пул переданного `QueryClient`.
-- `createDrizzle(connectionString, config?)` создаёт драйвер и пул. Можно также передать один объект `{ connectionString, schema, logger, casing }`.
+- `createDrizzle(connectionString, config?)` создаёт драйвер и пул. Можно также передать один объект `{ connectionString, driverOptions, schema, logger, casing }`.
 - `drizzle(...)`: алиас для `createDrizzle(...)`.
 
 ## Методы базы данных
@@ -39,7 +39,7 @@ let db = createDrizzle({
 - `values(query)`: возвращает строки в виде массивов значений.
 - `transaction(callback, config?)`: выполняет callback внутри транзакции YDB.
 - `$count(source, filters?)`: вспомогательный метод для эффективного подсчета строк.
-- `$client`: адаптер `YdbDriver`; используйте `ready()` и `close()` для управления жизненным циклом.
+- `$client`: адаптер `YdbDriver`; используйте `await db.$client.ready()` и `await db.$client.close()` для управления жизненным циклом.
 
 Опции транзакции:
 

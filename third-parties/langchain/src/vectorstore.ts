@@ -1,9 +1,16 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Abortable } from 'node:events'
 import { abortable, linkSignals } from '@ydbjs/abortable'
-import { Driver, type DriverOptions, kRegisterLibrary } from '@ydbjs/core'
+import { kRegisterLibrary } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
-import { QueryClient, identifier } from '@ydbjs/query'
+import { type QueryClient, identifier } from '@ydbjs/query'
+import {
+	type QueryClientHandle,
+	type QueryClientSource,
+	QueryClientSourceError,
+	acquireQueryClient,
+	inQueryScope,
+} from '@ydbjs/query/interop'
 import { Uint64 } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 import type { Callbacks } from '@langchain/core/callbacks/manager'
@@ -161,36 +168,8 @@ export type YDBVectorStoreIndexOptions =
 			indexTreeSearchTopSize?: number
 	  }
 
-/**
- * Supply a shared QueryClient, an existing Driver, or a connection string.
- * The store closes only the client and driver it creates.
- */
-export type YDBVectorStoreDriverOptions =
-	| {
-			/** Borrow an existing QueryClient and its session pool. */
-			queryClient: QueryClient
-			driver?: never
-			connectionString?: never
-			driverOptions?: never
-	  }
-	| {
-			/** A ready-to-use Driver instance from `@ydbjs/core`. */
-			driver: Driver
-			queryClient?: never
-			connectionString?: never
-			driverOptions?: never
-	  }
-	| {
-			/**
-			 * YDB connection string, e.g. `"grpc://localhost:2136/local"`.
-			 * The store creates a Driver internally; `await store.close()` to release it.
-			 */
-			connectionString: string
-			/** Additional Driver options (auth, TLS, …). */
-			driverOptions?: DriverOptions
-			queryClient?: never
-			driver?: never
-	  }
+/** The store closes only the query client and driver it creates. */
+export type YDBVectorStoreDriverOptions = QueryClientSource
 
 export type YDBVectorStoreConfig = YDBVectorStoreBaseConfig &
 	YDBVectorStoreIndexOptions &
@@ -403,9 +382,7 @@ class YDBVectorStoreRetriever<T extends YDBVectorStore> extends VectorStoreRetri
 export class YDBVectorStore extends VectorStore {
 	declare FilterType: YDBFilter
 
-	#client: QueryClient
-	#ownsClient: boolean
-	#ownedDriver?: Driver
+	#handle: QueryClientHandle
 	#initialization: TableInitialization | undefined
 	#pendingDrop: Promise<void> | undefined
 
@@ -466,38 +443,17 @@ export class YDBVectorStore extends VectorStore {
 
 		this.#dropExistingTable = config.dropExistingTable ?? false
 
-		let { queryClient, driver, connectionString, driverOptions } = config
-		if (
-			[queryClient, driver, connectionString].filter((source) => {
-				return source !== undefined
-			}).length !== 1
-		) {
-			throw new YDBVectorStoreConfigError(
-				'Provide exactly one of queryClient, driver, or connectionString.'
-			)
-		}
-
-		if (driverOptions !== undefined && connectionString === undefined) {
-			throw new YDBVectorStoreConfigError('driverOptions requires a connectionString.')
-		}
-
-		this.#ownsClient = queryClient === undefined
-
-		if (queryClient) {
-			this.#client = queryClient
-		} else if (driver) {
-			this.#client = new QueryClient(driver)
-		} else if (typeof connectionString === 'string' && connectionString.trim()) {
-			this.#ownedDriver = new Driver(connectionString, driverOptions)
-			this.#client = new QueryClient(this.#ownedDriver)
-		} else {
-			throw new YDBVectorStoreConfigError(
-				'Provide a queryClient, driver, or a non-empty connectionString.'
-			)
+		try {
+			this.#handle = acquireQueryClient(config)
+		} catch (error) {
+			if (error instanceof QueryClientSourceError) {
+				throw new YDBVectorStoreConfigError(error.message)
+			}
+			throw error
 		}
 
 		// A borrowed driver can be from a different installed copy of core.
-		this.#client.driver[kRegisterLibrary]?.('@ydbjs/langchain', pkg.version)
+		this.#handle.client.driver[kRegisterLibrary]?.('@ydbjs/langchain', pkg.version)
 	}
 
 	// Similarity strategies sort highest-first; distance strategies lowest-first.
@@ -523,15 +479,21 @@ export class YDBVectorStore extends VectorStore {
 	#run<T>(options: Abortable, action: (operation: Abortable) => Promise<T>): Promise<T> {
 		this.#assertOpen()
 
-		if (this.#client.closed) {
-			this.#client.signal?.throwIfAborted()
+		let { client } = this.#handle
+		if (inQueryScope(client)) {
+			throw new YDBVectorStoreOperationError(
+				'Use YDBVectorStore outside SQL callbacks on the same client.'
+			)
+		}
+		if (client.closed) {
+			client.signal.throwIfAborted()
 			throw new YDBVectorStoreOperationError('Query client is closed.')
 		}
 
 		let context = retrieverContext.getStore()
 		let inheritedSignal = context?.store === this ? context.signal : undefined
 		return this.#track(async () => {
-			using linked = linkSignals(this.#client.signal, inheritedSignal, options.signal)
+			using linked = linkSignals(client.signal, inheritedSignal, options.signal)
 			linked.signal.throwIfAborted()
 			return await action({ signal: linked.signal })
 		})
@@ -594,14 +556,14 @@ export class YDBVectorStore extends VectorStore {
 	async #runInit(operation: Abortable): Promise<void> {
 		let { id, document, embedding, metadata } = this.#columnMap
 		if (this.#dropExistingTable) {
-			await this.#client.retrySession(operation, (session) => {
+			await this.#handle.client.retrySession(operation, (session) => {
 				return session.execute(`DROP TABLE IF EXISTS ${this.#table}`)
 			})
 
 			this.#dropExistingTable = false
 		}
 
-		await this.#client.retrySession(operation, (session) => {
+		await this.#handle.client.retrySession(operation, (session) => {
 			return session.execute(`CREATE TABLE IF NOT EXISTS ${this.#table} (
 				${id} Utf8,
 				${document} Utf8,
@@ -706,7 +668,7 @@ export class YDBVectorStore extends VectorStore {
 		let text = `UPSERT INTO ${this.#table} (${id}, ${document}, ${embedding}, ${metadata})
 			SELECT id, document, embedding, CAST(metadata AS Json) FROM AS_TABLE($batch)`
 
-		await this.#client.retrySession(operation, (session) => {
+		await this.#handle.client.retrySession(operation, (session) => {
 			return session.execute(text, { batch })
 		})
 	}
@@ -852,7 +814,7 @@ export class YDBVectorStore extends VectorStore {
 
 		await this.#ensureTable(operation)
 
-		let { resultSets } = await this.#client.retrySession(
+		let { resultSets } = await this.#handle.client.retrySession(
 			{ ...operation, idempotent: true },
 			(session) => {
 				let parameters: Record<string, Uint64 | Float32Vector | string> = {
@@ -909,14 +871,14 @@ export class YDBVectorStore extends VectorStore {
 			if (params.deleteAll === true) {
 				await this.#ensureTable(operation)
 
-				await this.#client.retrySession(operation, (session) => {
+				await this.#handle.client.retrySession(operation, (session) => {
 					return session.execute(`DELETE FROM ${this.#table}`)
 				})
 			} else if (params.ids && params.ids.length > 0) {
 				let ids = params.ids.slice()
 				await this.#ensureTable(operation)
 
-				await this.#client.retrySession(operation, (session) => {
+				await this.#handle.client.retrySession(operation, (session) => {
 					return session.execute(
 						`DELETE FROM ${this.#table} WHERE ${this.#columnMap.id} IN $ids`,
 						{
@@ -946,7 +908,7 @@ export class YDBVectorStore extends VectorStore {
 			).then(() => {
 				operation.signal?.throwIfAborted()
 				dispatched = true
-				return this.#client.retrySession(operation, async (session) => {
+				return this.#handle.client.retrySession(operation, async (session) => {
 					await session.execute(`DROP TABLE IF EXISTS ${this.#table}`)
 				})
 			})
@@ -990,7 +952,7 @@ export class YDBVectorStore extends VectorStore {
 			await this.#ensureTable(operation)
 
 			let index = this.#indexConfig
-			await this.#client.retrySession(operation, (session) => {
+			await this.#handle.client.retrySession(operation, (session) => {
 				return session.execute(`ALTER TABLE ${this.#table}
 				ADD INDEX ${index.name}
 				GLOBAL USING vector_kmeans_tree
@@ -1017,13 +979,7 @@ export class YDBVectorStore extends VectorStore {
 			await this.#drain.promise
 		}
 
-		if (this.#ownsClient) {
-			try {
-				await this.#client.close()
-			} finally {
-				this.#ownedDriver?.close()
-			}
-		}
+		await this.#handle.close()
 	}
 
 	override asRetriever(

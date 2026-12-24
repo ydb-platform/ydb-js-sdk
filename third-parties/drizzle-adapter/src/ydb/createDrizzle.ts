@@ -45,21 +45,24 @@ export function createDrizzle<T extends YdbSchemaDefinition = YdbSchemaWithoutTa
 	source: Source | YdbDrizzleOptions<T>,
 	config?: YdbDrizzleConfig<T>
 ): YdbDrizzleDatabase<T> {
-	let client = new YdbDriver(source)
-	try {
-		let options = typeof source === 'object' && 'connectionString' in source ? source : config
-		return Object.assign(createDatabase(client, options), { $client: client })
-	} catch (error) {
-		client.close()
-		throw error
-	}
+	let options =
+		source && typeof source === 'object' && 'connectionString' in source ? source : config
+	return buildDatabase(options, () => new YdbDriver(source))
 }
 
 export let drizzle = createDrizzle
 
-export function createDatabase<
-	TSchemaDefinition extends YdbSchemaDefinition = YdbSchemaWithoutTables,
->(executor: YdbExecutor, config: YdbDrizzleConfig<TSchemaDefinition> = {}) {
+export function createDatabase<T extends YdbSchemaDefinition = YdbSchemaWithoutTables>(
+	executor: YdbExecutor,
+	config?: YdbDrizzleConfig<T>
+) {
+	return buildDatabase(config, () => executor)
+}
+
+function buildDatabase<TSchemaDefinition extends YdbSchemaDefinition, E extends YdbExecutor>(
+	config: YdbDrizzleConfig<TSchemaDefinition> = {},
+	connect: () => E
+) {
 	let dialect = new YdbDialect(config.casing === undefined ? {} : { casing: config.casing })
 
 	let logger = config.logger === true ? new DefaultLogger() : config.logger
@@ -77,6 +80,10 @@ export function createDatabase<
 		}
 	}
 
+	// Read the application configuration before acquiring a pool that needs async cleanup.
+	let executor = connect()
 	let session = new YdbSession(executor, dialect, logger ? { logger } : {})
-	return new YdbDatabase<TSchemaDefinition>(dialect, session, schema)
+	return Object.assign(new YdbDatabase<TSchemaDefinition>(dialect, session, schema), {
+		$client: executor,
+	})
 }

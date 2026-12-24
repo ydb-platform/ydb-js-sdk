@@ -54,7 +54,7 @@ try {
     .prepare()
     .get()
 } finally {
-  db.$client.close()
+  await db.$client.close()
 }
 ```
 

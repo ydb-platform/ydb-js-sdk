@@ -37,6 +37,10 @@
 		".": {
 			"development": "./src/index.ts",
 			"default": "./dist/index.js"
+		},
+		"./interop": {
+			"development": "./src/interop.ts",
+			"default": "./dist/interop.js"
 		}
 	},
 	"publishConfig": {
