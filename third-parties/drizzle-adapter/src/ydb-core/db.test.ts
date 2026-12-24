@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest'
 import { eq, sql as yql } from 'drizzle-orm'
-import { drizzle } from '../index.ts'
 import { integer, primaryKey, text, ydbTable } from '../schema.ts'
 import { YdbDeleteBuilder, YdbInsertBuilder } from '../ydb-core/query-builders/index.ts'
 import { dialect, session, users } from '../../tests/helpers/unit-basic.ts'
+import { createDatabase } from '../ydb/createDrizzle.ts'
 
 test('builds CTE-backed select queries via $with/with', () => {
-	let db = drizzle({
+	let db = createDatabase({
 		async execute() {
 			return { rows: [] }
 		},
@@ -31,7 +31,7 @@ test('builds CTE-backed select queries via $with/with', () => {
 
 test('embeds $count subquery and resolves numeric results', async () => {
 	let queries: string[] = []
-	let db = drizzle({
+	let db = createDatabase({
 		async execute(query) {
 			queries.push(query)
 			return { rows: [[5]] }
@@ -97,7 +97,7 @@ test('supports partial target columns for insert select', () => {
 
 test('supports partial target columns for upsert and replace select', () => {
 	let upsertQuery = dialect.sqlToQuery(
-		drizzle({
+		createDatabase({
 			async execute() {
 				return { rows: [] }
 			},
@@ -114,7 +114,7 @@ test('supports partial target columns for upsert and replace select', () => {
 			.getSQL()
 	)
 	let replaceQuery = dialect.sqlToQuery(
-		drizzle({
+		createDatabase({
 			async execute() {
 				return { rows: [] }
 			},
@@ -215,7 +215,7 @@ test('onDuplicateKeyUpdate supports table-level primary keys', () => {
 })
 
 test('db exposes native upsert and replace builders', () => {
-	let db = drizzle({
+	let db = createDatabase({
 		async execute() {
 			return { rows: [] }
 		},
@@ -230,7 +230,7 @@ test('db exposes native upsert and replace builders', () => {
 })
 
 test('db exposes native batch mutation builders', () => {
-	let db = drizzle({
+	let db = createDatabase({
 		async execute() {
 			return { rows: [] }
 		},
@@ -263,7 +263,7 @@ test('generates delete using sql', () => {
 })
 
 test('session.batch() executes builders sequentially and returns mapped results', async () => {
-	let db = drizzle({
+	let db = createDatabase({
 		async execute(query, _params, _method, options) {
 			if (query.startsWith('insert into `users`')) {
 				return { rows: [] }

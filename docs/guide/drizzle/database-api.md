@@ -14,13 +14,13 @@ The `createDrizzle` function (aliased as `drizzle`) is the entry point for creat
 
 ### Configuration Methods
 
-- `createDrizzle(options)` creates a database from a connection string or an existing client.
-- `createDrizzle(callback, config?)` creates a database from a custom execution callback (useful for Remote/Proxy setups).
+- `createDrizzle(driver, config?)` creates a session pool on the supplied `Driver`.
+- `createDrizzle(client, config?)` shares the supplied `QueryClient` and its session pool.
+- `createDrizzle(connectionString, config?)` creates a driver and a pool. You can also pass a single options object `{ connectionString, schema, logger, casing }`.
 
 ### Options
 
 - `connectionString`: YDB connection string (e.g., `grpc://localhost:2136/local`). The adapter automatically creates and manages a `Driver` instance.
-- Pass a shared `QueryClient` from `@ydbjs/query` or a custom `YdbExecutor` or `YdbTransactionalExecutor` as `client`.
 - `schema`: table and relations object for typed Relational Query API (`db.query.*`).
 - `logger`: `true` for default logger, `false` to disable, or a custom Drizzle `Logger`.
 - `casing`: Drizzle casing mode (`'snake_case'` or `'camelCase'`) passed to the dialect.
@@ -39,14 +39,14 @@ const db = createDrizzle({
 
 ### Lifecycle Management
 
-A connection string gives the adapter ownership of both the driver and the session pool. `new YdbDriver(driver)` owns only the pool. Call `db.$client.close?.()` to release adapter-owned resources. The owner of a shared `QueryClient` closes it.
+A connection string gives the adapter ownership of both the driver and the session pool. `drizzle(driver)` owns only the pool. Call `db.$client.close()` to release adapter-owned resources. The owner of a shared `QueryClient` closes it.
 
 ```ts
-await db.$client.ready?.()
+await db.$client.ready()
 
 // ... application logic ...
 
-db.$client.close?.()
+db.$client.close()
 ```
 
 ## Execution Methods

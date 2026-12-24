@@ -11,9 +11,9 @@ This page lists the primary public exports of `@ydbjs/drizzle-adapter`.
 Root runtime names:
 
 - `createDrizzle(input, config?)` and `drizzle(input, config?)` create the database object.
-- `YdbDriver` is the default executor backed by `@ydbjs/core` and `@ydbjs/query`.
+- `YdbDriver` is the native adapter backed by `@ydbjs/core` and `@ydbjs/query`.
 - Error classes: `YdbQueryExecutionError` (base class for all query errors), `YdbUniqueConstraintViolationError`, `YdbAuthenticationError`, `YdbCancelledQueryError`, `YdbTimeoutQueryError`, `YdbUnavailableQueryError`, `YdbOverloadedQueryError`, and `YdbRetryableQueryError`.
-- Type exports cover `YdbDrizzleDatabase`, `YdbDrizzleOptions`, `YdbExecutor`, `YdbTransactionalExecutor`, and transaction configuration.
+- Type exports cover `YdbDrizzleDatabase`, `YdbDrizzleOptions`, `YdbDrizzleConfig`, and transaction configuration.
 
 Implementation classes such as the dialect, session, transaction, and concrete builders are intentionally not root runtime exports. The stable runtime surface is the database object returned by `createDrizzle()`.
 

@@ -5,7 +5,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { Type_PrimitiveTypeId as TypeId } from '@ydbjs/api/value'
 import { kRegisterLibrary } from '@ydbjs/core'
-import { QueryClient } from '@ydbjs/query'
+import { QueryClient, query } from '@ydbjs/query'
 import { Uint16 } from '@ydbjs/value/primitive'
 import { YdbDriver, YdbRetryableQueryError, drizzle } from '../index.ts'
 import {
@@ -19,7 +19,7 @@ test('closes the owned pool and registers borrowed drivers and clients', async (
 	using server = await startClientServer()
 	let ready = vi.spyOn(server.driver, 'ready')
 	let register = vi.spyOn(server.driver, kRegisterLibrary)
-	let adapter = new YdbDriver(server.driver)
+	let adapter = drizzle(server.driver).$client
 
 	await adapter.ready(tc.signal)
 	adapter.close()
@@ -28,9 +28,9 @@ test('closes the owned pool and registers borrowed drivers and clients', async (
 	expect(adapter.client.closed).toBe(true)
 
 	await using client = new QueryClient(server.driver)
-	let db = drizzle({ client })
+	let db = drizzle(client)
 
-	await db.$client.close?.()
+	db.$client.close()
 	let result = await client.retrySession({ signal: tc.signal }, (session) => {
 		return session.execute('SELECT 1')
 	})
@@ -315,23 +315,21 @@ test('rejects multi-result-set responses', async () => {
 	await assert.rejects(driver.execute('select 1; select 2', [], 'execute'), /2 result sets/)
 })
 
-test('creates an executor from a remote callback', async () => {
-	let calls: Array<{ sql: string; params: unknown[]; method: string; options: unknown }> = []
-	let executor = YdbDriver.fromCallback(async (query, params, method, options) => {
-		calls.push({ sql: query, params, method, options })
-
-		return { rows: [{ ok: true }] }
-	})
-
-	let result = await executor.execute('select 1', [1], 'execute', { arrayMode: true })
-
-	assert.deepEqual(result.rows, [{ ok: true }])
-	assert.deepEqual(calls, [
-		{
-			sql: 'select 1',
-			params: [1],
-			method: 'execute',
-			options: { arrayMode: true },
-		},
-	])
+test('rejects SQL tags, callbacks and custom executors before opening a session', async () => {
+	using server = await startClientServer()
+	await using sqlTag = query(server.driver)
+	let execute = vi.fn(async () => ({ rows: [] }))
+	for (let source of [
+		sqlTag,
+		execute,
+		{ execute },
+		{ client: { execute } },
+		{ connectionString: 'grpc://localhost:2136/local', client: { execute } },
+	]) {
+		// @ts-expect-error JavaScript callers must also get an error at construction.
+		expect(() => drizzle(source)).toThrow(/Driver, QueryClient, or connection string/)
+	}
+	expect(execute).not.toHaveBeenCalled()
+	expect(server.createCount).toBe(0)
+	expect('fromCallback' in YdbDriver).toBe(false)
 })

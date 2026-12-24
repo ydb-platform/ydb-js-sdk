@@ -1078,34 +1078,24 @@ export class YdbDialect {
 	}
 
 	sqlToQuery(sqlValue: SQL, invokeSource?: 'indexes'): QueryWithTypings {
-		let nulls = 0
+		let bound = 0
 		let query = sqlValue.toQuery({
 			casing: this.#casing,
 			escapeName: this.escapeName,
-			escapeParam: (index, value) => {
+			escapeParam: (_, value) => {
 				// The server cannot infer a standalone Null parameter from its wire type.
-				if (value === null) {
-					nulls++
-					return 'null'
-				}
-
-				return this.escapeParam(index - nulls)
+				return value === null ? 'null' : this.escapeParam(bound++)
 			},
 			escapeString: this.escapeString,
 			prepareTyping: this.prepareTyping,
 			invokeSource,
 		})
 
-		if (nulls) {
+		if (bound !== query.params.length) {
 			if (query.typings) {
-				query.typings = query.typings.filter((_, index) => {
-					return query.params[index] !== null
-				})
+				query.typings = query.typings.filter((_, index) => query.params[index] !== null)
 			}
-
-			query.params = query.params.filter((value) => {
-				return value !== null
-			})
+			query.params = query.params.filter((value) => value !== null)
 		}
 
 		return query

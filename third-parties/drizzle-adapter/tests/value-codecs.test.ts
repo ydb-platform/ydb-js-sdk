@@ -4,7 +4,8 @@ import { expect, inject, test } from 'vitest'
 import { relations, sql as yql } from 'drizzle-orm'
 import { Interval64, Timestamp64 } from '@ydbjs/value/primitive'
 import { Driver } from '@ydbjs/core'
-import { YdbDriver, drizzle } from '../src/index.ts'
+import { QueryClient } from '@ydbjs/query'
+import { drizzle } from '../src/index.ts'
 import { currentUtcDate, currentUtcDatetime, currentUtcTimestamp } from '../src/sql.ts'
 import {
 	date,
@@ -25,10 +26,8 @@ import {
 
 test('preserves Drizzle column and clock helper types through real YDB', async (tc) => {
 	using core = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
-	let adapter = new YdbDriver(core)
-	await using client = adapter.client
-	void client
-	let db = drizzle(adapter)
+	await using client = new QueryClient(core)
+	let db = drizzle(client)
 	let columns = ydbTable('scalar_codecs', {
 		legacyDate: date(),
 		legacyDatetime: datetime(),
@@ -116,10 +115,8 @@ test('preserves Drizzle column and clock helper types through real YDB', async (
 
 test('relational queries preserve typed fields and exact temporal relationship keys', async (tc) => {
 	using core = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
-	let adapter = new YdbDriver(core)
-	await using client = adapter.client
-	void client
-	await using sql = query(core)
+	await using client = new QueryClient(core)
+	let sql = query(client)
 	let suffix = randomUUID().replaceAll('-', '')
 	let parentsName = `rel_parents_${suffix}`
 	let childrenName = `rel_children_${suffix}`
@@ -129,7 +126,7 @@ test('relational queries preserve typed fields and exact temporal relationship k
 		stamp: timestamp64().notNull(),
 		elapsed: interval64().notNull(),
 	})
-	let db = drizzle(adapter, {
+	let db = drizzle(client, {
 		schema: {
 			parents,
 			children,

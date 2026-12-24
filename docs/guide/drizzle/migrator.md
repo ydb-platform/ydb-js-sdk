@@ -65,7 +65,7 @@ const db = createDrizzle({
 })
 
 try {
-  await db.$client.ready?.()
+  await db.$client.ready()
   await migrate(db, {
     migrationsFolder: './drizzle',
     migrationLock: {
@@ -80,7 +80,7 @@ try {
     },
   })
 } finally {
-  await db.$client.close?.()
+  db.$client.close()
 }
 ```
 

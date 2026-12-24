@@ -109,10 +109,7 @@ let schema = {
 	tasksRelations,
 }
 
-let db = createDrizzle({
-	connectionString,
-	schema,
-})
+let db = createDrizzle(connectionString, { schema })
 
 async function bootstrapSchema() {
 	await migrate(db, {
@@ -356,5 +353,5 @@ try {
 	console.error('Drizzle adapter example failed:', error)
 	process.exitCode = 1
 } finally {
-	await db.$client.close?.()
+	db.$client.close()
 }

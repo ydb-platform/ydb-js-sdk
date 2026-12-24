@@ -15,13 +15,13 @@ Runnable-приложение, которое покрывает большин�
 
 ### Способы конфигурации
 
-- `createDrizzle(options)`: создает экземпляр по строке подключения или существующему клиенту.
-- `createDrizzle(callback, config?)`: создает экземпляр поверх кастомного callback-исполнителя (полезно для Remote/Proxy конфигураций).
+- `createDrizzle(driver, config?)` создаёт пул сессий поверх переданного `Driver`.
+- `createDrizzle(client, config?)` использует пул переданного `QueryClient`.
+- `createDrizzle(connectionString, config?)` создаёт драйвер и пул. Можно также передать один объект `{ connectionString, schema, logger, casing }`.
 
 ### Опции
 
 - `connectionString`: строка подключения YDB (например, `grpc://localhost:2136/local`). Адаптер автоматически создает и управляет экземпляром `Driver`.
-- В `client` можно передать общий `QueryClient` из `@ydbjs/query` или собственный `YdbExecutor` либо `YdbTransactionalExecutor`.
 - `schema`: объект со схемами таблиц и связей для работы Relational Query API (`db.query.*`).
 - `logger`: `true` для стандартного логгера, `false` для отключения или кастомный `Logger` Drizzle.
 - `casing`: режим преобразования имен Drizzle (`'snake_case'` или `'camelCase'`).
@@ -40,14 +40,14 @@ const db = createDrizzle({
 
 ### Управление жизненным циклом
 
-При подключении по строке адаптер владеет драйвером и пулом сессий. `new YdbDriver(driver)` владеет только пулом. Вызовите `db.$client.close?.()`, чтобы освободить ресурсы адаптера. Если вы передали общий `QueryClient`, его закрывает владелец.
+При подключении по строке адаптер владеет драйвером и пулом сессий. `drizzle(driver)` владеет только пулом. Вызовите `db.$client.close()`, чтобы освободить ресурсы адаптера. Если вы передали общий `QueryClient`, его закрывает владелец.
 
 ```ts
-await db.$client.ready?.()
+await db.$client.ready()
 
 // ... логика приложения ...
 
-db.$client.close?.()
+db.$client.close()
 ```
 
 ## Выполнение запросов

@@ -4,7 +4,8 @@ import { Driver } from '@ydbjs/core'
 import { eq as equals, relations } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 
-import { YdbDriver, drizzle } from '../src/index.ts'
+import { QueryClient } from '@ydbjs/query'
+import { drizzle } from '../src/index.ts'
 import { integer, text, ydbTable } from '../src/schema.ts'
 import { createLiveContext } from './helpers/context.ts'
 import { posts, postsTableName, users, usersTableName } from './helpers/schema.ts'
@@ -52,10 +53,8 @@ test('runs schema queries against live YDB', async (t) => {
 test('decodes relational SQL extras once and preserves SQL NULL', async (tc) => {
 	if (!live.requireLiveYdb(tc)) return
 	using driver = new Driver(inject('connectionString'))
-	let adapter = new YdbDriver(driver)
-	await using client = adapter.client
-	void client
-	let db = drizzle(adapter, { schema: { users } })
+	await using client = new QueryClient(driver)
+	let db = drizzle(client, { schema: { users } })
 	let id = live.baseIntId + 223
 	let seen: unknown[] = []
 	let decode = (value: unknown) => {
@@ -245,10 +244,8 @@ test('hydrates one relations on live YDB', async (t) => {
 
 test('keeps both sides of a composite relation distinct when a key contains separators', async (tc) => {
 	using driver = new Driver(inject('connectionString'))
-	let adapter = new YdbDriver(driver)
-	await using client = adapter.client
-	void client
-	await using sql = createQuery(driver)
+	await using client = new QueryClient(driver)
+	let sql = createQuery(client)
 	let name = 'relation_keys_' + randomUUID().replaceAll('-', '')
 	let nodes = ydbTable(name, {
 		id: integer().notNull(),
@@ -265,7 +262,7 @@ test('keeps both sides of a composite relation distinct when a key contains sepa
 		}),
 		children: many(nodes, { relationName: 'tree' }),
 	}))
-	let db = drizzle(adapter, { schema: { nodes, nodeRelations } })
+	let db = drizzle(client, { schema: { nodes, nodeRelations } })
 	let path = sql.identifier(name)
 	try {
 		await sql`CREATE TABLE ${path} (

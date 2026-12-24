@@ -31,13 +31,6 @@ export interface YdbQueryResult {
 	meta?: YdbQueryMeta
 }
 
-export type YdbRemoteCallback = (
-	sql: string,
-	params: unknown[],
-	method: YdbExecutionMethod,
-	options?: YdbExecuteOptions
-) => Promise<YdbQueryResult>
-
 export interface YdbExecutor {
 	execute(
 		sql: string,
@@ -45,12 +38,7 @@ export interface YdbExecutor {
 		method: YdbExecutionMethod,
 		options?: YdbExecuteOptions
 	): Promise<YdbQueryResult>
-	ready?(signal?: AbortSignal): Promise<void>
-	close?(): Promise<void> | void
-}
-
-export interface YdbTransactionalExecutor extends YdbExecutor {
-	transaction<T>(
+	transaction?<T>(
 		callback: (tx: YdbExecutor) => Promise<T>,
 		config?: YdbTransactionConfig
 	): Promise<T>
@@ -155,25 +143,30 @@ export interface YdbDriverOptions {
 	connectionString: string
 }
 
-export class YdbDriver implements YdbTransactionalExecutor {
+export class YdbDriver implements YdbExecutor {
 	readonly driver: Driver
 	#client: QueryClient
-	#ownsDriver: boolean
-	#ownsClient: boolean
+	#owned: 'driver' | 'pool' | undefined
 
 	constructor(source: string | YdbDriverOptions | Driver | QueryClient) {
-		this.#ownsClient = !(source instanceof QueryClient)
-		this.#ownsDriver = this.#ownsClient && !(source instanceof Driver)
-
 		if (source instanceof QueryClient) {
-			this.driver = source.driver
+			this.#client = source
 		} else if (source instanceof Driver) {
-			this.driver = source
+			this.#client = new QueryClient(source)
+			this.#owned = 'pool'
 		} else {
-			this.driver = new Driver(typeof source === 'string' ? source : source.connectionString)
+			if (typeof source === 'object' && source && !('client' in source)) {
+				source = source.connectionString
+			}
+			if (typeof source !== 'string') {
+				throw new TypeError('Expected a Driver, QueryClient, or connection string.')
+			}
+
+			this.#client = new QueryClient(new Driver(source))
+			this.#owned = 'driver'
 		}
 
-		this.#client = source instanceof QueryClient ? source : new QueryClient(this.driver)
+		this.driver = this.#client.driver
 		this.driver[kRegisterLibrary]('@ydbjs/drizzle-adapter', pkg.version)
 	}
 
@@ -237,20 +230,12 @@ export class YdbDriver implements YdbTransactionalExecutor {
 	}
 
 	close(): void {
-		if (this.#ownsClient) {
+		if (this.#owned) {
 			this.client.destroy()
 		}
 
-		if (this.#ownsDriver) {
+		if (this.#owned === 'driver') {
 			this.driver.close()
-		}
-	}
-
-	static fromCallback(callback: YdbRemoteCallback): YdbExecutor {
-		return {
-			execute(sql, params, method, options) {
-				return callback(sql, params, method, options)
-			},
 		}
 	}
 }
