@@ -163,7 +163,15 @@ test('rejects list rows with different field names even when all cells are Int32
 	)
 })
 
-test('checks nested types and field positions in lists and declared structs', () => {
+test('rejects map values with different field names before encoding', () => {
+	let products = new Map<number, JSValue>([
+		[11, { id: 1, cost: 120 }],
+		[22, { id: 2, qty: 3 }],
+	])
+	expect(() => fromJs(products)).toThrow(/Dict value 1/)
+})
+
+test('checks nested types and field positions in lists, dictionaries and declared structs', () => {
 	let fields = { id: new Int32(1), qty: new Int32(120) }
 	let reversed = new StructType(['qty', 'id'], [new Int32Type(), new Int32Type()], true)
 	let mismatches: [Value, Value][] = [
@@ -175,6 +183,8 @@ test('checks nested types and field positions in lists and declared structs', ()
 	]
 	for (let [left, right] of mismatches) {
 		expect(() => new List(left, right)).toThrow(TypeError)
+		expect(() => new Dict([left, new Int32(1)], [right, new Int32(2)])).toThrow(/Dict key 1/)
+		expect(() => new Dict([new Int32(1), left], [new Int32(2), right])).toThrow(/Dict value 1/)
 		let type = new StructType(['value'], [left.type])
 		expect(() => new Struct({ value: right }, type)).toThrow(TypeError)
 	}

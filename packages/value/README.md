@@ -46,9 +46,9 @@ The constructor and the `bigIntsFromUuid` helper from `@ydbjs/value/uuid` throw 
 
 ### Explicit container types
 
-All elements in a List must have the same YDB type, including nested types and the names and positions of Struct fields.
-The List constructor throws a `TypeError` with the index of the first incompatible element.
-Use consistent key and value types in a Dict.
+Lists require one element type. Dictionaries require one key type and one value type.
+The `List` and `Dict` constructors compare nested types, including the names and positions of Struct fields.
+They throw a `TypeError` with the index of the first incompatible element or pair.
 
 ```ts
 import { List } from '@ydbjs/value/list'

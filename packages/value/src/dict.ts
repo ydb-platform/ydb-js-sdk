@@ -4,6 +4,7 @@ import * as Ydb from '@ydbjs/api/value'
 import { type Type, TypeKind } from './type.js'
 import type { Value } from './value.js'
 import { NullType } from './null.js'
+import { assertType } from './type-check.js'
 
 export class DictType implements Type {
 	readonly key: Type
@@ -42,17 +43,16 @@ export class Dict<K extends Value = Value, V extends Value = Value> implements V
 	#valueInstance?: Ydb.Value
 
 	constructor(...items: [K, V][]) {
-		let keyType: Type = new NullType()
-		let valueType: Type = new NullType()
-
-		for (let [k, v] of items) {
-			keyType = k.type
-			valueType = v.type
-
-			this.pairs.push([k, v])
+		this.type = new DictType(
+			items[0]?.[0].type ?? new NullType(),
+			items[0]?.[1].type ?? new NullType()
+		)
+		for (let i = 0; i < items.length; i++) {
+			let [key, value] = items[i]!
+			assertType(key.type, this.type.key, `Dict key ${i}`)
+			assertType(value.type, this.type.value, `Dict value ${i}`)
+			this.pairs.push([key, value])
 		}
-
-		this.type = new DictType(keyType, valueType)
 	}
 
 	encode(): Ydb.Value {
