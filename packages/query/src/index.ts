@@ -29,6 +29,7 @@ export type TX = SQL & {
 	nodeId: bigint
 	sessionId: string
 	transactionId: string
+	readonly isolation: Transaction['isolation']
 	onRollback: (fn: (error: unknown, signal?: AbortSignal) => Promise<void> | void) => void
 	onCommit: (fn: (signal?: AbortSignal) => Promise<void> | void) => void
 	onClose: (fn: (committed: boolean, signal?: AbortSignal) => Promise<void> | void) => void
@@ -130,11 +131,15 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 			nodeId: transaction.nodeId,
 			sessionId: transaction.sessionId,
 			transactionId: transaction.transactionId,
+			isolation: transaction.isolation,
 			onCommit: transaction.beforeCommit.bind(transaction),
 			onRollback: transaction.onRollback.bind(transaction),
 			onClose: transaction.onClose.bind(transaction),
 		})
+
+		Object.defineProperty(tx, 'isolation', { writable: false, configurable: false })
 		transactions.set(tx, transaction)
+
 		return tx
 	}
 
