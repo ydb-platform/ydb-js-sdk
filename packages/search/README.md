@@ -94,10 +94,55 @@ await using docs = new SearchCollection(sql, {
 ```
 
 Construction checks the definition locally.
-Use a row table with a single primary key named `id`. Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
-`validate()` checks the full read and write contract, including undeclared required columns without defaults. For a read-only projection over an incompatible layout, such as a LangChain table with a nullable embedding, query the table directly with the SQL tag.
+Use a row table with one primary key. The logical key is always `id`.
+Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
+`validate()` checks the full read and write contract, including undeclared required columns without defaults. For a read-only projection over an incompatible layout, such as a table with a nullable embedding, query the table directly with the SQL tag.
 The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
 Supply an optional final `AbortSignal` to bound the operation, including retries.
+
+### Map an existing table
+
+Use `columns` for physical column names and `name` on an index for its physical name.
+Unmapped fields and indexes keep their logical names.
+In this example, the table has a primary key called `doc_id`, a text column called `doc_text` and an index called `doc_text_bm25`.
+
+```ts
+import { JsonType } from '@ydbjs/value/primitive'
+
+let signal = AbortSignal.timeout(5000)
+
+await using articles = new SearchCollection(sql, {
+  table: 'articles',
+  id: new Utf8Type(),
+
+  fields: {
+    body: new Utf8Type(),
+    metadata: new JsonType(),
+  },
+
+  columns: { id: 'doc_id', body: 'doc_text' },
+  indexes: {
+    lexical: { kind: 'fulltext', field: 'body', name: 'doc_text_bm25' },
+  },
+})
+
+await articles.validate({ indexes: ['lexical'] }, signal)
+
+let matches = await articles.fulltext(
+  {
+    index: 'lexical',
+    text: 'backup',
+    filter: { metadata: { jsonPath: 'tenant.id', eq: 'docs' } },
+    fields: ['body'],
+    limit: 5,
+  },
+  signal
+)
+```
+
+Use logical names for filters, projections, writes, validation and `createIndex('lexical', signal)`.
+Read `matches[0]?.id` and `matches[0]?.fields.body` in the application.
+`describe()` returns the physical names reported by YDB.
 
 ### Share a collection with an integration
 
@@ -133,6 +178,12 @@ await docs.createIndex('titles', signal)
 await docs.createIndex('nearby', signal)
 await docs.validate(signal)
 ```
+
+To allow an existing table during initial setup, use `await docs.create({ ifNotExists: true }, signal)`.
+This issues `CREATE TABLE IF NOT EXISTS`. It leaves an existing schema untouched and skips index creation.
+If the first batch must pass validation before schema setup, call `let write = docs.prepareUpsert(records)` before `create()`, then `await write(signal)` after it.
+Preparation checks and copies the batch locally. Keep the collection open until the write finishes.
+Call `await docs.validate({ indexes: [] }, signal)` to check the table before loading data.
 
 Each DDL statement is independent. Cancellation stops waiting and the server may finish the build.
 After a lost response, inspect the table and index state before retrying DDL. There is no background polling or automatic drop.
@@ -209,7 +260,7 @@ let removed = await passages.deleteWhere(
 ```
 
 Both methods return the number of previously matching rows. Each reads at most `maxRows + 1` keys and writes in the same serializable transaction. A scan can still examine many rows. Set `maxRows` from 1 to 4,096. Exceeding the budget fails the entire operation. For replacement the budget covers the union of old and new IDs.
-`deleteWhere` requires a nonempty scalar filter. `replaceWhere` accepts equality on one or more required string, integer or boolean fields other than the ID. Each incoming record must match all of them. Existing IDs outside the group are rejected. Supply one nonempty complete batch. Use `deleteWhere` to remove a group entirely.
+`deleteWhere` requires a nonempty filter. `replaceWhere` accepts equality on one or more required string, integer or boolean fields other than the ID. Each incoming record must match all of them. Existing IDs outside the group are rejected. Supply one nonempty complete batch. Use `deleteWhere` to remove a group entirely.
 Scope all operations in trusted code. A filter may still match the whole table. After a lost commit response inspect the group before deciding whether to retry.
 
 ## Combine search records and application SQL
@@ -277,7 +328,12 @@ Logical groups in `filter` apply to other columns. For example, `text: 'query re
 For [HybridRank](https://ydb.tech/docs/en/yql/reference/syntax/select/hybrid_search?version=main), a row can also qualify through the vector branch alone.
 
 Filters combine scalar comparisons by AND. Use `$and`, `$or` and `$not` for groups, `in` and `ne` for membership and inequality, and `gt`, `gte`, `lt`, `lte` for ranges.
-Use `null` and `{ ne: null }` to test nullable columns explicitly. Other comparisons follow YQL null semantics.
+For a `JsonType` or `OptionalType<JsonType>` field, use `{ metadata: { jsonPath: 'tenant.id', eq: 'docs' } }` to compare a JSON scalar as text.
+Use `jsonEquals('tenant.id', 'docs')` from `@ydbjs/search` to validate and build the same predicate before requesting an embedding.
+The relative path `tenant.id` selects a nested member. Use `'"tenant.id"'` to select a single key containing a dot.
+Paths accept only member names separated by dots, including quoted names. Wildcards, array subscripts and methods are rejected.
+The equality value is a string bound as a separate `Utf8` parameter.
+Use `null` and `{ ne: null }` to test nullable non-JSON scalar columns explicitly. Other comparisons follow YQL null semantics.
 Search returns up to `limit` hits (1–4,096) in best-first order, with `id` and selected `fields`. Vector and text searches also return the raw `score`. Lower distances and higher similarities or BM25 scores rank first.
 The default projection omits vectors. Pass `fields: []` for IDs and available scores only. For conditional projections use `fields: includeVector ? ['embedding'] as const : undefined` and check `'embedding' in hit.fields` before reading the vector.
 Select only the fields you need because the result is materialized in memory.

@@ -5,6 +5,7 @@ import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
 import { YDBError } from '@ydbjs/error'
 import { QueryClient, query } from '@ydbjs/query'
+import { fromYdb, toJs } from '@ydbjs/value'
 import { Optional, OptionalType } from '@ydbjs/value/optional'
 import {
 	Int32Type,
@@ -527,4 +528,49 @@ test('the local definition snapshots mutable input without freezing the applicat
 	await expect(docs.validate({ indexes: ['missing'] })).rejects.toThrow(/Unknown search index/)
 	await expect(docs.describe(AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
 	expect(server.createCount).toBe(0)
+})
+
+test('physical column names only map declared fields', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+
+	expect(() => {
+		return new SearchCollection(sql, {
+			...definition,
+			// @ts-expect-error Only the logical id and declared fields can be mapped.
+			columns: { unknown: 'doc-text' },
+		})
+	}).toThrow(/Unknown field/)
+
+	expect(server.createCount).toBe(0)
+})
+
+test('prepareUpsert checks the entire batch before DDL and retains the original inputs', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield statusPart(Status.SUCCESS)
+		},
+	})
+	await using sql = query(server.driver)
+	await using collection = new SearchCollection(sql, definition)
+
+	expect(() => collection.prepareUpsert([doc, doc])).toThrow(/Duplicate/)
+	let record = { ...doc, metadata: { tag: 'original' }, embedding: [1, 0] }
+	let write = collection.prepareUpsert([record])
+	record.metadata.tag = 'changed'
+	record.embedding.fill(0)
+	expect(server.createCount).toBe(0)
+
+	await collection.create({ ifNotExists: true }, signal)
+	await write(signal)
+
+	let rows = server.executions[1]!.parameters.$rows!
+	let batch = toJs(fromYdb(rows.value!, rows.type!)) as { embedding: Uint8Array }[]
+	expect(batch).toMatchObject([{ metadata: { tag: 'original' } }])
+	expect([...batch[0]!.embedding]).toEqual([...new Float32Vector([1, 0]).value])
+
+	collection[Symbol.dispose]()
+	await expect(write(signal)).rejects.toThrow(/disposed/)
 })
