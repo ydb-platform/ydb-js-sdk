@@ -142,7 +142,10 @@ Use `await using` or `await handle.close()` to release the owned pool and then t
 
 Use `transactionOf(tx)` to borrow the original transaction for one attempt of `sql.begin()` or `sql.transaction()`.
 Inside nested `sql.do()` and `sql.begin()` callbacks, each SQL tag uses the nearest enclosing session or transaction for its own client. An explicit transaction tag always uses its original transaction.
-Check `inQueryScope(client)` before starting independent work. It also detects an outer callback when the inner one belongs to a different client.
+Read `tx.isolation` on either the SQL transaction tag or the raw transaction to check the mode used for `BeginTransaction`. It defaults to `serializableReadWrite`.
+Check `inQueryScope(client)` before starting independent work that could commit separately or wait for a session held by its own caller.
+It detects `retrySession()` and `retryTransaction()` callbacks, transaction hooks and tagged SQL callbacks for the same client, including outer callbacks across nested clients.
+A second client on the same driver has an independent pool. Raw callbacks leave SQL tag binding unchanged. Use the supplied executor to run statements on the current attempt.
 Use `client.ownsTransaction(tx)` to check that a transaction passed to a helper came from this client's `retryTransaction()` callback.
 Only the original transaction object passes the check, even when two clients share a driver.
 Ownership stays the same after the attempt ends, but the transaction can no longer execute queries.

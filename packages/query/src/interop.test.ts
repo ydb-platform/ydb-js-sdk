@@ -103,6 +103,120 @@ test('the SQL transaction and a package share one attempt, including its rollbac
 	expect(server.commits).toHaveLength(0)
 })
 
+test('raw attempts identify only their own clients and preserve outer scopes', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using a = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
+	await using b = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
+	let tag = query(a)
+	let alias = queryClientOf(tag)
+
+	await a.retrySession({ signal }, async (session) => {
+		await session.execute('SELECT 1')
+		expect(inQueryScope(alias)).toBe(true)
+		expect(inQueryScope(b)).toBe(false)
+
+		await b.retryTransaction({ signal }, async (tx) => {
+			await tx.execute('SELECT 2')
+			expect(inQueryScope(a)).toBe(true)
+			expect(inQueryScope(b)).toBe(true)
+		})
+
+		expect(inQueryScope(a)).toBe(true)
+		expect(inQueryScope(b)).toBe(false)
+	})
+
+	expect(inQueryScope(a)).toBe(false)
+	expect(inQueryScope(b)).toBe(false)
+})
+
+test('raw transactions leave SQL tag binding to explicit SQL scopes', async ({ signal }) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 2 } })
+	let sql = query(client)
+
+	await client.retryTransaction({ signal }, async (tx) => {
+		expect(inQueryScope(client)).toBe(true)
+		await sql`SELECT 1`.signal(signal)
+		expect(server.executions[0]?.sessionId).not.toBe(tx.sessionId)
+		expect(server.executions[0]?.txControl).toBeUndefined()
+	})
+
+	await sql.begin({ signal }, async (outer) => {
+		await client.retrySession({ signal }, async () => {
+			await sql`SELECT 2`
+			expect(server.executions[1]?.txControl?.txSelector.value).toBe(outer.transactionId)
+		})
+	})
+})
+
+test('transaction hooks retain the owning client until the attempt ends', async ({ signal }) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	let sql = query(client)
+	let hooks: string[] = []
+	let failure = new Error('roll back')
+
+	await expect(
+		sql.begin({ signal }, async (tx) => {
+			tx.onCommit(() => {
+				expect(inQueryScope(client)).toBe(true)
+				hooks.push('commit')
+				throw failure
+			})
+			tx.onRollback(() => {
+				expect(inQueryScope(client)).toBe(true)
+				hooks.push('rollback')
+			})
+			tx.onClose(() => {
+				expect(inQueryScope(client)).toBe(true)
+				hooks.push('close')
+			})
+		})
+	).rejects.toBe(failure)
+
+	expect(hooks).toEqual(['commit', 'rollback', 'close'])
+	expect(inQueryScope(client)).toBe(false)
+})
+
+test('a completed raw attempt does not block later work in a captured async context', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	let release = Promise.withResolvers<void>()
+	let later: Promise<boolean> | undefined
+
+	await client.retrySession({ signal }, async () => {
+		expect(inQueryScope(client)).toBe(true)
+		later = release.promise.then(() => inQueryScope(client))
+	})
+
+	release.resolve()
+	expect(await later).toBe(false)
+})
+
+test('both transaction handles expose the mode sent to YDB including the default', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+
+	await sql.begin({ signal }, async (tag) => {
+		expect(tag.isolation).toBe('serializableReadWrite')
+		expect(transactionOf(tag).isolation).toBe(server.begins[0]?.txSettings?.txMode.case)
+	})
+
+	await sql.transaction({ signal, isolation: 'snapshotReadWrite' }, async (tag) => {
+		let tx = transactionOf(tag)
+		expect(tag.isolation).toBe('snapshotReadWrite')
+		expect(tx.isolation).toBe(server.begins[1]?.txSettings?.txMode.case)
+		expect(Reflect.set(tag, 'isolation', 'serializableReadWrite')).toBe(false)
+		expect(Reflect.set(tx, 'isolation', 'serializableReadWrite')).toBe(false)
+	})
+})
+
 test('an integration can borrow either client form without closing the application pool', async ({
 	signal,
 }) => {

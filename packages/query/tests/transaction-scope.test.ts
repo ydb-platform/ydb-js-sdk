@@ -2,7 +2,8 @@ import { expect, inject, test } from 'vitest'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { Driver } from '@ydbjs/core'
 import { YDBError } from '@ydbjs/error'
-import { query } from '@ydbjs/query'
+import { QueryClient, query } from '@ydbjs/query'
+import { inQueryScope, transactionOf } from '@ydbjs/query/interop'
 
 test('overlapping tagged transactions isolate hooks and never replay a confirmed commit', async ({
 	signal,
@@ -35,4 +36,36 @@ test('overlapping tagged transactions isolate hooks and never replay a confirmed
 	).rejects.toMatchObject({ committed: true, cause })
 	expect(calls).toBe(1)
 	expect(hooks).toEqual(['inner', 'outer'])
+})
+
+test('integrations can distinguish a leased client from another pool on the same driver', async ({
+	signal,
+}) => {
+	using driver = new Driver(inject('connectionString'))
+	await using owner = new QueryClient(driver, { poolOptions: { maxSize: 1 } })
+	await using other = new QueryClient(driver, { poolOptions: { maxSize: 1 } })
+	let sql = query(other)
+
+	await owner.retryTransaction({ signal }, async (tx) => {
+		await tx.execute('SELECT 1')
+		expect(tx.isolation).toBe('serializableReadWrite')
+		expect(inQueryScope(owner)).toBe(true)
+		expect(inQueryScope(other)).toBe(false)
+
+		await sql.begin({ signal, isolation: 'snapshotReadOnly' }, async (read) => {
+			await read`SELECT 2`
+			expect(read.isolation).toBe('snapshotReadOnly')
+			expect(transactionOf(read).isolation).toBe(read.isolation)
+			expect(inQueryScope(owner)).toBe(true)
+			expect(inQueryScope(other)).toBe(true)
+		})
+
+		expect(inQueryScope(other)).toBe(false)
+		tx.onClose((committed) => {
+			expect(committed).toBe(true)
+			expect(inQueryScope(owner)).toBe(true)
+		})
+	})
+
+	expect(inQueryScope(owner)).toBe(false)
 })

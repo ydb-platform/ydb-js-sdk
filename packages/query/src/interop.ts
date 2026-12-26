@@ -1,7 +1,7 @@
 import { Driver, type DriverOptions } from '@ydbjs/core'
 
 import { QueryClient, type Transaction } from './client.js'
-import { clients, scopedExecutor, transactions } from './ctx.js'
+import { clients, transactions } from './ctx.js'
 import type { SQLClient, TX } from './index.js'
 
 /** Integrations accept exactly one source. Only a new driver takes driver options. */
@@ -144,7 +144,4 @@ export function transactionOf(tx: TX): Transaction {
 	return transaction
 }
 
-/** Starting an independent retry here could commit separately or wait on the caller's own lease. */
-export function inQueryScope(client: QueryClient): boolean {
-	return scopedExecutor(client) !== undefined
-}
+export { inQueryScope } from './ctx.js'
