@@ -1,0 +1,6 @@
+---
+'@ydbjs/mastra': minor
+---
+
+Pass a connection string or an existing Driver, QueryClient or SQL tag. Use await using to drain store operations and release only resources created by YDBVector.
+Register YDBVector as a Mastra vector store with durable index definitions, exact dense retrieval, metadata filters, ID updates and bounded group writes.
