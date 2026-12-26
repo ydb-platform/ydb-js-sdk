@@ -1,21 +1,19 @@
+import { randomUUID } from 'node:crypto'
+
 import { Document } from '@langchain/core/documents'
 import { OpenAIEmbeddings } from '@langchain/openai'
 import { YDBSearchStrategy, YDBVectorStore } from '@ydbjs/langchain'
 
 let connectionString = process.env.YDB_CONNECTION_STRING || 'grpc://localhost:2136/local'
 
+let table = 'examples/langchain/documents_' + randomUUID().replaceAll('-', '')
+
 let embeddings = new OpenAIEmbeddings({
 	model: 'text-embedding-3-small',
 	apiKey: process.env.OPENAI_API_KEY,
 })
 
-// The store owns the Driver when constructed with connectionString.
-// `await using` calls store[Symbol.asyncDispose]() on scope exit.
-await using store = new YDBVectorStore(embeddings, {
-	connectionString,
-	table: 'langchain_example',
-	dropExistingTable: true,
-})
+await using store = new YDBVectorStore(embeddings, { connectionString, table })
 
 // ── Insert documents ────────────────────────────────────────────────────────
 
@@ -38,52 +36,56 @@ let docs = [
 	}),
 ]
 
-let ids = await store.addDocuments(docs)
-console.log('Inserted IDs:', ids)
+try {
+	let ids = await store.addDocuments(docs)
+	console.log('Inserted IDs:', ids)
 
-// ── Similarity search ───────────────────────────────────────────────────────
+	// ── Similarity search ───────────────────────────────────────────────────────
 
-let results = await store.similaritySearchWithScore('distributed database', 3)
-console.log('\nTop matches for "distributed database":')
-for (let [doc, score] of results) {
-	console.log(`  [${score.toFixed(4)}] ${doc.pageContent}`)
+	let results = await store.similaritySearchWithScore('distributed database', 3)
+	console.log('\nTop matches for "distributed database":')
+	for (let [doc, score] of results) {
+		console.log(`  [${score.toFixed(4)}] ${doc.pageContent}`)
+	}
+
+	// ── Metadata filter ─────────────────────────────────────────────────────────
+
+	let enDocs = await store.similaritySearch('database', 10, { source: 'docs', lang: 'en' })
+	console.log('\nEnglish docs-source results:')
+	for (let doc of enDocs) {
+		console.log(`  ${doc.pageContent}`)
+	}
+
+	// ── Delete ──────────────────────────────────────────────────────────────────
+
+	await store.delete({ ids: [ids[2]] })
+	console.log('\nDeleted one document. Remaining count after search:')
+
+	let remaining = await store.similaritySearch('content', 10)
+	console.log(' ', remaining.length, 'documents')
+} finally {
+	await store.drop({ signal: AbortSignal.timeout(15_000) })
 }
-
-// ── Metadata filter ─────────────────────────────────────────────────────────
-
-let enDocs = await store.similaritySearch('database', 10, { source: 'docs', lang: 'en' })
-console.log('\nEnglish docs-source results:')
-for (let doc of enDocs) {
-	console.log(`  ${doc.pageContent}`)
-}
-
-// ── Delete ──────────────────────────────────────────────────────────────────
-
-await store.delete({ ids: [ids[2]] })
-console.log('\nDeleted one document. Remaining count after search:')
-
-let remaining = await store.similaritySearch('content', 10)
-console.log(' ', remaining.length, 'documents')
 
 // ── Search strategies ───────────────────────────────────────────────────────
 
-let distStore = new YDBVectorStore(embeddings, {
+await using distStore = new YDBVectorStore(embeddings, {
 	connectionString,
-	table: 'langchain_example_dist',
-	dropExistingTable: true,
+	table: table + '_dist',
 	strategy: YDBSearchStrategy.CosineDistance,
 })
 
-await distStore.addDocuments([
-	new Document({ pageContent: 'alpha', metadata: {} }),
-	new Document({ pageContent: 'beta', metadata: {} }),
-])
+try {
+	await distStore.addDocuments([
+		new Document({ pageContent: 'alpha', metadata: {} }),
+		new Document({ pageContent: 'beta', metadata: {} }),
+	])
 
-let distResults = await distStore.similaritySearchWithScore('alpha', 2)
-console.log('\nCosineDistance results (lower = closer):')
-for (let [doc, score] of distResults) {
-	console.log(`  [${score.toFixed(4)}] ${doc.pageContent}`)
+	let distResults = await distStore.similaritySearchWithScore('alpha', 2)
+	console.log('\nCosineDistance results (lower = closer):')
+	for (let [doc, score] of distResults) {
+		console.log(`  [${score.toFixed(4)}] ${doc.pageContent}`)
+	}
+} finally {
+	await distStore.drop({ signal: AbortSignal.timeout(15_000) })
 }
-
-await distStore.drop()
-await distStore.close()

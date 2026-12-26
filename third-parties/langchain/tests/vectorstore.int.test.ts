@@ -1,5 +1,5 @@
 import { addAbortListener } from 'node:events'
-import { afterAll, beforeAll, expect, inject, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, inject, test, vi } from 'vitest'
 import { Driver } from '@ydbjs/core'
 import { channel } from 'node:diagnostics_channel'
 import { QueryClient, query } from '@ydbjs/query'
@@ -9,7 +9,7 @@ import { FakeEmbeddings, SyntheticEmbeddings } from '@langchain/core/utils/testi
 import { YDBSearchStrategy, YDBVectorStore } from '../src/index.ts'
 
 let CONNECTION_STRING = inject('connectionString')
-let TABLE = `langchain_int_test_${Date.now()}`
+let TABLE = 'langchain_int_test_' + crypto.randomUUID().replaceAll('-', '')
 let embeddings = new FakeEmbeddings()
 
 let driver: Driver
@@ -21,14 +21,14 @@ beforeAll(async () => {
 	queryClient = new QueryClient(driver)
 })
 
+afterEach(async () => {
+	let sql = query(queryClient)
+	await sql`DROP TABLE IF EXISTS ${sql.identifier(TABLE)}`.signal(AbortSignal.timeout(15_000))
+})
+
 afterAll(async () => {
-	try {
-		let store = YDBVectorStore.fromExistingTable(embeddings, { queryClient, table: TABLE })
-		await store.drop()
-	} finally {
-		await queryClient.close()
-		driver.close()
-	}
+	await queryClient.close()
+	driver.close()
 })
 
 function makeStore(overrides: Record<string, unknown> = {}) {
@@ -38,11 +38,11 @@ function makeStore(overrides: Record<string, unknown> = {}) {
 // ── basic CRUD ───────────────────────────────────────────────────────
 
 test('fromTexts creates store, inserts, and searches', async () => {
-	let store = await YDBVectorStore.fromTexts(
+	await using store = await YDBVectorStore.fromTexts(
 		['cat sat on mat', 'dog ran in park', 'fish swam in sea'],
 		[{ animal: 'cat' }, { animal: 'dog' }, { animal: 'fish' }],
 		embeddings,
-		{ queryClient, table: TABLE, dropExistingTable: true }
+		{ queryClient, table: TABLE }
 	)
 
 	let results = await store.similaritySearch('cat', 2)
@@ -55,10 +55,9 @@ test('fromDocuments inserts and retrieves document content', async () => {
 		new Document({ pageContent: 'doc A', metadata: { n: 1 } }),
 		new Document({ pageContent: 'doc B', metadata: { n: 2 } }),
 	]
-	let store = await YDBVectorStore.fromDocuments(docs, embeddings, {
+	await using store = await YDBVectorStore.fromDocuments(docs, embeddings, {
 		queryClient,
 		table: TABLE,
-		dropExistingTable: true,
 	})
 
 	let results = await store.similaritySearch('anything', 2)
@@ -69,7 +68,7 @@ test('fromDocuments inserts and retrieves document content', async () => {
 })
 
 test('addVectors captures the first batch before table setup', async (tc) => {
-	await using store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 	let coordinates = Float32Array.of(1, 0)
 	let doc = new Document({ id: 'snapshot', pageContent: 'before', metadata: { revision: 1 } })
 	let saving = store.addVectors([coordinates], [doc])
@@ -89,7 +88,7 @@ test('addVectors captures the first batch before table setup', async (tc) => {
 })
 
 test('addDocuments returns IDs and results carry score and metadata', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	let docs = [
 		new Document({
@@ -120,7 +119,7 @@ test('addDocuments returns IDs and results carry score and metadata', async () =
 })
 
 test('explicit document ID is preserved', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	let ids = await store.addDocuments([
 		new Document({ pageContent: 'with explicit id', metadata: {}, id: 'my-custom-id' }),
@@ -137,7 +136,7 @@ test('explicit document ID is preserved', async () => {
 })
 
 test('UPSERT replaces existing document on same ID', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'original content', metadata: {}, id: 'upsert-id' }),
@@ -151,28 +150,20 @@ test('UPSERT replaces existing document on same ID', async () => {
 	expect(results[0]!.pageContent).toBe('updated content')
 })
 
-test('LangChain indexing preserves record IDs and removes stale vectors during cleanup', async (tc) => {
-	await using client = new QueryClient(driver)
-	// LangChain index() does not forward a signal to vector-store methods.
-	using _ = addAbortListener(tc.signal, () => {
-		client.destroy()
-	})
-	await using store = makeStore({
-		queryClient: client,
-		dropExistingTable: true,
-	})
+function indexingFixture() {
 	let clock = 0
-	let records = new Map<string, number>()
+	let records = new Map<string, { timestamp: number; source: string | null }>()
 	// Only the record manager uses memory; indexing, vector writes and deletion use real YDB.
 	let recordManager: RecordManagerInterface = {
 		async createSchema() {},
 		async getTime() {
 			return ++clock
 		},
-		async update(keys, { timeAtLeast }) {
+		async update(keys, { timeAtLeast, groupIds }) {
 			clock = Math.max(clock, timeAtLeast ?? clock)
-			for (let key of keys) {
-				records.set(key, clock)
+			for (let [i, key] of keys.entries()) {
+				let source = groupIds?.[i] ?? records.get(key)?.source ?? null
+				records.set(key, { timestamp: clock, source })
 			}
 		},
 		async exists(keys) {
@@ -180,10 +171,10 @@ test('LangChain indexing preserves record IDs and removes stale vectors during c
 				return records.has(key)
 			})
 		},
-		async listKeys({ before = Infinity, limit = Infinity }) {
+		async listKeys({ before = Infinity, limit = Infinity, groupIds }) {
 			return [...records]
-				.filter(([, timestamp]) => {
-					return timestamp < before
+				.filter(([, { timestamp, source }]) => {
+					return timestamp < before && (!groupIds || groupIds.includes(source))
 				})
 				.map(([key]) => {
 					return key
@@ -196,6 +187,20 @@ test('LangChain indexing preserves record IDs and removes stale vectors during c
 			}
 		},
 	}
+
+	return { records, recordManager }
+}
+
+test('LangChain indexing preserves record IDs and removes stale vectors during cleanup', async (tc) => {
+	await using client = new QueryClient(driver)
+	// LangChain index() does not forward a signal to vector-store methods.
+	using _ = addAbortListener(tc.signal, () => {
+		client.destroy()
+	})
+	await using store = makeStore({
+		queryClient: client,
+	})
+	let { records, recordManager } = indexingFixture()
 	let docs = [
 		new Document({ pageContent: 'retained document', metadata: { source: 'a' } }),
 		new Document({ pageContent: 'stale document', metadata: { source: 'b' } }),
@@ -234,8 +239,76 @@ test('LangChain indexing preserves record IDs and removes stale vectors during c
 	).toEqual([...records.keys()])
 })
 
+test('LangChain incremental indexing can clean up more than 4096 old chunks from one source', async ({
+	signal,
+}) => {
+	await using client = new QueryClient(driver)
+	using _ = addAbortListener(signal, () => client.destroy())
+	await using vectorStore = makeStore({ queryClient: client, batchSize: 256 })
+
+	let { recordManager } = indexingFixture()
+	let options = {
+		cleanup: 'incremental',
+		sourceIdKey: 'source',
+		batchSize: 256,
+		cleanupBatchSize: 32,
+	} as const
+	let previous = Array.from(
+		{ length: 4097 },
+		(unused, i) => new Document({ pageContent: 'chunk ' + i, metadata: { source: 'manual' } })
+	)
+	previous.push(new Document({ pageContent: 'unchanged', metadata: { source: 'other' } }))
+
+	await index({ docsSource: previous, recordManager, vectorStore, options })
+
+	let result = await index({
+		docsSource: [new Document({ pageContent: 'new', metadata: { source: 'manual' } })],
+		recordManager,
+		vectorStore,
+		options,
+	})
+
+	expect(result.numDeleted).toBe(4097)
+
+	let sql = query(queryClient)
+	expect(
+		await sql`SELECT document FROM ${sql.identifier(TABLE)} ORDER BY document`.signal(signal)
+	).toEqual([[{ document: 'new' }, { document: 'unchanged' }]])
+})
+
+test('addDocuments captures the text and nested metadata before calling the embedding provider', async ({
+	signal,
+}) => {
+	let document = new Document({
+		id: 'one',
+		pageContent: 'original',
+		metadata: { tenant: { id: 'public' } },
+	})
+
+	await using store = new YDBVectorStore(
+		{
+			embedDocuments: async (texts) => {
+				expect(texts).toEqual(['original'])
+				document.metadata.tenant.id = 'other'
+				document.pageContent = 'changed'
+
+				return [[1, 0]]
+			},
+			embedQuery: async () => [1, 0],
+		},
+		{ queryClient, table: TABLE }
+	)
+
+	await store.addDocuments([document], { signal })
+
+	let sql = query(queryClient)
+	expect(
+		await sql`SELECT document, metadata FROM ${sql.identifier(TABLE)}`.signal(signal)
+	).toEqual([[{ document: 'original', metadata: { tenant: { id: 'public' } } }]])
+})
+
 test('splits large batch insert into chunks of 32', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	let docs = Array.from(
 		{ length: 35 },
@@ -250,7 +323,7 @@ test('splits large batch insert into chunks of 32', async () => {
 })
 
 test('searches by raw embedding vector', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'alpha', metadata: {} }),
@@ -267,7 +340,7 @@ test('searches by raw embedding vector', async () => {
 // ── metadata filter ───────────────────────────────────────────────────
 
 test('metadata filter returns only matching documents', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'wiki 1', metadata: { source: 'wiki' } }),
@@ -287,7 +360,7 @@ test('metadata filter returns only matching documents', async () => {
 })
 
 test('multi-key metadata filter narrows results to all matching keys', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'wiki en', metadata: { source: 'wiki', lang: 'en' } }),
@@ -301,9 +374,7 @@ test('multi-key metadata filter narrows results to all matching keys', async () 
 })
 
 test('metadata filters distinguish nested JSON paths from quoted literal keys', async (tc) => {
-	await using store = makeStore({
-		dropExistingTable: true,
-	})
+	await using store = makeStore()
 	await store.addDocuments(
 		[
 			new Document({
@@ -348,7 +419,7 @@ test('metadata filters distinguish nested JSON paths from quoted literal keys', 
 })
 
 test('metadata filter with no matches returns empty array', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'some doc', metadata: { source: 'wiki' } }),
@@ -361,7 +432,7 @@ test('metadata filter with no matches returns empty array', async () => {
 // ── delete ────────────────────────────────────────────────────────────
 
 test('delete by IDs removes specific documents', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	let ids = await store.addDocuments([
 		new Document({ pageContent: 'keep me', metadata: {} }),
@@ -382,7 +453,7 @@ test('delete by IDs removes specific documents', async () => {
 })
 
 test('delete all clears the table', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'one', metadata: {} }),
@@ -398,7 +469,7 @@ test('delete all clears the table', async () => {
 // ── metadata round-trip ───────────────────────────────────────────────
 
 test('metadata types survive JSON round-trip', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({
@@ -415,12 +486,12 @@ test('metadata types survive JSON round-trip', async () => {
 // ── auxiliary methods ─────────────────────────────────────────────────
 
 test('fromExistingTable connects without CREATE TABLE', async () => {
-	let store1 = makeStore({ dropExistingTable: true })
+	await using store1 = makeStore()
 	await store1.addDocuments([
 		new Document({ pageContent: 'persisted', metadata: { key: 'val' } }),
 	])
 
-	let store2 = YDBVectorStore.fromExistingTable(embeddings, { queryClient, table: TABLE })
+	await using store2 = YDBVectorStore.fromExistingTable(embeddings, { queryClient, table: TABLE })
 	let results = await store2.similaritySearch('persisted', 1)
 	expect(results).toHaveLength(1)
 	expect(results[0]!.pageContent).toBe('persisted')
@@ -429,10 +500,9 @@ test('fromExistingTable connects without CREATE TABLE', async () => {
 
 test('stores and retrieves documents with quoted column names', async () => {
 	let customTable = `${TABLE}_custom`
-	let store = new YDBVectorStore(embeddings, {
+	await using store = new YDBVectorStore(embeddings, {
 		queryClient,
 		table: customTable,
-		dropExistingTable: true,
 		columnMap: {
 			id: 'doc-id',
 			document: 'doc-text',
@@ -453,12 +523,12 @@ test('stores and retrieves documents with quoted column names', async () => {
 
 test('drop removes the table', async () => {
 	let tmpTable = `${TABLE}_drop`
-	let store = new YDBVectorStore(embeddings, { queryClient, table: tmpTable })
+	await using store = new YDBVectorStore(embeddings, { queryClient, table: tmpTable })
 
 	await store.addDocuments([new Document({ pageContent: 'bye', metadata: {} })])
 	await store.drop()
 
-	let store2 = new YDBVectorStore(embeddings, { queryClient, table: tmpTable })
+	await using store2 = new YDBVectorStore(embeddings, { queryClient, table: tmpTable })
 	let ids = await store2.addDocuments([
 		new Document({ pageContent: 'hello again', metadata: {} }),
 	])
@@ -473,10 +543,9 @@ test('CosineSimilarity returns highest score first (DESC)', async () => {
 	// SyntheticEmbeddings produces content-based vectors, so semantically
 	// similar texts get closer vectors — unlike FakeEmbeddings which is fixed.
 	let synth = new SyntheticEmbeddings({ vectorSize: 4 })
-	let store = new YDBVectorStore(synth, {
+	await using store = new YDBVectorStore(synth, {
 		queryClient,
 		table: TABLE,
-		dropExistingTable: true,
 		strategy: YDBSearchStrategy.CosineSimilarity,
 	})
 
@@ -494,10 +563,9 @@ test('CosineSimilarity returns highest score first (DESC)', async () => {
 
 test('CosineDistance returns lowest score first (ASC)', async () => {
 	let synth = new SyntheticEmbeddings({ vectorSize: 4 })
-	let store = new YDBVectorStore(synth, {
+	await using store = new YDBVectorStore(synth, {
 		queryClient,
 		table: TABLE,
-		dropExistingTable: true,
 		strategy: YDBSearchStrategy.CosineDistance,
 	})
 
@@ -517,7 +585,7 @@ test('CosineDistance returns lowest score first (ASC)', async () => {
 
 test('connectionString mode creates driver internally and close() releases it', async () => {
 	let connTable = `${TABLE}_connstr`
-	let store = new YDBVectorStore(embeddings, {
+	await using store = new YDBVectorStore(embeddings, {
 		connectionString: CONNECTION_STRING,
 		table: connTable,
 	})
@@ -539,10 +607,9 @@ test('connectionString mode creates driver internally and close() releases it', 
 
 test('createVectorIndex builds index and search uses it', async () => {
 	let indexTable = `${TABLE}_index`
-	let store = new YDBVectorStore(embeddings, {
+	await using store = new YDBVectorStore(embeddings, {
 		queryClient,
 		table: indexTable,
-		dropExistingTable: true,
 		indexEnabled: true,
 		indexName: 'test_vec_idx',
 		indexVectorDimension: 4,
@@ -564,16 +631,15 @@ test('createVectorIndex builds index and search uses it', async () => {
 })
 
 test('createVectorIndex throws when indexEnabled is false', async () => {
-	let store = makeStore({ indexEnabled: false })
+	await using store = makeStore({ indexEnabled: false })
 	await expect(store.createVectorIndex()).rejects.toThrow('indexEnabled is false')
 })
 
-test('rejects an indexed search with a filter before dropping the table', async () => {
-	let existing = makeStore({ dropExistingTable: true })
+test('rejects an indexed search with a filter and leaves existing rows intact', async () => {
+	await using existing = makeStore()
 	await existing.addDocuments([{ id: 'keep', pageContent: 'existing', metadata: {} }])
 
-	let indexed = makeStore({
-		dropExistingTable: true,
+	await using indexed = makeStore({
 		indexEnabled: true,
 		indexVectorDimension: 4,
 	})
@@ -591,10 +657,8 @@ test('rejects an indexed search with a filter before dropping the table', async 
 // ── concurrency, lifecycle, escaping ──────────────────────────────────
 
 test('serializes concurrent first writes through a single CREATE TABLE', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
-	// Five parallel adds — without memoised init they race on CREATE TABLE
-	// and (with dropExistingTable) on DROP, risking lost rows.
 	await Promise.all(
 		Array.from({ length: 5 }, (_, i) =>
 			store.addDocuments([new Document({ pageContent: `parallel ${i}`, metadata: { i } })])
@@ -606,12 +670,12 @@ test('serializes concurrent first writes through a single CREATE TABLE', async (
 })
 
 test('recreates the table after drop without re-dropping new data', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([new Document({ pageContent: 'first', metadata: {} })])
 	await store.drop()
 
-	let writer = makeStore()
+	await using writer = makeStore()
 	await writer.addDocuments([{ pageContent: 'other writer', metadata: {} }])
 	await store.addDocuments([{ pageContent: 'second', metadata: {} }])
 
@@ -643,10 +707,9 @@ test('closing a store preserves its borrowed query client and driver', async (tc
 })
 
 test('close releases the session pool and refuses further ops', async () => {
-	let tmpTable = `${TABLE}_close`
-	let store = new YDBVectorStore(embeddings, {
+	await using store = new YDBVectorStore(embeddings, {
 		connectionString: CONNECTION_STRING,
-		table: tmpTable,
+		table: TABLE,
 	})
 
 	await store.addDocuments([new Document({ pageContent: 'pre-close', metadata: {} })])
@@ -658,7 +721,7 @@ test('close releases the session pool and refuses further ops', async () => {
 })
 
 test('filter value containing a single quote round-trips correctly', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'tricky', metadata: { name: "O'Reilly" } }),
@@ -679,7 +742,7 @@ test('construction throws when indexEnabled is true and indexVectorDimension is 
 // ── retriever ─────────────────────────────────────────────────────────
 
 test('asRetriever().invoke() returns Document instances', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'cats like milk', metadata: { kind: 'animal' } }),
@@ -696,7 +759,7 @@ test('asRetriever().invoke() returns Document instances', async () => {
 })
 
 test('asRetriever(k) limits the number of returned documents', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments(
 		Array.from(
@@ -712,7 +775,7 @@ test('asRetriever(k) limits the number of returned documents', async () => {
 })
 
 test('asRetriever with filter returns only matching documents', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'wiki article one', metadata: { source: 'wiki' } }),
@@ -728,7 +791,7 @@ test('asRetriever with filter returns only matching documents', async () => {
 })
 
 test('asRetriever with explicit searchType similarity returns k Document instances', async () => {
-	let store = makeStore({ dropExistingTable: true })
+	await using store = makeStore()
 
 	await store.addDocuments([
 		new Document({ pageContent: 'alpha', metadata: {} }),
@@ -744,7 +807,7 @@ test('asRetriever with explicit searchType similarity returns k Document instanc
 })
 
 test('uses explicit vector IDs ahead of Document.id across batches', async () => {
-	await using store = makeStore({ dropExistingTable: true, batchSize: 1 })
+	await using store = makeStore({ batchSize: 1 })
 	let documents = [
 		new Document({ id: 'embedded', pageContent: 'first' }),
 		new Document({ pageContent: 'second' }),
@@ -775,7 +838,7 @@ test('uses the application query pool and leaves it usable after disposal', asyn
 	try {
 		await using client = new QueryClient(driver)
 		let table = TABLE + '_borrow'
-		let store = new YDBVectorStore(embeddings, { queryClient: client, table })
+		await using store = new YDBVectorStore(embeddings, { queryClient: client, table })
 		try {
 			await store.addDocuments(
 				[new Document({ pageContent: 'shared client', metadata: { origin: 'test' } })],

@@ -3,9 +3,11 @@ import { FakeEmbeddings } from '@langchain/core/utils/testing'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
 import { Driver } from '@ydbjs/core'
+import { SearchCollection } from '@ydbjs/search'
 import { QueryClient } from '@ydbjs/query'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
+import { VectorLayout } from '../../../packages/search/src/storage.ts'
 import { YDBVectorStore } from './index.ts'
 
 type Statement = 'DROP' | 'CREATE' | 'UPSERT'
@@ -29,10 +31,17 @@ function fixture(execute: (statement: Statement) => void | Promise<void>) {
 			}),
 	})
 	onTestFinished(() => client.destroy())
-	let store = new YDBVectorStore(new FakeEmbeddings(), {
-		queryClient: client,
-		dropExistingTable: true,
+	let create = vi.spyOn(SearchCollection.prototype, 'create').mockImplementation(async () => {
+		calls.push('CREATE')
+		await execute('CREATE')
 	})
+	let validate = vi.spyOn(VectorLayout.prototype, 'check').mockResolvedValue(true)
+	onTestFinished(() => {
+		create.mockRestore()
+		validate.mockRestore()
+	})
+
+	let store = new YDBVectorStore(new FakeEmbeddings(), { queryClient: client })
 	let add = (id: string) => store.addVectors([[1, 0]], [{ id, pageContent: id, metadata: {} }])
 	return { calls, store, add }
 }
@@ -55,7 +64,7 @@ test('a closing store stops new embedding requests before table initialization',
 	expect(calls).toEqual([])
 })
 
-test('retries CREATE without repeating a confirmed initialization DROP', async () => {
+test('retries failed CREATE without dropping any existing table', async () => {
 	let failure = new Error('schema creation failed')
 	let creates = 0
 	let { store, calls, add } = fixture((statement) => {
@@ -63,17 +72,17 @@ test('retries CREATE without repeating a confirmed initialization DROP', async (
 	})
 	await expect(add('first')).rejects.toBe(failure)
 	await Promise.all([add('second'), add('third')])
-	expect(calls).toEqual(['DROP', 'CREATE', 'CREATE', 'UPSERT', 'UPSERT'])
+	expect(calls).toEqual(['CREATE', 'CREATE', 'UPSERT', 'UPSERT'])
 	await store.close()
 })
 
-test('propagates an unconfirmed initialization DROP until an explicit drop succeeds', async () => {
+test('operations waiting for an unconfirmed DROP observe its error until another explicit drop', async () => {
 	let unknown = new YDBError(Status.UNDETERMINED, [])
 	let drops = 0
 	let { store, calls, add } = fixture((statement) => {
 		if (statement === 'DROP' && ++drops === 1) throw unknown
 	})
-	let [a, b] = await Promise.allSettled([add('first'), add('second')])
+	let [a, b] = await Promise.allSettled([store.drop(), add('second')])
 	expect(a).toEqual({ status: 'rejected', reason: unknown })
 	expect(b).toEqual({ status: 'rejected', reason: unknown })
 	await expect(add('third')).rejects.toBe(unknown)
@@ -110,16 +119,16 @@ test('keeps an uncertain explicit drop visible to later writes', async () => {
 	let unknown = new YDBError(Status.UNDETERMINED, [])
 	let drops = 0
 	let { store, calls, add } = fixture((statement) => {
-		if (statement === 'DROP' && ++drops === 2) throw unknown
+		if (statement === 'DROP' && ++drops === 1) throw unknown
 	})
 	await add('initial')
 	await expect(store.drop()).rejects.toBe(unknown)
 	await expect(add('later')).rejects.toBe(unknown)
-	expect(calls).toEqual(['DROP', 'CREATE', 'UPSERT', 'DROP'])
+	expect(calls).toEqual(['CREATE', 'UPSERT', 'DROP'])
 
 	await store.drop()
 	await add('restored')
-	expect(calls).toEqual(['DROP', 'CREATE', 'UPSERT', 'DROP', 'DROP', 'CREATE', 'UPSERT'])
+	expect(calls).toEqual(['CREATE', 'UPSERT', 'DROP', 'DROP', 'CREATE', 'UPSERT'])
 	await store.close()
 })
 
@@ -143,5 +152,5 @@ test('cancelling an explicit drop before CREATE finishes leaves the table usable
 	await first
 	await add('second')
 	await store.close()
-	expect(calls).toEqual(['DROP', 'CREATE', 'UPSERT', 'UPSERT'])
+	expect(calls).toEqual(['CREATE', 'UPSERT', 'UPSERT'])
 })
