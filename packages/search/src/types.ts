@@ -27,6 +27,8 @@ export type Metric =
 	| { similarity: 'cosine' | 'inner_product'; distance?: never }
 
 export type Index = {
+	/** Override the physical index name while keeping a stable logical key. */
+	name?: string
 	field: string
 	prefix?: readonly string[]
 } & (
@@ -47,10 +49,14 @@ type Filterable = Exclude<Scalar, JsonType>
 type FilterKey<F> = Names<F, Filterable | OptionalType<Filterable>>
 type IndexKeys<F> = Names<F, Key | BoolType>
 
+type ColumnNames<F> = Partial<Record<'id' | (keyof F & string), string>>
+
 export type Definition<K extends Key, F extends Fields, I extends Indexes> = {
 	table: string
 	id: K
 	fields: F & { id?: never }
+	/** Physical column names for the logical key and fields. Unmapped names stay unchanged. */
+	columns?: ColumnNames<NoInfer<F>>
 	indexes?: I & {
 		[N in keyof I]: {
 			field: I[N] extends { kind: 'vector' }
@@ -68,6 +74,7 @@ type FrozenIndex<T> = {
 export type CollectionDefinition<K extends Key, F extends Fields, I extends Indexes = {}> = {
 	readonly table: string
 	readonly id: K
+	readonly columns?: Readonly<ColumnNames<F>>
 	readonly fields: { readonly [P in keyof F]: F[P] extends VectorField ? Readonly<F[P]> : F[P] }
 	readonly indexes: { readonly [P in keyof I]: FrozenIndex<I[P]> }
 }
@@ -126,6 +133,9 @@ type Predicate<T> =
 
 export type Filter<F> = {
 	[P in FilterKey<F>]?: Predicate<Native<F[P]>> | Input<F[P]>
+} & {
+	/** Compare the scalar at a relative JSON member path as text. */
+	[P in Names<F, JsonType | OptionalType<JsonType>>]?: { jsonPath: string; eq: string }
 } & {
 	$and?: readonly Filter<F>[]
 	$or?: readonly Filter<F>[]

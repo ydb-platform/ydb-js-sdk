@@ -17,7 +17,7 @@ export function patchStatement(schema: Schema, id: unknown, changes: unknown) {
 			throw new TypeError(`Invalid patch field "${name}"`)
 		}
 
-		return `${quote(name)} = ${params.add(encodeField(schema, name, type, value))}`
+		return `${schema.column(name)} = ${params.add(encodeField(schema, name, type, value))}`
 	})
 
 	if (!assignments.length) {
@@ -26,7 +26,7 @@ export function patchStatement(schema: Schema, id: unknown, changes: unknown) {
 
 	let key = params.add(scalar(schema.id, id))
 	let sql = `UPDATE ${quote(schema.table)}
-		SET ${assignments.join(', ')} WHERE \`id\` = ${key}`
+		SET ${assignments.join(', ')} WHERE ${schema.column('id')} = ${key}`
 
 	return { sql, parameters: params.values }
 }
@@ -63,7 +63,7 @@ function replacement(
 			}
 		}
 
-		return `${quote(name)} = ${params.add(expected)}`
+		return `${schema.column(name)} = ${params.add(expected)}`
 	})
 
 	if (!conditions.length) {
@@ -93,6 +93,7 @@ export function groupWrite(
 			: undefined
 
 	let table = quote(schema.table)
+	let keyColumn = schema.column('id')
 	let limit = params.add(new Uint64(BigInt(maxRows + 1)))
 	let select: string
 	let retained = new Set<unknown>()
@@ -106,10 +107,10 @@ export function groupWrite(
 
 		// Read both the current group and every incoming key in the same serializable attempt.
 		let incoming = params.add(new List(ids, new ListType(schema.id)))
-		select = `SELECT \`id\`, (${next.where}) AS matchesGroup FROM ${table}
-			WHERE (${next.where}) OR \`id\` IN ${incoming}`
+		select = `SELECT ${keyColumn} AS \`id\`, (${next.where}) AS matchesGroup FROM ${table}
+			WHERE (${next.where}) OR ${keyColumn} IN ${incoming}`
 	} else {
-		select = `SELECT \`id\` FROM ${table} WHERE ${filter(schema, params, request.filter)}`
+		select = `SELECT ${keyColumn} FROM ${table} WHERE ${filter(schema, params, request.filter)}`
 	}
 
 	let sql = `${select} LIMIT ${limit}`
@@ -154,7 +155,7 @@ export function groupWrite(
 		}
 
 		if (obsolete.length) {
-			statements.push(`DELETE FROM ${table} WHERE \`id\` IN $ids`)
+			statements.push(`DELETE FROM ${table} WHERE ${keyColumn} IN $ids`)
 			bindings['ids'] = new List(obsolete, new ListType(schema.id))
 		}
 

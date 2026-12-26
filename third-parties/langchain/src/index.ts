@@ -20,3 +20,5 @@ export {
 	YDBVectorStoreArgumentError,
 	YDBVectorStoreOperationError,
 } from './errors.js'
+
+export { YDBRetriever, type YDBRetrieverConfig } from './retriever.js'

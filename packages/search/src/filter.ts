@@ -1,9 +1,10 @@
 import type { Type, Value } from '@ydbjs/value'
 import { List, ListType } from '@ydbjs/value/list'
 import { OptionalType } from '@ydbjs/value/optional'
-import { BoolType, JsonType, Primitive } from '@ydbjs/value/primitive'
+import { BoolType, JsonType, Primitive, Utf8 } from '@ydbjs/value/primitive'
 
-import { type Schema, base, object, quote } from './schema.js'
+import { jsonMemberPath } from './json-path.js'
+import { type Schema, base, object } from './schema.js'
 import { scalar } from './values.js'
 
 let operators = { ne: '!=', gt: '>', gte: '>=', lt: '<', lte: '<=' } as const
@@ -20,9 +21,26 @@ export class Parameters {
 	}
 }
 
-function comparison(params: Parameters, name: string, type: Type, value: unknown) {
-	let column = quote(name)
+function comparison(schema: Schema, params: Parameters, name: string, type: Type, value: unknown) {
+	let column = schema.column(name)
 	let item = base(type)
+
+	if (item instanceof JsonType) {
+		object(value, 'JSON comparison')
+		let { jsonPath, eq } = value
+
+		if (
+			Object.keys(value).length !== 2 ||
+			!Object.hasOwn(value, 'jsonPath') ||
+			!Object.hasOwn(value, 'eq') ||
+			typeof eq !== 'string' ||
+			!eq.isWellFormed()
+		) {
+			throw new TypeError('Expected a JSON comparison with jsonPath and a string eq')
+		}
+
+		return `JSON_VALUE(${column}, ${jsonMemberPath(jsonPath)}) = ${params.add(new Utf8(eq))}`
+	}
 
 	if (value === null) {
 		if (!(type instanceof OptionalType)) {
@@ -109,16 +127,11 @@ export function filter(
 		} else {
 			let type = schema.columns.get(name)
 
-			if (
-				!type ||
-				schema.vectors.has(name) ||
-				base(type) instanceof JsonType ||
-				excluded.includes(name)
-			) {
+			if (!type || schema.vectors.has(name) || excluded.includes(name)) {
 				throw new TypeError(`Cannot filter on "${name}" in this search`)
 			}
 
-			terms.push(comparison(params, name, type, value))
+			terms.push(comparison(schema, params, name, type, value))
 		}
 	}
 
@@ -154,6 +167,8 @@ export function prefix(
 	}
 
 	return keys.map((name) => {
-		return quote(name) + ' = ' + params.add(scalar(schema.columns.get(name)!, input[name]))
+		return (
+			schema.column(name) + ' = ' + params.add(scalar(schema.columns.get(name)!, input[name]))
+		)
 	})
 }

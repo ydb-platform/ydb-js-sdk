@@ -708,3 +708,63 @@ test.runIf(main)(
 		await expect(store.validate({ mode: 'hybrid' }, signal)).rejects.toThrow(/lexical.*missing/)
 	}
 )
+
+test('mapped columns preserve logical keys and fields in retrieval and group writes', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	await using docs = new SearchCollection(sql, {
+		table,
+		id: new Uint64Type(),
+		fields,
+		columns: {
+			id: 'article-id',
+			title: 'article-title',
+			language: 'article-lang',
+			embedding: 'article-vector',
+		},
+		indexes: { semantic: { ...semantic, name: 'actual_vector' } },
+	})
+
+	await docs.create(signal)
+	await docs.upsert(articles, signal)
+	await docs.create({ ifNotExists: true }, signal)
+	await docs.patch(2n, { title: 'renamed' }, signal)
+
+	let [rows] = await sql`
+		SELECT \`article-title\` AS title FROM ${sql.identifier(table)} WHERE \`article-id\` = 2
+	`.signal(signal)
+	expect(rows).toEqual([{ title: 'renamed' }])
+
+	await docs.createIndex('semantic', signal)
+	await docs.validate(signal)
+
+	let actual = await docs.describe(signal)
+	expect(actual.primaryKey).toEqual(['article-id'])
+	expect(actual.indexes[0]?.name).toBe('actual_vector')
+	expect(actual.indexes[0]?.columns).toEqual(['article-lang', 'article-vector'])
+
+	let hits = await docs.ann(
+		{
+			vector: [1, 0, 0],
+			prefix: { language: 'ru' },
+			searchTopSize: 2,
+			fields: ['title'],
+			limit: 1,
+		},
+		signal
+	)
+	expect(hits[0]).toMatchObject({ id: 2n, fields: { title: 'renamed' } })
+
+	let filter = { language: 'ru' }
+	let replacement = { ...articles[1]!, id: 6n, title: 'replacement' }
+
+	expect(await docs.replaceWhere({ filter, records: [replacement], maxRows: 4 }, signal)).toBe(3)
+	expect(await docs.get([2n, 6n], { fields: ['title'] }, signal)).toEqual([
+		{ id: 6n, title: 'replacement' },
+	])
+
+	await docs.delete([6n], signal)
+	expect(await docs.count({ filter }, signal)).toBe(0n)
+	expect(await docs.count(signal)).toBe(2n)
+})

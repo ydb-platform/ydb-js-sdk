@@ -1,7 +1,7 @@
 {
 	"name": "@ydbjs/langchain",
 	"version": "0.3.0-alpha.0",
-	"description": "YDB integration for LangChain.js — VectorStore backed by YDB.",
+	"description": "Vector, full-text and hybrid retrieval for LangChain.js with YDB.",
 	"keywords": [
 		"database",
 		"langchain",
@@ -49,6 +49,7 @@
 	"dependencies": {
 		"@ydbjs/abortable": "^7.0.0-alpha.0",
 		"@ydbjs/debug": "^7.0.0-alpha.0",
+		"@ydbjs/search": "^7.0.0-alpha.0",
 		"@ydbjs/value": "^7.0.0-alpha.0"
 	},
 	"peerDependencies": {

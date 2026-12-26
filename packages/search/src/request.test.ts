@@ -265,3 +265,104 @@ test('only unambiguous indexes can be omitted and hybrid budgets follow the requ
 		}).toThrow(/weights/)
 	}
 })
+
+test('mapped names are quoted as one identifier and cannot shadow score aliases', () => {
+	let columns = { id: 'key-name', body: 'doc`text', vector: '_search_score' }
+	let schema = new Schema({ ...docs.definition, columns })
+
+	columns.id = 'changed'
+	expect(schema.definition.columns?.id).toBe('key-name')
+	expect(Object.isFrozen(schema.definition.columns)).toBe(true)
+	expect(docs.definition).not.toHaveProperty('columns')
+
+	let plan = knn(schema, { ...query, fields: ['body'], filter: { id: 2n } })
+
+	expect(plan.sql).toContain('SELECT `key-name`, Knn::ManhattanDistance(`_search_score`')
+	expect(plan.sql).toContain(' AS `_search_score_`, `doc``text`')
+	expect(plan.sql).toContain('`key-name` = $p')
+	expect(plan.names).toEqual(['body'])
+
+	expect(schema.createIndex('text')).toContain('ON (`doc``text`)')
+	expect(schema.createIndex('scoped')).toContain('ON (`language`, `_search_score`)')
+})
+
+test('column mapping rejects unknown fields, invalid identifiers and physical collisions', () => {
+	for (let columns of [
+		{ missing: 'col' },
+		{ id: 'body' },
+		{ id: 'name', body: 'name' },
+		{ body: '' },
+		{ body: '\x00' },
+		{ vector: '__ydb_synthetic' },
+		{ id: '\uD800' },
+	]) {
+		expect(() => new Schema({ ...docs.definition, columns })).toThrow(TypeError)
+	}
+})
+
+test('physical names select the same indexes in DDL, VIEW and HybridRank', () => {
+	let lexical = { kind: 'fulltext', field: 'body', name: 'text_index' } as const
+	let semantic = {
+		kind: 'vector',
+		field: 'vector',
+		name: 'vector_index',
+		similarity: 'cosine',
+	} as const
+	let schema = new Schema({
+		table: 'docs',
+		id: new Utf8Type(),
+		fields,
+		indexes: { lexical, semantic },
+	})
+
+	expect(schema.createIndex('lexical')).toContain('ADD INDEX `text_index`')
+	expect(fulltext(schema, { text: 'backup', limit: 1 }).sql).toContain('VIEW `text_index`')
+	expect(hybrid(schema, { text: 'backup', vector: [1, 0, 0], limit: 1 }).sql).toContain(
+		'("text_index", "vector_index") AS Indexes'
+	)
+
+	for (let name of ['bad"name', 'text_index']) {
+		expect(
+			() =>
+				new Schema({
+					table: 'docs',
+					id: new Utf8Type(),
+					fields,
+					indexes: { lexical, semantic: { ...semantic, name } },
+				})
+		).toThrow(/index name/)
+	}
+})
+
+test('HybridRank uses the same physical names that passed schema validation', () => {
+	let names = ['text_index', 'text_index', 'different"index']
+	let columns = ['doc-title', 'wrong-column']
+
+	let schema = new Schema({
+		table: 'docs',
+		id: new Utf8Type(),
+		fields,
+		columns: {
+			get body() {
+				return columns.shift()!
+			},
+		},
+		indexes: {
+			lexical: {
+				kind: 'fulltext',
+				field: 'body',
+				get name() {
+					return names.shift()!
+				},
+			},
+			semantic: { kind: 'vector', field: 'vector', similarity: 'cosine' },
+		},
+	})
+
+	let plan = hybrid(schema, { text: 'backup', vector: [1, 0, 0], limit: 1 })
+
+	expect(plan.sql).toContain('("text_index", "semantic") AS Indexes')
+	expect(plan.sql).toContain('FulltextScore(`doc-title`')
+	expect(names).toHaveLength(2)
+	expect(columns).toHaveLength(1)
+})

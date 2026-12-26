@@ -97,25 +97,36 @@ class Documents<K extends Key, F extends Fields> {
 
 	/** All declared columns are required. One invocation commits one batch, or joins the caller's transaction. */
 	upsert(records: readonly RecordInput<K, F>[], signal?: AbortSignal): Promise<void> {
-		return this.#run(signal, async (operation) => {
-			if (!Array.isArray(records)) {
-				throw new TypeError('Expected an array of records')
-			}
+		return this.#run(signal, (operation) => this.#write(this.#prepare(records), operation))
+	}
 
-			if (!records.length) {
-				return
-			}
+	/** Validate and snapshot a batch before an asynchronous step such as table creation. No I/O until invoked. */
+	prepareUpsert(records: readonly RecordInput<K, F>[]) {
+		let rows = this.#prepare(records)
 
-			let schema = this.#schema
-			let rows = batch(schema, records)
+		return (signal?: AbortSignal) =>
+			this.#run(signal, (operation) => this.#write(rows, operation))
+	}
 
-			await this.#execute(operation, false, (executor) => {
-				return executor.execute(
-					schema.upsertSql,
-					{ rows },
-					this.#tx ? { signal: operation } : { isolation: 'serializableReadWrite' }
-				)
-			})
+	#prepare(records: readonly RecordInput<K, F>[]) {
+		if (!Array.isArray(records)) {
+			throw new TypeError('Expected an array of records')
+		}
+
+		return records.length ? batch(this.#schema, records) : undefined
+	}
+
+	async #write(rows: ReturnType<typeof batch> | undefined, operation: AbortSignal) {
+		if (!rows) {
+			return
+		}
+
+		await this.#execute(operation, false, (executor) => {
+			return executor.execute(
+				this.#schema.upsertSql,
+				{ rows },
+				this.#tx ? { signal: operation } : { isolation: 'serializableReadWrite' }
+			)
 		})
 	}
 
@@ -139,7 +150,7 @@ class Documents<K extends Key, F extends Fields> {
 				new ListType(schema.id)
 			)
 
-			let sql = `DELETE FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+			let sql = `DELETE FROM ${quote(schema.table)} WHERE ${schema.column('id')} IN $ids`
 
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
@@ -282,7 +293,7 @@ class Documents<K extends Key, F extends Fields> {
 			}
 
 			let keys = new List([...unique.values()], new ListType(schema.id))
-			let sql = `SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+			let sql = `SELECT ${schema.columnList(names)} FROM ${quote(schema.table)} WHERE ${schema.column('id')} IN $ids`
 
 			let found = await this.#execute(operation, true, async (executor) => {
 				let rows = new Map<unknown, Row<K, F>>()
@@ -568,10 +579,28 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Create the table only. Load representative vectors before building an ANN index. */
-	create(signal?: AbortSignal) {
-		return this.#operations.run(signal, (operation) => {
-			return this.#ddl(this.#schema.create(), operation)
-		})
+	create(signal?: AbortSignal): Promise<void>
+	create(settings: { ifNotExists: boolean }, signal?: AbortSignal): Promise<void>
+	create(settings?: AbortSignal | { ifNotExists: boolean }, signal?: AbortSignal) {
+		return this.#operations.run(
+			settings instanceof AbortSignal ? settings : signal,
+			(operation) => {
+				if (settings instanceof AbortSignal && signal !== undefined) {
+					throw new TypeError('Provide only one create signal')
+				}
+
+				if (settings === undefined || settings instanceof AbortSignal) {
+					return this.#ddl(this.#schema.create(), operation)
+				}
+
+				options(settings, ['ifNotExists'], 'create')
+				if (typeof settings.ifNotExists !== 'boolean') {
+					throw new TypeError('ifNotExists must be a boolean')
+				}
+
+				return this.#ddl(this.#schema.create(settings.ifNotExists), operation)
+			}
+		)
 	}
 
 	/** Wait for ADD INDEX. Cancellation stops waiting and does not establish whether the server finished. */

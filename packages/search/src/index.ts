@@ -32,4 +32,6 @@ export {
 	type EmbeddingModel,
 } from './store.js'
 
+export { jsonEquals } from './json-path.js'
+
 export { mmr, rerank, type ScoreTexts } from './ranking.js'

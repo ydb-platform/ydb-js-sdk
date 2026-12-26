@@ -200,7 +200,8 @@ function validateVector(
 
 function validateFulltext(
 	index: TableIndexDescription,
-	expected: Extract<Index, { kind: 'fulltext' }>
+	expected: Extract<Index, { kind: 'fulltext' }>,
+	field: string
 ) {
 	if (index.type.case !== 'globalFulltextRelevanceIndex') {
 		throw new Error(`Index "${index.name}" must be a fulltext_relevance index for BM25.`)
@@ -211,7 +212,7 @@ function validateFulltext(
 
 	if (
 		columns?.length !== 1 ||
-		columns[0]?.column !== expected.field ||
+		columns[0]?.column !== field ||
 		analyzer?.tokenizer !== Tokenizer.STANDARD ||
 		(analyzer.useFilterLowercase ?? false) !== (expected.lowercase ?? true) ||
 		(analyzer.useFilterSnowball ?? false) !== (expected.stemming !== undefined) ||
@@ -223,7 +224,7 @@ function validateFulltext(
 		analyzer.useFilterSuperlemmer
 	) {
 		throw new Error(
-			`Index "${index.name}" has incompatible full-text analyzer settings for "${expected.field}".`
+			`Index "${index.name}" has incompatible full-text analyzer settings for "${field}".`
 		)
 	}
 }
@@ -237,29 +238,36 @@ export function validateDescription(
 		throw new Error(`Search requires a row-oriented table, got "${schema.table}".`)
 	}
 
-	if (table.primaryKey.length !== 1 || table.primaryKey[0] !== 'id') {
-		throw new Error(`Table "${schema.table}" must have id as its only primary key column.`)
+	let primaryKey = schema.columnName('id')
+	if (table.primaryKey.length !== 1 || table.primaryKey[0] !== primaryKey) {
+		throw new Error(
+			`Table "${schema.table}" must have ${primaryKey} as its only primary key column.`
+		)
 	}
 
 	let columns = new Map(table.columns.map((column) => [column.name, column]))
 
-	for (let [name, expected] of schema.columns) {
+	for (let [field, expected] of schema.columns) {
+		let name = schema.columnName(field)
 		let column = columns.get(name)
+
 		if (!column?.type || !equals(TypeSchema, column.type, expected.encode())) {
 			throw new Error(
 				`Table "${schema.table}" requires column "${name}" of type ${typeToString(expected)}.`
 			)
 		}
+
+		columns.delete(name)
 	}
 
-	for (let column of table.columns) {
+	for (let column of columns.values()) {
 		// YDB encodes ordinary nullable columns as Optional. Only PG needs the separate flag.
 		let required =
 			column.type?.type.case === 'pgType'
 				? column.notNull
 				: column.type?.type.case !== 'optionalType'
 
-		if (!schema.columns.has(column.name) && required && !column.defaultValue.case) {
+		if (required && !column.defaultValue.case) {
 			throw new Error(
 				`Table "${schema.table}" requires undeclared column "${column.name}" without a default.`
 			)
@@ -270,7 +278,7 @@ export function validateDescription(
 
 	for (let name of names) {
 		let expected = schema.index(name)
-		let index = indexes.get(name)
+		let index = indexes.get(expected.name ?? name)
 
 		if (!index || index.status !== IndexStatus.READY) {
 			throw new Error(
@@ -278,7 +286,10 @@ export function validateDescription(
 			)
 		}
 
-		let keys = [...(expected.prefix ?? []), expected.field]
+		let keys = [...(expected.prefix ?? []), expected.field].map((field) =>
+			schema.columnName(field)
+		)
+
 		if (
 			index.indexColumns.length !== keys.length ||
 			keys.some((key, i) => key !== index.indexColumns[i])
@@ -289,7 +300,7 @@ export function validateDescription(
 		if (expected.kind === 'vector') {
 			validateVector(index, expected, schema.vectors.get(expected.field)!)
 		} else {
-			validateFulltext(index, expected)
+			validateFulltext(index, expected, schema.columnName(expected.field))
 		}
 	}
 }

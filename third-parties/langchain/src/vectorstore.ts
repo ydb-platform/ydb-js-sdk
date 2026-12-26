@@ -1,37 +1,32 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Abortable } from 'node:events'
 import { abortable, linkSignals } from '@ydbjs/abortable'
-import { kRegisterLibrary } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 import { type QueryClient, identifier } from '@ydbjs/query'
-import {
-	type QueryClientHandle,
-	type QueryClientSource,
-	QueryClientSourceError,
-	acquireQueryClient,
-	inQueryScope,
-} from '@ydbjs/query/interop'
-import { Uint64 } from '@ydbjs/value/primitive'
+import { type QueryClientHandle, type QueryClientSource, inQueryScope } from '@ydbjs/query/interop'
 import { Float32Vector } from '@ydbjs/value/vector'
 import type { Callbacks } from '@langchain/core/callbacks/manager'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 import {
+	type MaxMarginalRelevanceSearchOptions,
 	VectorStore,
 	VectorStoreRetriever,
 	type VectorStoreRetrieverInput,
 } from '@langchain/core/vectorstores'
 import { type RunnableConfig, ensureConfig } from '@langchain/core/runnables'
 import { Document } from '@langchain/core/documents'
+import type { BaseRetriever, BaseRetrieverInput } from '@langchain/core/retrievers'
 
-import pkg from '../package.json' with { type: 'json' }
-
-import { escJsonPathKey } from './encoding.js'
+import { acquireClient } from './connection.js'
+import { SearchRetriever } from './retriever.js'
+import { DocumentSearch, metadataFilter, searchLayout } from './search.js'
 import {
 	YDBVectorStoreArgumentError,
 	YDBVectorStoreConfigError,
 	YDBVectorStoreOperationError,
 } from './errors.js'
 
+let storeType = 'ydb'
 let cleanupLogger = loggers.error.extend('langchain')
 
 /**
@@ -62,19 +57,6 @@ export const YDBSearchStrategy = {
 export type YDBSearchStrategyType = (typeof YDBSearchStrategy)[keyof typeof YDBSearchStrategy]
 
 /**
- * Maps each strategy to its `WITH` clause fragment for `vector_kmeans_tree`
- * index DDL. `Record` enforces exhaustiveness at compile time — a new strategy
- * added to {@link YDBSearchStrategy} must be added here too.
- */
-let INDEX_STRATEGY_DDL: Record<YDBSearchStrategyType, string> = {
-	CosineSimilarity: "similarity = 'cosine'",
-	InnerProductSimilarity: "similarity = 'inner_product'",
-	CosineDistance: "distance = 'cosine'",
-	EuclideanDistance: "distance = 'euclidean'",
-	ManhattanDistance: "distance = 'manhattan'",
-}
-
-/**
  * Mapping from logical field names to physical column names in the YDB table.
  * Override any field via `columnMap` in the store config when the table
  * schema uses non-default names.
@@ -92,7 +74,10 @@ export interface YDBColumnMap {
 
 /** Common options, independent of how the driver is provided. */
 export interface YDBVectorStoreBaseConfig {
-	/** YDB table name. Defaults to `"langchain_vectors"`. */
+	/**
+	 * Table path relative to the connected database (e.g. `search/knowledge`)
+	 * or absolute (e.g. `/local/search/knowledge`). Defaults to `langchain_vectors`.
+	 */
 	table?: string
 	/**
 	 * Override individual column names when the table was not created by this
@@ -100,6 +85,8 @@ export interface YDBVectorStoreBaseConfig {
 	 * overridden — omitted fields keep their defaults.
 	 */
 	columnMap?: Partial<YDBColumnMap>
+	/** BM25 index on the document text. Defaults to `langchain_fulltext_index`. */
+	fullTextIndexName?: string
 	/**
 	 * Vector similarity/distance function used in KNN search.
 	 * Defaults to `YDBSearchStrategy.CosineSimilarity`.
@@ -107,7 +94,7 @@ export interface YDBVectorStoreBaseConfig {
 	 */
 	strategy?: YDBSearchStrategyType
 	/**
-	 * Drop the table before the store's first lazy initialization. A confirmed
+	 * Drop the table before the first write or schema setup. A confirmed
 	 * drop is consumed even if creating the table subsequently fails. Defaults to `false`.
 	 */
 	dropExistingTable?: boolean
@@ -180,16 +167,12 @@ export type YDBVectorStoreQueryClientConfig = Extract<
 	{ queryClient: QueryClient }
 >
 
-/**
- * Config for {@link YDBVectorStore.fromExistingTable}. Like
- * {@link YDBVectorStoreConfig} but `table` is required (connecting to "the
- * existing table" without naming it is almost always a footgun) and
- * `dropExistingTable` is forbidden (it would defeat the purpose).
- */
+/** Opening an existing table requires its path and skips schema initialization. */
 export type YDBVectorStoreExistingTableConfig = Omit<
 	YDBVectorStoreBaseConfig,
 	'table' | 'dropExistingTable'
 > & {
+	/** Absolute YDB table path or path relative to the connected database. */
 	table: string
 	dropExistingTable?: never
 } & YDBVectorStoreIndexOptions &
@@ -205,8 +188,7 @@ export type YDBVectorStoreExistingTableConfig = Omit<
  *
  * **Limitations:**
  * - Values must be strings (JSON scalars are compared as text).
- * - Cannot be used together with `indexEnabled: true` — the vector index
- *   does not support pre-filtering.
+ * - Supported by exact vector and full-text retrieval. ANN and hybrid reject filters.
  */
 export type YDBFilter = Record<string, string>
 
@@ -225,14 +207,42 @@ export type YDBVectorStoreDeleteParams = Abortable & {
 	deleteAll?: boolean
 }
 
-function quotedName(name: string): string {
-	if (typeof name !== 'string' || name.length === 0) {
-		throw new YDBVectorStoreConfigError(
-			'Table, column and index names must be non-empty strings.'
+type NativeRetrieverOptions = BaseRetrieverInput & { k?: number } & (
+		| { searchType: 'fulltext'; filter?: YDBFilter }
+		| { searchType: 'hybrid'; filter?: never }
+	)
+
+function validateRetrieverOptions(options: { searchType?: string; searchKwargs?: unknown }) {
+	let type = options?.searchType ?? 'similarity'
+	if (!options || !['similarity', 'mmr', 'fulltext', 'hybrid'].includes(type)) {
+		throw new YDBVectorStoreArgumentError(
+			'Expected similarity, mmr, fulltext or hybrid searchType.'
 		)
 	}
 
-	return identifier(name).toString()
+	let allowed = ['searchType', 'k', 'filter', 'callbacks', 'metadata', 'tags', 'verbose']
+
+	if (type === 'mmr') {
+		allowed.push('searchKwargs')
+
+		let kwargs = options.searchKwargs
+		if (
+			kwargs !== undefined &&
+			(!kwargs ||
+				typeof kwargs !== 'object' ||
+				Object.keys(kwargs).some((key) => key !== 'lambda' && key !== 'fetchK'))
+		) {
+			throw new YDBVectorStoreArgumentError(
+				'MMR searchKwargs accepts only fetchK and lambda.'
+			)
+		}
+	}
+
+	for (let name of Object.keys(options)) {
+		if (!allowed.includes(name)) {
+			throw new YDBVectorStoreArgumentError(`Unsupported retriever option "${name}".`)
+		}
+	}
 }
 
 function assertSameLength(nameA: string, lenA: number, nameB: string, lenB: number): void {
@@ -249,30 +259,55 @@ function validateIds(ids: string[]): void {
 	}
 
 	for (let id of ids) {
-		if (typeof id !== 'string' || id.length === 0) {
+		if (typeof id !== 'string' || id.length === 0 || !id.isWellFormed()) {
 			throw new YDBVectorStoreArgumentError('ids must be an array of non-empty strings.')
 		}
 	}
 }
 
-function documentIds(documents: Document[], options: YDBVectorStoreAddOptions): string[] {
-	if (options.ids !== undefined) {
-		validateIds(options.ids)
-		assertSameLength('ids', options.ids.length, 'documents', documents.length)
+function documentIds(documents: Document[], options: YDBVectorStoreAddOptions, batchSize: number) {
+	let ids =
+		options.ids === undefined
+			? documents.map(({ id }) => (id === undefined ? crypto.randomUUID() : id))
+			: options.ids
 
-		return options.ids.slice()
-	}
+	validateIds(ids)
+	assertSameLength('ids', ids.length, 'documents', documents.length)
 
-	let ids = documents.map((document) => {
-		if (document.id === undefined) {
-			return crypto.randomUUID()
+	let unique = new Set<string>()
+
+	for (let i = 0; i < ids.length; i++) {
+		if (i % batchSize === 0) {
+			unique.clear()
 		}
 
-		return document.id
-	})
-	validateIds(ids)
+		let id = ids[i]!
+		if (unique.has(id)) {
+			throw new YDBVectorStoreArgumentError('Duplicate document ids in a batch.')
+		}
 
-	return ids
+		unique.add(id)
+	}
+
+	return options.ids === undefined ? ids : ids.slice()
+}
+
+function documentFields({ pageContent, metadata = {} }: Document) {
+	if (typeof pageContent !== 'string' || !pageContent.isWellFormed()) {
+		throw new YDBVectorStoreArgumentError('Expected a Unicode string for pageContent.')
+	}
+
+	if (
+		!metadata ||
+		typeof metadata !== 'object' ||
+		(Object.getPrototypeOf(metadata) !== Object.prototype &&
+			Object.getPrototypeOf(metadata) !== null) ||
+		typeof metadata.toJSON === 'function'
+	) {
+		throw new YDBVectorStoreArgumentError('Expected a JSON object for document metadata.')
+	}
+
+	return { pageContent, metadata }
 }
 
 function assertPositiveInteger(option: string, value: number): void {
@@ -289,62 +324,30 @@ function assertNonNegativeInteger(name: string, value: number): void {
 	}
 }
 
-/**
- * Resolved snapshot of {@link YDBVectorStoreIndexOptions} with defaults applied
- * and tuning values validated. Fields are always populated; when the index is
- * disabled they hold defaults that are never read (callers gate on `enabled`).
- */
-class YDBVectorIndexConfig {
-	readonly enabled: boolean
-	readonly name: string
-	readonly levels: number
-	readonly clusters: number
-	readonly vectorDimension: number | undefined
-	readonly treeSearchTopSize: number
-
-	constructor(opts: YDBVectorStoreIndexOptions) {
-		if (opts.indexEnabled !== undefined && typeof opts.indexEnabled !== 'boolean') {
-			throw new YDBVectorStoreConfigError('indexEnabled must be a boolean.')
-		}
-
-		if (opts.indexEnabled) {
-			this.enabled = true
-			this.name = quotedName(opts.indexName ?? 'langchain_vector_index')
-			this.levels = opts.indexConfigLevels ?? 2
-			this.clusters = opts.indexConfigClusters ?? 128
-			this.vectorDimension = opts.indexVectorDimension
-			this.treeSearchTopSize = opts.indexTreeSearchTopSize ?? 1
-
-			assertPositiveInteger('indexVectorDimension', this.vectorDimension)
-			assertPositiveInteger('indexConfigLevels', this.levels)
-			assertPositiveInteger('indexConfigClusters', this.clusters)
-			assertPositiveInteger('indexTreeSearchTopSize', this.treeSearchTopSize)
-		} else {
-			if (
-				opts.indexName !== undefined ||
-				opts.indexVectorDimension !== undefined ||
-				opts.indexConfigLevels !== undefined ||
-				opts.indexConfigClusters !== undefined ||
-				opts.indexTreeSearchTopSize !== undefined
-			) {
-				throw new YDBVectorStoreConfigError(
-					'Vector index options require indexEnabled: true.'
-				)
-			}
-
-			this.enabled = false
-			this.name = 'langchain_vector_index'
-			this.levels = 2
-			this.clusters = 128
-			this.vectorDimension = undefined
-			this.treeSearchTopSize = 1
-		}
+function indexDimension(opts: YDBVectorStoreIndexOptions) {
+	if (opts.indexEnabled !== undefined && typeof opts.indexEnabled !== 'boolean') {
+		throw new YDBVectorStoreConfigError('indexEnabled must be a boolean.')
 	}
 
-	/** Type-narrowing guard. After `if (cfg.isEnabled())`, `vectorDimension` is `number`. */
-	isEnabled(): this is YDBVectorIndexConfig & { vectorDimension: number } {
-		return this.enabled
+	if (opts.indexEnabled) {
+		assertPositiveInteger('indexVectorDimension', opts.indexVectorDimension)
+		assertPositiveInteger('indexConfigLevels', opts.indexConfigLevels ?? 2)
+		assertPositiveInteger('indexConfigClusters', opts.indexConfigClusters ?? 128)
+
+		return opts.indexVectorDimension
 	}
+
+	if (
+		opts.indexName !== undefined ||
+		opts.indexVectorDimension !== undefined ||
+		opts.indexConfigLevels !== undefined ||
+		opts.indexConfigClusters !== undefined ||
+		opts.indexTreeSearchTopSize !== undefined
+	) {
+		throw new YDBVectorStoreConfigError('Vector index options require indexEnabled: true.')
+	}
+
+	return undefined
 }
 
 interface TableInitialization {
@@ -387,14 +390,9 @@ export class YDBVectorStore extends VectorStore {
 	#pendingDrop: Promise<void> | undefined
 
 	#table: string
-	#columnMap: YDBColumnMap
-
-	#strategy: YDBSearchStrategyType
-
+	#search: DocumentSearch
+	#dimension: number | undefined
 	#batchSize: number
-
-	#indexConfig: YDBVectorIndexConfig
-
 	#dropExistingTable: boolean
 
 	#closing?: Promise<void>
@@ -402,37 +400,23 @@ export class YDBVectorStore extends VectorStore {
 	#drain?: PromiseWithResolvers<void>
 
 	override _vectorstoreType(): string {
-		return 'ydb'
+		return storeType
 	}
 
 	constructor(embeddings: EmbeddingsInterface, config: YDBVectorStoreConfig) {
-		super(embeddings, config)
+		super(embeddings, {})
 
-		this.#table = quotedName(config.table ?? 'langchain_vectors')
-		this.#columnMap = {
-			id: quotedName(config.columnMap?.id ?? 'id'),
-			document: quotedName(config.columnMap?.document ?? 'document'),
-			embedding: quotedName(config.columnMap?.embedding ?? 'embedding'),
-			metadata: quotedName(config.columnMap?.metadata ?? 'metadata'),
-		}
+		let table = config.table === undefined ? 'langchain_vectors' : config.table
+		let layout = searchLayout({ ...config, table })
 
-		if (new Set(Object.values(this.#columnMap)).size !== 4) {
-			throw new YDBVectorStoreConfigError('Column names must be distinct.')
-		}
-
-		this.#strategy = config.strategy ?? YDBSearchStrategy.CosineSimilarity
-		if (
-			typeof this.#strategy !== 'string' ||
-			!Object.hasOwn(INDEX_STRATEGY_DDL, this.#strategy)
-		) {
-			throw new YDBVectorStoreConfigError(
-				`Unknown search strategy: "${this.#strategy}". Valid values: ${Object.keys(INDEX_STRATEGY_DDL).join(', ')}.`
-			)
-		}
-
+		this.#table = identifier(table).toString()
+		this.#dimension = indexDimension(config)
 		this.#batchSize = config.batchSize ?? 32
 		assertPositiveInteger('batchSize', this.#batchSize)
-		this.#indexConfig = new YDBVectorIndexConfig(config)
+
+		if (this.#batchSize > 4096) {
+			throw new YDBVectorStoreConfigError('batchSize cannot exceed 4096.')
+		}
 
 		if (
 			config.dropExistingTable !== undefined &&
@@ -443,22 +427,8 @@ export class YDBVectorStore extends VectorStore {
 
 		this.#dropExistingTable = config.dropExistingTable ?? false
 
-		try {
-			this.#handle = acquireQueryClient(config)
-		} catch (error) {
-			if (error instanceof QueryClientSourceError) {
-				throw new YDBVectorStoreConfigError(error.message)
-			}
-			throw error
-		}
-
-		// A borrowed driver can be from a different installed copy of core.
-		this.#handle.client.driver[kRegisterLibrary]?.('@ydbjs/langchain', pkg.version)
-	}
-
-	// Similarity strategies sort highest-first; distance strategies lowest-first.
-	get #sortOrder(): 'ASC' | 'DESC' {
-		return this.#strategy.endsWith('Similarity') ? 'DESC' : 'ASC'
+		this.#handle = acquireClient(config)
+		this.#search = new DocumentSearch(this.#handle.client, layout)
 	}
 
 	#assertOpen(): void {
@@ -476,7 +446,10 @@ export class YDBVectorStore extends VectorStore {
 		}
 	}
 
-	#run<T>(options: Abortable, action: (operation: Abortable) => Promise<T>): Promise<T> {
+	#run<T>(
+		options: Abortable,
+		action: (operation: { signal: AbortSignal }) => Promise<T>
+	): Promise<T> {
 		this.#assertOpen()
 
 		let { client } = this.#handle
@@ -553,8 +526,21 @@ export class YDBVectorStore extends VectorStore {
 		}
 	}
 
+	#ensureReadable(operation: Abortable) {
+		if (this.#dropExistingTable && !this.#initialization && !this.#pendingDrop) {
+			throw new YDBVectorStoreOperationError(
+				'Write documents or explicitly drop the table before searching with dropExistingTable enabled.'
+			)
+		}
+
+		return this.#ensureTable(operation)
+	}
+
 	async #runInit(operation: Abortable): Promise<void> {
-		let { id, document, embedding, metadata } = this.#columnMap
+		if (this.#dimension !== undefined) {
+			this.#search.vectors(this.#dimension)
+		}
+
 		if (this.#dropExistingTable) {
 			await this.#handle.client.retrySession(operation, (session) => {
 				return session.execute(`DROP TABLE IF EXISTS ${this.#table}`)
@@ -563,15 +549,7 @@ export class YDBVectorStore extends VectorStore {
 			this.#dropExistingTable = false
 		}
 
-		await this.#handle.client.retrySession(operation, (session) => {
-			return session.execute(`CREATE TABLE IF NOT EXISTS ${this.#table} (
-				${id} Utf8,
-				${document} Utf8,
-				${embedding} String,
-				${metadata} Json,
-				PRIMARY KEY (${id})
-			)`)
-		})
+		await this.#search.create(operation.signal)
 	}
 
 	/**
@@ -592,14 +570,14 @@ export class YDBVectorStore extends VectorStore {
 	): Promise<string[]> {
 		return this.#run(options, async (operation) => {
 			assertSameLength('vectors', vectors.length, 'documents', documents.length)
-			let ids = documentIds(documents, options)
+			let ids = documentIds(documents, options, this.#batchSize)
 			this.#validateDimensions(vectors)
 
 			for (let i = 0; i < vectors.length; i += this.#batchSize) {
 				// oxlint-disable-next-line no-await-in-loop
 				await this.#writeBatch(
 					vectors.slice(i, i + this.#batchSize),
-					documents.slice(i, i + this.#batchSize),
+					documents.slice(i, i + this.#batchSize).map(documentFields),
 					ids.slice(i, i + this.#batchSize),
 					operation
 				)
@@ -611,7 +589,7 @@ export class YDBVectorStore extends VectorStore {
 
 	#validateDimensions(
 		vectors: ArrayLike<number>[],
-		dimension = this.#indexConfig.vectorDimension
+		dimension = this.#dimension
 	): number | undefined {
 		for (let vector of vectors) {
 			let length = vector?.length
@@ -622,9 +600,9 @@ export class YDBVectorStore extends VectorStore {
 				)
 			}
 
-			if (!Number.isSafeInteger(length) || length < 1) {
+			if (!Number.isSafeInteger(length) || length < 1 || length > 16384) {
 				throw new YDBVectorStoreArgumentError(
-					'Vector dimension must be a positive integer.'
+					'Vector dimension must be a positive integer up to 16384.'
 				)
 			}
 
@@ -637,7 +615,10 @@ export class YDBVectorStore extends VectorStore {
 			}
 
 			for (let index = 0; index < length; index++) {
-				if (!Number.isFinite(vector[index])) {
+				if (
+					!Number.isFinite(vector[index]) ||
+					!Number.isFinite(Math.fround(vector[index]!))
+				) {
 					throw new YDBVectorStoreArgumentError(
 						`Vector coordinate ${index} must be finite.`
 					)
@@ -654,23 +635,27 @@ export class YDBVectorStore extends VectorStore {
 		ids: string[],
 		operation: Abortable
 	): Promise<void> {
+		let rows = this.#search.vectors(vectors[0]!.length)
 		let batch = documents.map((doc, i) => {
+			let vector = vectors[i]!
+
 			return {
 				id: ids[i]!,
 				document: doc.pageContent,
-				metadata: JSON.stringify(doc.metadata ?? {}),
-				embedding: new Float32Vector(vectors[i]!),
+				metadata: doc.metadata,
+				embedding:
+					Array.isArray(vector) ||
+					vector instanceof Float32Array ||
+					vector instanceof Float64Array
+						? vector
+						: new Float32Vector(vector),
 			}
 		})
 
-		await this.#ensureTable(operation)
-		let { id, document, embedding, metadata } = this.#columnMap
-		let text = `UPSERT INTO ${this.#table} (${id}, ${document}, ${embedding}, ${metadata})
-			SELECT id, document, embedding, CAST(metadata AS Json) FROM AS_TABLE($batch)`
+		let write = rows.prepareUpsert(batch)
 
-		await this.#handle.client.retrySession(operation, (session) => {
-			return session.execute(text, { batch })
-		})
+		await this.#ensureTable(operation)
+		await write(operation.signal)
 	}
 
 	/**
@@ -683,12 +668,12 @@ export class YDBVectorStore extends VectorStore {
 		options: YDBVectorStoreAddOptions = {}
 	): Promise<string[]> {
 		return this.#run(options, async (operation) => {
-			let ids = documentIds(documents, options)
-			let dimension = this.#indexConfig.vectorDimension
+			let ids = documentIds(documents, options, this.#batchSize)
+			let dimension = this.#dimension
 
 			for (let i = 0; i < documents.length; i += this.#batchSize) {
 				operation.signal?.throwIfAborted()
-				let batch = documents.slice(i, i + this.#batchSize)
+				let batch = documents.slice(i, i + this.#batchSize).map(documentFields)
 				// oxlint-disable-next-line no-await-in-loop
 				let vectors = await abortable(
 					operation.signal,
@@ -734,9 +719,39 @@ export class YDBVectorStore extends VectorStore {
 				return []
 			}
 
+			let conditions = this.#conditions(k, filter)
 			let vector = await abortable(operation.signal, this.embeddings.embedQuery(query))
 
-			return this.#searchVector(vector, k, filter, operation)
+			return this.#searchVector(vector, k, conditions, operation)
+		})
+	}
+
+	override async maxMarginalRelevanceSearch(
+		query: string,
+		options: MaxMarginalRelevanceSearchOptions<YDBFilter>,
+		_callbacks?: Callbacks
+	): Promise<Document[]> {
+		return this.#run({}, async (operation) => {
+			let { k, fetchK = Math.max(k, 20), lambda = 0.5, filter } = options
+			if (
+				!Number.isSafeInteger(k) ||
+				!Number.isSafeInteger(fetchK) ||
+				k < 1 ||
+				k > fetchK ||
+				fetchK > 256
+			) {
+				throw new YDBVectorStoreArgumentError('MMR requires 1 <= k <= fetchK <= 256.')
+			}
+
+			if (!Number.isFinite(lambda) || lambda < 0 || lambda > 1) {
+				throw new YDBVectorStoreArgumentError('MMR requires lambda between 0 and 1.')
+			}
+
+			let conditions = this.#conditions(fetchK, filter)
+			let coordinates = await abortable(operation.signal, this.embeddings.embedQuery(query))
+			let vector = await this.#prepareVector(coordinates, operation)
+
+			return this.#search.diverse(vector, conditions, { k, fetchK, lambda }, operation.signal)
 		})
 	}
 
@@ -756,98 +771,54 @@ export class YDBVectorStore extends VectorStore {
 		filter?: this['FilterType']
 	): Promise<[Document, number][]> {
 		return this.#run({}, (operation) => {
-			return this.#searchVector(query, k, filter, operation)
+			assertNonNegativeInteger('k', k)
+			if (k === 0) return Promise.resolve([])
+
+			return this.#searchVector(query, k, this.#conditions(k, filter), operation)
 		})
 	}
 
-	async #searchVector(
-		query: ArrayLike<number>,
-		k: number,
-		filter: this['FilterType'] | undefined,
-		operation: Abortable
-	): Promise<[Document, number][]> {
-		assertNonNegativeInteger('k', k)
-
-		if (k === 0) {
-			return []
+	#conditions(k: number, filter: YDBFilter | undefined) {
+		if (k > 4096) {
+			throw new YDBVectorStoreArgumentError('k cannot exceed 4096.')
 		}
 
-		this.#validateDimensions([query])
-
-		let entries = Object.entries(filter ?? {})
-		if (entries.length && this.#indexConfig.enabled) {
+		let conditions = metadataFilter(filter)
+		if (conditions.filter && this.#dimension !== undefined) {
 			throw new YDBVectorStoreOperationError(
 				'Cannot use metadata filter with vector index enabled.'
 			)
 		}
 
-		let { id, document, embedding, metadata } = this.#columnMap
-		let conditions = entries.map(([key, value], i) => {
-			if (typeof value !== 'string') {
-				throw new YDBVectorStoreArgumentError('Metadata filter values must be strings.')
-			}
+		return conditions
+	}
 
-			return `JSON_VALUE(${metadata}, '$.${escJsonPathKey(key)}') = $filter${i}`
-		})
+	async #searchVector(
+		query: ArrayLike<number>,
+		k: number,
+		conditions: ReturnType<typeof metadataFilter>,
+		operation: Abortable
+	): Promise<[Document, number][]> {
+		let vector = await this.#prepareVector(query, operation)
+
+		return this.#search.similarity(
+			vector,
+			k,
+			conditions,
+			this.#dimension !== undefined,
+			operation.signal
+		)
+	}
+
+	async #prepareVector(query: ArrayLike<number>, operation: Abortable) {
+		this.#validateDimensions([query])
 
 		let vector = new Float32Vector(query)
-		let index = this.#indexConfig
-		let pragma = index.enabled
-			? `PRAGMA ydb.KMeansTreeSearchTopSize = "${index.treeSearchTopSize}";`
-			: ''
-		let view = index.enabled ? ' VIEW ' + index.name : ''
-		let where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''
-		let text = `${pragma}
-			SELECT ${id} AS id, ${document} AS document, ${metadata} AS metadata,
-				Knn::${this.#strategy}(${embedding}, $vector) AS score
-			FROM ${this.#table}${view}
-			${where}
-			ORDER BY score ${this.#sortOrder} LIMIT $k`
+		this.#search.vectors(vector.dimension)
 
-		type SearchResultRow = {
-			id: string
-			document: string
-			// Json column — string when the driver returns raw text, parsed value otherwise.
-			metadata: string | Record<string, unknown> | null
-			score: number | null
-		}
+		await this.#ensureReadable(operation)
 
-		await this.#ensureTable(operation)
-
-		let { resultSets } = await this.#handle.client.retrySession(
-			{ ...operation, idempotent: true },
-			(session) => {
-				let parameters: Record<string, Uint64 | Float32Vector | string> = {
-					vector,
-					k: new Uint64(BigInt(k)),
-				}
-
-				entries.forEach(([, value], i) => {
-					parameters['filter' + i] = value
-				})
-
-				return session.execute<[SearchResultRow]>(text, parameters)
-			}
-		)
-
-		return (resultSets[0]?.rows ?? []).map((row) => {
-			if (typeof row.score !== 'number' || !Number.isFinite(row.score)) {
-				throw new YDBVectorStoreOperationError(
-					'YDB returned an invalid vector score; check the stored vector format and dimensions.'
-				)
-			}
-			return [
-				new Document({
-					id: row.id,
-					pageContent: row.document,
-					metadata:
-						typeof row.metadata === 'string'
-							? JSON.parse(row.metadata)
-							: (row.metadata ?? {}),
-				}),
-				row.score,
-			]
-		})
+		return vector
 	}
 
 	/**
@@ -875,17 +846,16 @@ export class YDBVectorStore extends VectorStore {
 					return session.execute(`DELETE FROM ${this.#table}`)
 				})
 			} else if (params.ids && params.ids.length > 0) {
+				if (params.ids.length > 4096) {
+					throw new YDBVectorStoreArgumentError(
+						'Cannot delete more than 4096 IDs at once.'
+					)
+				}
+
 				let ids = params.ids.slice()
 				await this.#ensureTable(operation)
 
-				await this.#handle.client.retrySession(operation, (session) => {
-					return session.execute(
-						`DELETE FROM ${this.#table} WHERE ${this.#columnMap.id} IN $ids`,
-						{
-							ids,
-						}
-					)
-				})
+				await this.#search.text.delete(ids, operation.signal)
 			}
 		})
 	}
@@ -934,7 +904,7 @@ export class YDBVectorStore extends VectorStore {
 	 * **When to call:** after inserting the initial batch of documents and before
 	 * the store goes into production.
 	 *
-	 * **Trade-off:** the index enables sub-linear search at the cost of recall.
+	 * **Trade-off:** the index can reduce search work at the cost of recall.
 	 * Tune `indexConfigLevels`, `indexConfigClusters`, and
 	 * `indexTreeSearchTopSize` to balance speed vs. accuracy.
 	 *
@@ -943,28 +913,24 @@ export class YDBVectorStore extends VectorStore {
 	 */
 	async createVectorIndex(options: Abortable = {}): Promise<void> {
 		return this.#run(options, async (operation) => {
-			if (!this.#indexConfig.isEnabled()) {
+			if (this.#dimension === undefined) {
 				throw new YDBVectorStoreOperationError(
 					'Cannot create vector index: indexEnabled is false in config.'
 				)
 			}
 
-			await this.#ensureTable(operation)
+			let rows = this.#search.vectors(this.#dimension)
 
-			let index = this.#indexConfig
-			await this.#handle.client.retrySession(operation, (session) => {
-				return session.execute(`ALTER TABLE ${this.#table}
-				ADD INDEX ${index.name}
-				GLOBAL USING vector_kmeans_tree
-				ON (${this.#columnMap.embedding})
-				WITH (
-					${INDEX_STRATEGY_DDL[this.#strategy]},
-					vector_type = 'float',
-					vector_dimension=${index.vectorDimension},
-					levels=${index.levels},
-					clusters=${index.clusters}
-				)`)
-			})
+			await this.#ensureTable(operation)
+			await rows.createIndex('semantic', operation.signal)
+		})
+	}
+
+	/** Build the BM25 index used by full-text and hybrid retrievers. */
+	async createFullTextIndex(options: Abortable = {}): Promise<void> {
+		return this.#run(options, async (operation) => {
+			await this.#ensureTable(operation)
+			await this.#search.text.createIndex('lexical', operation.signal)
 		})
 	}
 
@@ -979,9 +945,14 @@ export class YDBVectorStore extends VectorStore {
 			await this.#drain.promise
 		}
 
-		await this.#handle.close()
+		try {
+			await this.#search[Symbol.asyncDispose]()
+		} finally {
+			await this.#handle.close()
+		}
 	}
 
+	override asRetriever(options: NativeRetrieverOptions): BaseRetriever
 	override asRetriever(
 		kOrFields?: number | Partial<VectorStoreRetrieverInput<this>>,
 		filter?: this['FilterType'],
@@ -989,10 +960,79 @@ export class YDBVectorStore extends VectorStore {
 		tags?: string[],
 		metadata?: Record<string, unknown>,
 		verbose?: boolean
-	): VectorStoreRetriever<this> {
+	): VectorStoreRetriever<this>
+	override asRetriever(
+		kOrFields?: number | Partial<VectorStoreRetrieverInput<this>> | NativeRetrieverOptions,
+		filter?: this['FilterType'],
+		callbacks?: Callbacks,
+		tags?: string[],
+		metadata?: Record<string, unknown>,
+		verbose?: boolean
+	): BaseRetriever {
+		if (typeof kOrFields !== 'number' && filter !== undefined) {
+			throw new YDBVectorStoreArgumentError(
+				'Pass filter in the retriever options or use asRetriever(k, filter).'
+			)
+		}
+
+		if (typeof kOrFields === 'object') {
+			validateRetrieverOptions(kOrFields)
+		}
+
+		if (
+			typeof kOrFields === 'object' &&
+			(kOrFields.searchType === 'fulltext' || kOrFields.searchType === 'hybrid')
+		) {
+			if (arguments.length > 1) {
+				throw new YDBVectorStoreArgumentError(
+					'Use one options object for fulltext and hybrid retrieval.'
+				)
+			}
+
+			let { searchType, k = 4, filter: scoped, ...fields } = kOrFields
+
+			if (!Number.isSafeInteger(k) || k < 1 || k > 4096) {
+				throw new YDBVectorStoreArgumentError('k must be an integer between 1 and 4096.')
+			}
+
+			if (
+				searchType === 'hybrid' &&
+				(this.#dimension === undefined || scoped !== undefined)
+			) {
+				throw new YDBVectorStoreArgumentError(
+					'Hybrid retrieval requires indexEnabled: true and does not support filters.'
+				)
+			}
+
+			let conditions = metadataFilter(scoped)
+			fields.tags = [...(fields.tags ?? []), storeType]
+
+			return new SearchRetriever((text, signal) => {
+				return this.#run({ signal }, async (operation) => {
+					await this.#ensureReadable(operation)
+
+					return this.#search.retrieve(
+						searchType,
+						text,
+						k,
+						conditions,
+						this.embeddings,
+						operation.signal
+					)
+				})
+			}, fields)
+		}
+
 		let retriever = super.asRetriever(kOrFields, filter, callbacks, tags, metadata, verbose)
+
+		if (retriever.filter !== undefined) {
+			this.#conditions(retriever.k, retriever.filter)
+			retriever.filter = Object.freeze({ ...retriever.filter })
+		}
+
 		if (retriever.searchType === 'mmr') {
-			return new YDBVectorStoreRetriever({ ...retriever, searchType: 'mmr' })
+			let searchKwargs = Object.freeze({ ...retriever.searchKwargs })
+			return new YDBVectorStoreRetriever({ ...retriever, searchType: 'mmr', searchKwargs })
 		}
 
 		return new YDBVectorStoreRetriever({ ...retriever, searchType: 'similarity' })
