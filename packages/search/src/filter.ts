@@ -1,9 +1,10 @@
 import type { Type, Value } from '@ydbjs/value'
 import { List, ListType } from '@ydbjs/value/list'
 import { OptionalType } from '@ydbjs/value/optional'
-import { BoolType, JsonType, Primitive } from '@ydbjs/value/primitive'
+import { BoolType, JsonType, Primitive, Utf8 } from '@ydbjs/value/primitive'
 
-import { type Schema, base, object, quote } from './schema.js'
+import { jsonMemberPath } from './json-path.js'
+import { type Schema, base, object } from './schema.js'
 import { scalar } from './values.js'
 
 let operators = { ne: '!=', gt: '>', gte: '>=', lt: '<', lte: '<=' } as const
@@ -20,9 +21,46 @@ export class Parameters {
 	}
 }
 
-function comparison(params: Parameters, name: string, type: Type, value: unknown) {
-	let column = quote(name)
+function jsonComparison(column: string, params: Parameters, input: unknown) {
+	object(input, 'JSON comparison')
+	let { jsonPath, eq, stringEquals, exists } = input
+
+	if (Object.keys(input).length !== 2 || !Object.hasOwn(input, 'jsonPath')) {
+		throw new TypeError('Expected jsonPath and one JSON comparison')
+	}
+
+	if (Object.hasOwn(input, 'exists') && typeof exists === 'boolean') {
+		let path = jsonMemberPath(jsonPath, 'exists')
+		let present = `COALESCE(JSON_EXISTS(${column}, ${path} FALSE ON ERROR), false)`
+
+		return exists ? present : 'NOT ' + present
+	}
+
+	if (
+		Object.hasOwn(input, 'stringEquals') &&
+		typeof stringEquals === 'string' &&
+		stringEquals.isWellFormed()
+	) {
+		let path = jsonMemberPath(jsonPath, 'string')
+		let value = params.add(new Utf8(stringEquals))
+
+		return `COALESCE(JSON_EXISTS(${column}, ${path} PASSING ${value} AS expected FALSE ON ERROR), false)`
+	}
+
+	if (Object.hasOwn(input, 'eq') && typeof eq === 'string' && eq.isWellFormed()) {
+		return `JSON_VALUE(${column}, ${jsonMemberPath(jsonPath)}) = ${params.add(new Utf8(eq))}`
+	}
+
+	throw new TypeError('Expected a string eq, stringEquals or a boolean exists')
+}
+
+function comparison(schema: Schema, params: Parameters, name: string, type: Type, value: unknown) {
+	let column = schema.column(name)
 	let item = base(type)
+
+	if (item instanceof JsonType) {
+		return jsonComparison(column, params, value)
+	}
 
 	if (value === null) {
 		if (!(type instanceof OptionalType)) {
@@ -109,16 +147,11 @@ export function filter(
 		} else {
 			let type = schema.columns.get(name)
 
-			if (
-				!type ||
-				schema.vectors.has(name) ||
-				base(type) instanceof JsonType ||
-				excluded.includes(name)
-			) {
+			if (!type || schema.vectors.has(name) || excluded.includes(name)) {
 				throw new TypeError(`Cannot filter on "${name}" in this search`)
 			}
 
-			terms.push(comparison(params, name, type, value))
+			terms.push(comparison(schema, params, name, type, value))
 		}
 	}
 
@@ -154,6 +187,8 @@ export function prefix(
 	}
 
 	return keys.map((name) => {
-		return quote(name) + ' = ' + params.add(scalar(schema.columns.get(name)!, input[name]))
+		return (
+			schema.column(name) + ' = ' + params.add(scalar(schema.columns.get(name)!, input[name]))
+		)
 	})
 }

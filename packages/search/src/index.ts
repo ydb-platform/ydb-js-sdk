@@ -34,5 +34,6 @@ export {
 } from './store.js'
 
 export { jsonObject } from './values.js'
+export { jsonEquals } from './json-path.js'
 
 export { rerank, type ScoreTexts } from './ranking.js'

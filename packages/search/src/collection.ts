@@ -321,7 +321,7 @@ class Documents<K extends Key, F extends Fields> {
 			}
 
 			let keys = new List([...unique.values()], new ListType(schema.id))
-			let sql = `SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+			let sql = `SELECT ${schema.columnList(names)} FROM ${quote(schema.table)} WHERE ${schema.column('id')} IN $ids`
 
 			await this.#layout.checkKey(operation, this.#tx)
 
@@ -623,16 +623,35 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Create the table only. Load representative vectors before building an ANN index. */
-	create(signal?: AbortSignal): Promise<void> {
-		return this.#operations.run(signal, (operation) => {
-			this.#tableLayout.remember(undefined)
+	create(signal?: AbortSignal): Promise<void>
+	create(settings: { ifNotExists: boolean }, signal?: AbortSignal): Promise<void>
+	create(settings?: AbortSignal | { ifNotExists: boolean }, signal?: AbortSignal) {
+		return this.#operations.run(
+			settings instanceof AbortSignal ? settings : signal,
+			(operation) => {
+				if (settings instanceof AbortSignal && signal !== undefined) {
+					throw new TypeError('Provide only one create signal')
+				}
 
-			if (!this.#schema.vectors.size) {
-				return this.#ddl(this.#schema.create(), operation)
+				let ifNotExists = false
+
+				if (settings !== undefined && !(settings instanceof AbortSignal)) {
+					options(settings, ['ifNotExists'], 'create')
+					ifNotExists = settings.ifNotExists
+					if (typeof ifNotExists !== 'boolean') {
+						throw new TypeError('ifNotExists must be a boolean')
+					}
+				}
+
+				this.#tableLayout.remember(undefined)
+
+				if (!this.#schema.vectors.size) {
+					return this.#ddl(this.#schema.create(ifNotExists), operation)
+				}
+
+				return this.#createVectors(ifNotExists, operation)
 			}
-
-			return this.#createVectors(false, operation)
-		})
+		)
 	}
 
 	async #createVectors(ifNotExists: boolean, signal: AbortSignal) {

@@ -272,3 +272,21 @@ test('partial validation still checks the entire table and each selected index',
 	table.columns.pop()
 	expect(() => validateDescription(schema, table, [])).toThrow(/embedding/)
 })
+
+test('validation matches the full-text analyzer to the physical column', () => {
+	let schema = new Schema({ ...articles().definition, columns: { body: 'doc-text' } })
+	let table = description()
+
+	table.columns[2]!.name = 'doc-text'
+	let index = table.indexes[1]!
+	index.indexColumns = ['doc-text']
+
+	if (index.type.case !== 'globalFulltextRelevanceIndex') {
+		throw new Error('Expected a relevance index')
+	}
+
+	expect(() => validateDescription(schema, table)).toThrow(/lexical.*doc-text/)
+	index.type.value.fulltextSettings!.columns[0]!.column = 'doc-text'
+
+	expect(() => validateDescription(schema, table)).not.toThrow()
+})

@@ -68,12 +68,12 @@ function vectorScore(
 	return { expression: `Knn::${fn}(${schema.column(field)}, ${target})`, order, target, field }
 }
 
-function textScore(field: string, input: string, params: Parameters) {
+function textScore(column: string, input: string, params: Parameters) {
 	if (typeof input !== 'string' || !input.trim()) {
 		throw new TypeError('Expected non-empty search text')
 	}
 
-	return `FulltextScore(${quote(field)}, ${params.add(new Utf8(input))})`
+	return `FulltextScore(${column}, ${params.add(new Utf8(input))})`
 }
 
 function pragma(size?: number) {
@@ -154,7 +154,7 @@ export function knn(schema: Schema, request: Common & Exact) {
 
 	// Cosine similarity in YDB is 1 for a zero norm, including rows written by other clients.
 	if (request.distance === 'cosine' || request.similarity === 'cosine') {
-		let column = quote(request.field)
+		let column = schema.column(request.field)
 		let norm = `Knn::InnerProductSimilarity(${column}, ${column})`
 		conditions.push(
 			schema.vectors.get(request.field)?.vector === Float32Vector
@@ -198,7 +198,7 @@ export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }
 		score: vector.expression,
 		order: vector.expression + ' ' + vector.order,
 		conditions,
-		view: name,
+		view: index.name ?? name,
 		pragma: pragma(request.searchTopSize),
 	})
 }
@@ -217,7 +217,7 @@ export function fulltext(
 	}
 
 	let params = new Parameters()
-	let score = textScore(index.field, request.text, params)
+	let score = textScore(schema.column(index.field), request.text, params)
 	let conditions = prefix(schema, params, index.prefix ?? [], request.prefix)
 	conditions.push(score + ' > 0')
 
@@ -231,7 +231,7 @@ export function fulltext(
 		score,
 		order: schema.scoreAlias + ' DESC',
 		conditions,
-		view: name,
+		view: index.name ?? name,
 	})
 }
 
@@ -352,7 +352,7 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 		)
 	}
 
-	let relevance = textScore(text.field, request.text, params)
+	let relevance = textScore(schema.column(text.field), request.text, params)
 	let vector = vectorScore(
 		schema,
 		params,
@@ -375,7 +375,7 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 
 	// YQL requires literal tuples. Explicit pools allow LIMIT to be a parameter.
 	let order = `HybridRank(${relevance}, ${vector.expression}, "rrf" AS Mode,
-  ("${lexical}", "${vectorName}") AS Indexes,
+  ("${text.name ?? lexical}", "${semantic.name ?? vectorName}") AS Indexes,
   (${lexicalCount}, ${vectorCount}) AS Limits${weights(request.fusion)})`
 
 	return select(schema, params, request, {
