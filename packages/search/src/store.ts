@@ -3,23 +3,24 @@ import { createHash } from 'node:crypto'
 import { abortable } from '@ydbjs/abortable'
 import type { QueryClient, QueryExecutor, SQLClient } from '@ydbjs/query'
 import { List, ListType } from '@ydbjs/value/list'
-import { Json, JsonType, Uint32Type, Utf8, Utf8Type } from '@ydbjs/value/primitive'
+import { JsonType, Uint32Type, Utf8, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import { Operations, SearchCollection } from './collection.js'
 import { object, options, positive, quote } from './schema.js'
 import type { JsonData } from './types.js'
-import { fieldOverheadBytes, json, maxBatchBytes } from './values.js'
+import { fieldOverheadBytes, jsonObject, maxBatchBytes } from './values.js'
 
 type Metadata = { readonly [key: string]: JsonData }
 
 export type DocumentInput = {
 	id: string
 	metadata?: Metadata
-
-	/** null requires a new ID. A version requires the same stored content. */
-	ifVersion?: string | null
-} & ({ text: string; chunks?: never } | { chunks: readonly string[]; text?: never })
+} & ({ text: string; chunks?: never } | { chunks: readonly string[]; text?: never }) &
+	(
+		| { createOnly?: true; expectedVersion?: never }
+		| { createOnly?: never; expectedVersion: string }
+	)
 
 type Embedding = readonly number[] | Float32Array
 
@@ -73,6 +74,7 @@ function collection(client: QueryClient, table: string, model?: EmbeddingModel) 
 	}
 
 	options(model, ['model', 'dimensions', 'embed', 'embedQuery'], 'embedding')
+	model = { ...model }
 	checkText(model.model, 'model')
 
 	if (typeof model.embed !== 'function') {
@@ -83,7 +85,7 @@ function collection(client: QueryClient, table: string, model?: EmbeddingModel) 
 		throw new TypeError('Expected an embedQuery function')
 	}
 
-	let embedding = { vector: Float32Vector, dimensions: model.dimensions }
+	let embedding = { vector: Float32Vector, dimensions: model.dimensions, model: model.model }
 	let rows = new SearchCollection(client, {
 		table,
 		id,
@@ -94,10 +96,10 @@ function collection(client: QueryClient, table: string, model?: EmbeddingModel) 
 		},
 	})
 
-	return { rows, model: { ...model } }
+	return { rows, model }
 }
 
-function checkText(value: string, name: string) {
+function checkText(value: unknown, name: string): asserts value is string {
 	if (typeof value !== 'string' || !value.trim() || !value.isWellFormed()) {
 		throw new TypeError(`Expected non-empty Unicode ${name}`)
 	}
@@ -114,12 +116,21 @@ function keys(id: string, start: number, end: number) {
 }
 
 function prepare(input: DocumentInput, model?: EmbeddingModel) {
-	options(input, ['id', 'text', 'chunks', 'metadata', 'ifVersion'], 'document')
-	let { id, ifVersion } = input
+	options(
+		input,
+		['id', 'text', 'chunks', 'metadata', 'createOnly', 'expectedVersion'],
+		'document'
+	)
+	let { id, expectedVersion, createOnly } = input
 
 	checkText(id, 'id')
-	if (ifVersion !== undefined && ifVersion !== null) {
-		checkText(ifVersion, 'ifVersion')
+
+	if (Object.hasOwn(input, 'createOnly')) {
+		if (createOnly !== true || Object.hasOwn(input, 'expectedVersion')) {
+			throw new TypeError('Use createOnly: true or expectedVersion, never both')
+		}
+	} else if (Object.hasOwn(input, 'expectedVersion')) {
+		checkText(expectedVersion, 'expectedVersion')
 	}
 
 	if (Object.hasOwn(input, 'text') === Object.hasOwn(input, 'chunks')) {
@@ -134,9 +145,9 @@ function prepare(input: DocumentInput, model?: EmbeddingModel) {
 	let chunkCount = positive(source.length, 'chunk count', 4096)
 	let chunks = Array.from<string>(source)
 
-	let data = input.metadata === undefined ? {} : input.metadata
-	object(data, 'metadata')
-	let metadata = json(data)
+	let { metadata: data = {} } = input
+	let metadata = jsonObject(data)
+	let serialized = metadata.value as string
 
 	// Account for every stored column before opening a session or requesting embeddings.
 	let vectorBytes = model ? fieldOverheadBytes + model.dimensions * 4 + 1 : 0
@@ -146,7 +157,7 @@ function prepare(input: DocumentInput, model?: EmbeddingModel) {
 		chunkCount *
 		(7 * fieldOverheadBytes +
 			idBytes * 2 +
-			Buffer.byteLength(metadata) +
+			Buffer.byteLength(serialized) +
 			versionBytes +
 			vectorBytes)
 
@@ -159,10 +170,17 @@ function prepare(input: DocumentInput, model?: EmbeddingModel) {
 	}
 
 	let version = createHash('sha256')
-		.update(JSON.stringify([chunks, metadata, model?.model, model?.dimensions]))
+		.update(JSON.stringify([chunks, serialized, model?.model, model?.dimensions]))
 		.digest('hex')
 
-	return { id, ifVersion, chunks, metadata: new Json(metadata), version, chunkCount }
+	return {
+		id,
+		expected: createOnly ? null : expectedVersion,
+		chunks,
+		metadata,
+		version,
+		chunkCount,
+	}
 }
 
 function encodeEmbedding(value: Embedding, dimensions: number) {
@@ -225,7 +243,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 
 		this.#operations = new Operations(source)
 		this.#store = collection(this.#operations.client, config.table, config.embedding)
-		this.#table = quote(config.table)
+		this.#table = quote(this.#store.rows.definition.table)
 	}
 
 	[Symbol.dispose]() {
@@ -256,6 +274,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 				throw new TypeError('A vector index requires an embedding model')
 			}
 
+			await this.#store.rows.validateVectors(operation)
 			await this.#store.rows.createIndex('semantic', operation)
 		})
 	}
@@ -320,16 +339,17 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 	add(input: DocumentInput, signal?: AbortSignal) {
 		return this.#operations.run(signal, async (operation) => {
 			let store = this.#store
-			let { id, ifVersion, chunks, chunkCount, metadata, version } = prepare(
+			let { id, expected, chunks, chunkCount, metadata, version } = prepare(
 				input,
 				store.model
 			)
 
 			let client = this.#operations.client
-			let expected = ifVersion
 			let vectors: Float32Vector[] | undefined
 
 			if (store.model) {
+				await store.rows.validateVectors(operation)
+
 				let head = await client.retrySession(
 					{ signal: operation, idempotent: true },
 					(session) => {
@@ -409,6 +429,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 					}
 
 					let { version, chunkCount, metadata } = head
+					object(metadata, 'stored metadata')
 					let chunks: string[] = []
 
 					let append = (row: Chunk) => {
@@ -541,6 +562,8 @@ function passage(hit: {
 	score?: number
 }): DocumentHit {
 	let { documentId: id, chunkIndex, text, metadata, version } = hit.fields
+	object(metadata, 'stored metadata')
+
 	let result = { id, chunkIndex, text, metadata: metadata as Metadata, version }
 
 	return hit.score === undefined ? result : { ...result, score: hit.score }

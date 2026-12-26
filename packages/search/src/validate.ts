@@ -1,24 +1,19 @@
 import { equals } from '@bufbuild/protobuf'
-import { anyUnpack } from '@bufbuild/protobuf/wkt'
-import { OperationParams_OperationMode, StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import {
 	type DescribeTableResult,
-	DescribeTableResultSchema,
 	TableIndexDescription_Status as IndexStatus,
 	VectorIndexSettings_Metric as Metric,
 	StoreType,
 	type TableIndexDescription,
-	TableServiceDefinition,
 	FulltextIndexSettings_Tokenizer as Tokenizer,
 	VectorIndexSettings_VectorType as VectorType,
 } from '@ydbjs/api/table'
 import { Type_PrimitiveTypeId as PrimitiveId, TypeSchema } from '@ydbjs/api/value'
-import { YDBError } from '@ydbjs/error'
-import type { QueryClient } from '@ydbjs/query'
 import { PrimitiveType } from '@ydbjs/value/primitive'
 import { typeToString } from '@ydbjs/value/print'
 
 import { type Schema, metric, vectorType } from './schema.js'
+import { checkPrimaryKey, checkVectors } from './storage.js'
 import type { Index, VectorField } from './types.js'
 
 type IndexDescription = {
@@ -232,14 +227,12 @@ export function validateDescription(
 	schema: Schema,
 	table: DescribeTableResult,
 	names: Iterable<string> = schema.indexes.keys()
-): void {
+): boolean {
 	if (table.storeType === StoreType.COLUMN) {
 		throw new Error(`Search requires a row-oriented table, got "${schema.table}".`)
 	}
 
-	if (table.primaryKey.length !== 1 || table.primaryKey[0] !== 'id') {
-		throw new Error(`Table "${schema.table}" must have id as its only primary key column.`)
-	}
+	checkPrimaryKey(schema, table)
 
 	let columns = new Map(table.columns.map((column) => [column.name, column]))
 
@@ -292,41 +285,6 @@ export function validateDescription(
 			validateFulltext(index, expected)
 		}
 	}
-}
 
-export async function describeTable(
-	client: QueryClient,
-	schema: Schema,
-	signal: AbortSignal
-): Promise<DescribeTableResult> {
-	let path = schema.table.startsWith('/')
-		? schema.table
-		: `${client.driver.database.replace(/\/$/, '')}/${schema.table}`
-
-	return client.retrySession({ signal, idempotent: true }, async (session, attemptSignal) => {
-		let rpc = client.driver.createClient(TableServiceDefinition, session.nodeId)
-
-		let { operation } = await rpc.describeTable(
-			{
-				path,
-				sessionId: session.sessionId,
-				operationParams: { operationMode: OperationParams_OperationMode.SYNC },
-			},
-			{ signal: attemptSignal }
-		)
-
-		if (!operation?.ready) {
-			throw new Error('DescribeTable did not return a completed operation.')
-		}
-		if (operation.status !== Status.SUCCESS) {
-			throw new YDBError(operation.status, operation.issues)
-		}
-
-		let result = operation.result && anyUnpack(operation.result, DescribeTableResultSchema)
-		if (!result) {
-			throw new Error('DescribeTable did not return a table description.')
-		}
-
-		return result
-	})
+	return checkVectors(schema, table)
 }

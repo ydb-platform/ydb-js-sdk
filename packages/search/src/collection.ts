@@ -31,7 +31,14 @@ import type {
 	Row,
 	ScoredHit,
 } from './types.js'
-import { describeCollection, describeTable, validateDescription } from './validate.js'
+import {
+	VectorLayout,
+	checkPrimaryKey,
+	checkVectors,
+	createVectorTable,
+	describeTable,
+} from './storage.js'
+import { describeCollection, validateDescription } from './validate.js'
 import { Batch, batch, decode, decodePart, encodeRow, scalar } from './values.js'
 
 /** completed counts only records in acknowledged batches. A failed write may have committed. */
@@ -64,10 +71,18 @@ class Documents<K extends Key, F extends Fields> {
 	#run: Run
 	#client: QueryClient
 	#tx?: Transaction | undefined
+	#layout: VectorLayout
 
-	constructor(client: QueryClient, schema: Schema, run: Run, tx?: Transaction) {
+	constructor(
+		client: QueryClient,
+		schema: Schema,
+		run: Run,
+		layout: VectorLayout,
+		tx?: Transaction
+	) {
 		this.#client = client
 		this.#schema = schema
+		this.#layout = layout
 		this.#run = run
 		this.#tx = tx
 	}
@@ -86,25 +101,38 @@ class Documents<K extends Key, F extends Fields> {
 
 	/** All declared columns are required. One invocation commits one batch, or joins the caller's transaction. */
 	upsert(records: readonly RecordInput<K, F>[], signal?: AbortSignal): Promise<void> {
-		return this.#run(signal, async (operation) => {
-			if (!Array.isArray(records)) {
-				throw new TypeError('Expected an array of records')
-			}
+		return this.#run(signal, (operation) => this.#write(this.#prepare(records), operation))
+	}
 
-			if (!records.length) {
-				return
-			}
+	/** Validate and snapshot a batch before an asynchronous step such as table creation. No I/O until invoked. */
+	prepareUpsert(records: readonly RecordInput<K, F>[]) {
+		let rows = this.#prepare(records)
 
-			let schema = this.#schema
-			let rows = batch(schema, records)
+		return (signal?: AbortSignal) =>
+			this.#run(signal, (operation) => this.#write(rows, operation))
+	}
 
-			await this.#execute(operation, false, (executor) => {
-				return executor.execute(
-					schema.upsertSql,
-					{ rows },
-					this.#tx ? { signal: operation } : { isolation: 'serializableReadWrite' }
-				)
-			})
+	#prepare(records: readonly RecordInput<K, F>[]) {
+		if (!Array.isArray(records)) {
+			throw new TypeError('Expected an array of records')
+		}
+
+		return records.length ? batch(this.#schema, records) : undefined
+	}
+
+	async #write(rows: ReturnType<typeof batch> | undefined, operation: AbortSignal) {
+		if (!rows) {
+			return
+		}
+
+		await this.#layout.check(operation, this.#tx)
+
+		await this.#execute(operation, false, (executor) => {
+			return executor.execute(
+				this.#schema.upsertSql,
+				{ rows },
+				this.#tx ? { signal: operation } : { isolation: 'serializableReadWrite' }
+			)
 		})
 	}
 
@@ -227,9 +255,13 @@ export class Operations {
 			throw new Error('Search collection is disposed')
 		}
 
+		if (!bound && this.client.closed && !this.client.signal.aborted) {
+			throw new SessionPoolClosedError()
+		}
+
 		if (!bound && inQueryScope(this.client)) {
 			throw new Error(
-				'Independent collection operations cannot run inside a SQL callback. Use collection.withTransaction(tx) for records in sql.begin().'
+				'Independent collection operations cannot run inside a SQL callback or a raw QueryClient callback on the same client. Use collection.withTransaction(tx) for records in sql.begin().'
 			)
 		}
 
@@ -285,14 +317,17 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	#client: QueryClient
 	#schema: Schema
 	#operations: Operations
+	#vectors: VectorLayout
 
 	constructor(source: SQLClient | QueryClient, definition: Definition<K, F, I>) {
 		let operations = new Operations(source)
 		let { client } = operations
 		let schema = new Schema(definition)
+		let vectors = new VectorLayout(client, schema)
 
-		super(client, schema, operations.run.bind(operations))
+		super(client, schema, operations.run.bind(operations), vectors)
 
+		this.#vectors = vectors
 		this.#operations = operations
 		this.#schema = schema
 		this.#client = client
@@ -314,6 +349,10 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		settings: { batchSize?: number } | AbortSignal = {},
 		signal?: AbortSignal
 	): Promise<number> {
+		if (this.#client.closed && !this.#client.signal.aborted) {
+			return Promise.reject(new SearchImportError(0, new SessionPoolClosedError()))
+		}
+
 		let config = settings instanceof AbortSignal ? {} : settings
 
 		return this.#operations.run(
@@ -340,6 +379,8 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				let flush = async () => {
 					let rows = current.value()
 
+					await this.#vectors.check(operation)
+
 					await this.#client.retrySession({ signal: operation }, (session) => {
 						return session.execute(
 							this.#schema.upsertSql,
@@ -353,10 +394,6 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				}
 
 				try {
-					if (this.#client.closed) {
-						throw new SessionPoolClosedError()
-					}
-
 					iterator =
 						Symbol.asyncIterator in source
 							? source[Symbol.asyncIterator]()
@@ -420,7 +457,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		)
 	}
 
-	/** Bind get, upsert and delete to this attempt. Only the caller commits or retries. */
+	/** Bind record operations to this attempt. Only the caller commits or retries. */
 	withTransaction(handle: TX | Transaction): SearchRecords<K, F> {
 		let tx = typeof handle === 'function' ? transactionOf(handle) : handle
 
@@ -434,6 +471,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 			(signal, action) => {
 				return this.#operations.run(signal, action, true)
 			},
+			this.#vectors,
 			tx
 		)
 	}
@@ -445,22 +483,44 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Create the table only. Load representative vectors before building an ANN index. */
-	create(signal?: AbortSignal) {
+	create(signal?: AbortSignal): Promise<void> {
 		return this.#operations.run(signal, (operation) => {
-			return this.#ddl(this.#schema.create(), operation)
+			if (!this.#schema.vectors.size) {
+				return this.#ddl(this.#schema.create(), operation)
+			}
+
+			return this.#createVectors(false, operation)
 		})
+	}
+
+	async #createVectors(ifNotExists: boolean, signal: AbortSignal) {
+		this.#vectors.remember(undefined)
+		let table = await createVectorTable(this.#client, this.#schema, ifNotExists, signal)
+
+		checkPrimaryKey(this.#schema, table)
+		this.#vectors.remember(checkVectors(this.#schema, table))
 	}
 
 	/** Wait for ADD INDEX. Cancellation stops waiting and does not establish whether the server finished. */
 	createIndex(name: keyof I & string, signal?: AbortSignal) {
-		return this.#operations.run(signal, (operation) => {
-			return this.#ddl(this.#schema.createIndex(name), operation)
+		return this.#operations.run(signal, async (operation) => {
+			let index = this.#schema.index(name)
+			if (index.kind === 'vector') {
+				await this.#vectors.check(operation)
+			}
+
+			await this.#ddl(this.#schema.createIndex(name), operation)
 		})
 	}
 
 	/** Local declaration. No database access. */
 	get definition(): CollectionDefinition<K, F, I> {
 		return this.#schema.definition as CollectionDefinition<K, F, I>
+	}
+
+	/** Compare declared vectors with the stored codecs, dimensions and model IDs or legacy indexes. */
+	validateVectors(signal?: AbortSignal): Promise<boolean> {
+		return this.#operations.run(signal, (operation) => this.#vectors.check(operation))
 	}
 
 	/** Inspect the actual table even when its schema differs from the declaration. */
@@ -501,7 +561,8 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				}
 
 				let table = await describeTable(this.#client, this.#schema, operation)
-				validateDescription(this.#schema, table, names)
+				this.#vectors.remember(undefined)
+				this.#vectors.remember(validateDescription(this.#schema, table, names))
 			}
 		)
 	}

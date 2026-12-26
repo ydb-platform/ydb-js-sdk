@@ -29,3 +29,5 @@ export {
 	type DocumentHit,
 	type EmbeddingModel,
 } from './store.js'
+
+export { jsonObject } from './values.js'

@@ -42,7 +42,7 @@ try {
 			id,
 			text: 'Create a scheduled backup.',
 			metadata: { language: 'en' },
-			ifVersion: first.version,
+			expectedVersion: first.version,
 		},
 		signal
 	)

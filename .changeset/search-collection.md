@@ -7,3 +7,4 @@ Add a typed SearchCollection for exact, approximate, BM25 and hybrid retrieval, 
 Inspect local definitions and live table descriptions, validate indexes by name or search mode and supply a separate query encoder for asymmetric embeddings.
 Share the application's core, query and value installations through peer dependencies. Use InferId, InferInput, InferRow and SearchRecords when exposing typed library boundaries.
 Pass the application SQL tag to `new SearchCollection(sql, definition)` and share a `sql.begin()` transaction with `collection.withTransaction(tx)`.
+Persist vector codecs, dimensions and optional model IDs in YDB table attributes. Use createOnly or expectedVersion for conditional document writes.

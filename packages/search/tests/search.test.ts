@@ -6,7 +6,7 @@ import { abortable } from '@ydbjs/abortable'
 import { DocumentConflictError, DocumentStore, SearchCollection } from '@ydbjs/search'
 import { OptionalType } from '@ydbjs/value/optional'
 import { Json, JsonType, Uint32Type, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
-import { Float32Vector } from '@ydbjs/value/vector'
+import { Float32Vector, Int8Vector } from '@ydbjs/value/vector'
 
 let test = base.extend<{ db: { sql: SQLClient; driver: Driver; table: string } }>({
 	db: async ({ signal }, use) => {
@@ -529,7 +529,7 @@ test.runIf(main)(
 
 		let id = 'guide#0'
 		let chunks = ['one', 'two', 'three', 'obsolete', 'stale']
-		let first = await store.add({ id, chunks, ifVersion: null }, signal)
+		let first = await store.add({ id, chunks, createOnly: true }, signal)
 		await store.add({ id: 'guide', text: 'unrelated' }, signal)
 
 		expect(await store.add({ id, chunks }, signal)).toEqual({ ...first, changed: false })
@@ -539,12 +539,12 @@ test.runIf(main)(
 
 		let metadata = { language: 'en' }
 		let update = await store.add(
-			{ id, chunks: chunks.slice(0, 3), metadata, ifVersion: first.version },
+			{ id, chunks: chunks.slice(0, 3), metadata, expectedVersion: first.version },
 			signal
 		)
 
 		await expect(
-			store.add({ id, text: 'stale', ifVersion: first.version }, signal)
+			store.add({ id, text: 'stale', expectedVersion: first.version }, signal)
 		).rejects.toBeInstanceOf(DocumentConflictError)
 
 		expect(await store.get(id, signal)).toEqual({
@@ -637,5 +637,93 @@ test.runIf(main)(
 		await store.validate({ mode: 'ann' }, signal)
 		await expect(store.validate(signal)).rejects.toThrow(/lexical.*missing/)
 		await expect(store.validate({ mode: 'hybrid' }, signal)).rejects.toThrow(/lexical.*missing/)
+	}
+)
+
+test('new vector tables reject a different codec, dimension or model before index creation', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	let embedding = { vector: Float32Vector, dimensions: 2, model: 'en-v1' }
+	let definition = { table, id: new Utf8Type(), fields: { embedding } }
+	await using first = new SearchCollection(sql, definition)
+	await first.create(signal)
+
+	await using wrong = new SearchCollection(sql, {
+		...definition,
+		fields: { embedding: { ...embedding, dimensions: 3 } },
+	})
+	let invalid = { id: 'mismatch', embedding: [1, 0, 0] }
+	await expect(wrong.upsert([invalid], signal)).rejects.toThrow(/3-dimensional/)
+	await expect(wrong.import([invalid], signal)).rejects.toMatchObject({ completed: 0 })
+	await expect(wrong.prepareUpsert([invalid])(signal)).rejects.toThrow(/3-dimensional/)
+	await expect(
+		sql.begin({ signal }, async (tx) => wrong.withTransaction(tx).upsert([invalid]))
+	).rejects.toMatchObject({
+		cause: expect.objectContaining({ message: expect.stringMatching(/3-dimensional/) }),
+	})
+	expect(await first.get(['mismatch'], signal)).toEqual([])
+
+	await using other = new SearchCollection(sql, definition)
+	expect(await other.validateVectors(signal)).toBe(true)
+	await expect(other.create(signal)).rejects.toThrow(/already exists|ALREADY_EXISTS/)
+
+	let cases = [
+		{ ...embedding, dimensions: 3 },
+		{ ...embedding, model: 'en-v2' },
+		{ ...embedding, vector: Int8Vector },
+	]
+
+	await Promise.all(
+		cases.map(async (spec) => {
+			await using incompatible = new SearchCollection(sql, {
+				...definition,
+				fields: { embedding: spec },
+			})
+
+			await expect(incompatible.validate(signal)).rejects.toThrow(
+				/dimensional|model mismatch/
+			)
+		})
+	)
+})
+
+test.runIf(main)(
+	'a writer reopening a document table checks the stored model before embedding',
+	async ({ db: { sql, table }, signal }) => {
+		let calls = 0
+		let embedding = {
+			model: 'v1',
+			dimensions: 2,
+			embed: async () => {
+				calls++
+				return [[1, 0]]
+			},
+		}
+		await using original = new DocumentStore(sql, { table, embedding })
+		await original.create(signal)
+		let first = await original.add({ id: 'doc', text: 'guide', createOnly: true }, signal)
+
+		await using writer = new DocumentStore(sql, {
+			table,
+			embedding: { ...embedding, dimensions: 3 },
+		})
+		await expect(writer.validate({ mode: 'knn' }, signal)).rejects.toThrow(/3-dimensional/)
+		await expect(writer.add({ id: 'doc', text: 'changed' }, signal)).rejects.toThrow(
+			/3-dimensional/
+		)
+
+		await using other = new DocumentStore(sql, {
+			table,
+			embedding: { ...embedding, model: 'v2' },
+		})
+		await expect(other.add({ id: 'doc', text: 'changed' }, signal)).rejects.toThrow(
+			/model mismatch/
+		)
+		expect(calls).toBe(1)
+		expect(await original.get('doc', signal)).toMatchObject({
+			version: first.version,
+			chunks: ['guide'],
+		})
 	}
 )

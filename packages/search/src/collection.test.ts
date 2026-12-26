@@ -24,6 +24,7 @@ import {
 	statusPart,
 } from '../../query/src/client.fixtures.ts'
 import { SearchCollection, SearchImportError } from './index.ts'
+import { mockTables } from './table.fixtures.ts'
 
 let definition = {
 	table: 'docs',
@@ -178,6 +179,7 @@ test('replays the same typed batch after abort without observing later mutations
 		},
 	})
 
+	mockTables(server)
 	await using client = new QueryClient(server.driver)
 	await using db = new SearchCollection(client, definition)
 
@@ -232,6 +234,7 @@ test('import pulls sequentially, closes a stopped source and reports only acknow
 		},
 	})
 
+	mockTables(server)
 	await using client = new QueryClient(server.driver)
 	await using db = new SearchCollection(client, definition)
 
@@ -306,6 +309,7 @@ test('synchronous disposal cancels an active operation and leaves the pool usabl
 		},
 	})
 
+	mockTables(server)
 	await using client = new QueryClient(server.driver)
 	let db = new SearchCollection(client, definition)
 
@@ -331,6 +335,7 @@ test('SQL and search share one session and cannot commit unbound work during a t
 		},
 	})
 
+	mockTables(server)
 	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
 	await using other = query(server.driver)
 
@@ -471,6 +476,7 @@ test('async disposal waits for the last import acknowledgement and prevents new 
 		},
 	})
 
+	mockTables(server)
 	await using client = new QueryClient(server.driver)
 	let db = new SearchCollection(client, definition)
 
@@ -527,4 +533,33 @@ test('the local definition snapshots mutable input without freezing the applicat
 	await expect(docs.validate({ indexes: ['missing'] })).rejects.toThrow(/Unknown search index/)
 	await expect(docs.describe(AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
 	expect(server.createCount).toBe(0)
+})
+
+test('raw callbacks cannot commit outside the owning client but other clients remain independent', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([])
+		},
+	})
+	mockTables(server)
+
+	await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
+	await using other = query(server.driver)
+	await using docs = new SearchCollection(client, definition)
+	await using independent = new SearchCollection(other, definition)
+
+	await client.retryTransaction({ signal }, async (tx) => {
+		await expect(docs.upsert([doc], signal)).rejects.toThrow(/withTransaction/)
+		await docs.withTransaction(tx).upsert([doc], signal)
+		await independent.get([doc.id], signal)
+
+		tx.beforeCommit(async () => {
+			await expect(docs.delete([doc.id], signal)).rejects.toThrow(/withTransaction/)
+		})
+	})
+
+	expect(server.executions).toHaveLength(2)
+	expect(server.commits).toHaveLength(1)
 })

@@ -246,11 +246,21 @@ export class Schema {
 			}
 
 			if (field && typeof field === 'object' && 'vector' in field) {
-				options(field, ['vector', 'dimensions'], name)
-				vectorType(field)
-				positive(field.dimensions, `${name}.dimensions`, 16384)
-
+				options(field, ['vector', 'dimensions', 'model'], name)
 				let descriptor = Object.freeze({ ...field })
+
+				if (
+					descriptor.model !== undefined &&
+					(typeof descriptor.model !== 'string' ||
+						!descriptor.model.trim() ||
+						!descriptor.model.isWellFormed())
+				) {
+					throw new TypeError('Expected a non-empty Unicode embedding model identifier')
+				}
+
+				vectorType(descriptor)
+				positive(descriptor.dimensions, `${name}.dimensions`, 16384)
+
 				this.vectors.set(name, descriptor)
 				fields[name] = descriptor
 				this.columns.set(name, new BytesType())
@@ -313,6 +323,10 @@ export class Schema {
 		let columns = this.row.names.map(quote).join(', ')
 		this.upsertSql = `UPSERT INTO ${quote(this.table)} (${columns})
 			SELECT ${columns} FROM AS_TABLE($rows)`
+	}
+
+	columnName(field: string) {
+		return field
 	}
 
 	index(name: string) {

@@ -17,7 +17,12 @@ export type Key = Utf8Type | Uint64Type | Int64Type | Uint32Type | Int32Type
 export type Scalar = Key | BoolType | DoubleType | JsonType
 
 type Codec = typeof Float32Vector | typeof Int8Vector | typeof Uint8Vector | typeof BitVector
-export type VectorField = { vector: Codec; dimensions: number }
+export type VectorField = {
+	vector: Codec
+	dimensions: number
+	/** Stable embedding model identifier, including the revision when relevant. */
+	model?: string
+}
 
 export type Field = Scalar | OptionalType<Scalar> | VectorField
 export type Fields = Record<string, Field>

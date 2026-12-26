@@ -7,6 +7,7 @@ import { Double, Json, type Primitive, Uint32, Utf8 } from '@ydbjs/value/primiti
 
 import { resultPart, startClientServer, statusPart } from '../../query/src/client.fixtures.ts'
 import { DocumentConflictError, DocumentStore } from './index.ts'
+import { mockTables } from './table.fixtures.ts'
 
 function row(fields: Record<string, Primitive>) {
 	return create(ExecuteQueryResponsePartSchema, {
@@ -123,6 +124,7 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 		},
 	})
 
+	mockTables(server)
 	await using client = new QueryClient(server.driver)
 	await using store = new DocumentStore(client, {
 		table: 'docs',
@@ -143,7 +145,7 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 	expect(first).toMatchObject({ changed: true, chunkCount: 2 })
 
 	expect(await store.add(input, signal)).toEqual({ ...first, changed: false })
-	await expect(store.add({ ...input, ifVersion: null }, signal)).rejects.toBeInstanceOf(
+	await expect(store.add({ ...input, createOnly: true }, signal)).rejects.toBeInstanceOf(
 		DocumentConflictError
 	)
 
@@ -168,7 +170,7 @@ test('a failed replacement rolls back the tail deletion in the same transaction'
 	await using store = new DocumentStore(sql, { table: 'docs' })
 
 	await expect(
-		store.add({ id: 'id', chunks: ['a', 'b', 'c'], ifVersion: 'original' }, signal)
+		store.add({ id: 'id', chunks: ['a', 'b', 'c'], expectedVersion: 'original' }, signal)
 	).rejects.toMatchObject({ code: Status.BAD_REQUEST })
 
 	expect(
@@ -180,7 +182,7 @@ test('a failed replacement rolls back the tail deletion in the same transaction'
 	expect(server.rollbacks).toHaveLength(1)
 
 	await expect(
-		store.add({ id: 'id', text: 'other', ifVersion: 'stale' }, signal)
+		store.add({ id: 'id', text: 'other', expectedVersion: 'stale' }, signal)
 	).rejects.toBeInstanceOf(DocumentConflictError)
 
 	expect(await store.delete('id', signal)).toBe(true)
@@ -213,6 +215,7 @@ test('search preserves passage identity, exposes only native scores and never re
 		},
 	})
 
+	mockTables(server)
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'docs', embedding })
 
@@ -248,6 +251,7 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 		},
 	})
 
+	mockTables(server)
 	await using sql = query(server.driver)
 	let writes: string[][] = []
 	let queries: string[] = []
@@ -347,6 +351,7 @@ test('disposal aborts a pending model call before any write and leaves the pool 
 		},
 	})
 
+	mockTables(server)
 	await using client = new QueryClient(server.driver)
 
 	let entered = Promise.withResolvers<AbortSignal>()
@@ -419,4 +424,96 @@ test('get reads metadata once, skips embeddings and rejects an incomplete snapsh
 	})
 
 	await expect(store.get('guide', signal)).rejects.toThrow(/Missing document passages/)
+})
+
+test('a document keeps one table and encoder even when configuration uses getters', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([])
+		},
+	})
+	mockTables(server)
+	await using sql = query(server.driver)
+
+	let tables = ['first', 'second']
+	let models = ['first-model', 'second-model']
+
+	await using store = new DocumentStore(sql, {
+		get table() {
+			return tables.shift()!
+		},
+		embedding: {
+			...embedding,
+			get model() {
+				return models.shift()!
+			},
+		},
+	})
+
+	await store.add({ id: 'guide', text: 'backup' }, signal)
+	expect(tables).toEqual(['second'])
+	expect(models).toEqual(['second-model'])
+
+	for (let execution of server.executions) {
+		expect(execution.query.value).toMatchObject({ text: expect.stringContaining('`first`') })
+	}
+})
+
+test('closed clients refuse new searches before either embedding callback', async () => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	let calls = 0
+
+	await using store = new DocumentStore(client, {
+		table: 'docs',
+		embedding: {
+			...embedding,
+			embedQuery: async () => {
+				calls++
+				return [1, 0]
+			},
+		},
+	})
+	await using fallback = new DocumentStore(client, {
+		table: 'docs',
+		embedding: {
+			...embedding,
+			embed: async () => {
+				calls++
+				return [[1, 0]]
+			},
+		},
+	})
+
+	await client.close()
+
+	await expect(store.search({ mode: 'knn', text: 'private', limit: 1 })).rejects.toThrow(/closed/)
+	await expect(fallback.search({ mode: 'hybrid', text: 'private', limit: 1 })).rejects.toThrow(
+		/closed/
+	)
+	expect(calls).toBe(0)
+})
+
+test('document conditions cannot accidentally become unconditional writes', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	await using store = new DocumentStore(sql, { table: 'docs' })
+	let doc = { id: 'key', text: 'backup' }
+
+	// @ts-expect-error A failed lookup must not silently disable the precondition.
+	await expect(store.add({ ...doc, expectedVersion: undefined })).rejects.toThrow(
+		/expectedVersion/
+	)
+	// @ts-expect-error Choose one precondition per write.
+	await expect(store.add({ ...doc, expectedVersion: 'v1', createOnly: true })).rejects.toThrow(
+		/createOnly/
+	)
+	// @ts-expect-error A false createOnly flag can hide an unintended overwrite.
+	await expect(store.add({ ...doc, createOnly: false })).rejects.toThrow(/createOnly/)
+	// @ts-expect-error JavaScript metadata can change its serialized shape.
+	await expect(store.add({ ...doc, metadata: { toJSON: () => null } })).rejects.toThrow(/object/)
+
+	expect(server.createCount).toBe(0)
 })

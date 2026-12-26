@@ -31,7 +31,7 @@ let first = await manuals.add(
 )
 let hits = await manuals.search({ text: 'restore backup', limit: 5 }, signal)
 await manuals.add(
-  { id, chunks: ['Take a snapshot.', 'Restore a snapshot.'], ifVersion: first.version },
+  { id, chunks: ['Take a snapshot.', 'Restore a snapshot.'], expectedVersion: first.version },
   signal
 )
 let current = await manuals.get(id, signal)
@@ -42,7 +42,7 @@ The [document example](../../examples/search/src/documents.ts) uses BM25 without
 Supply either one non-empty `text` or an ordered array of non-empty `chunks`. The application chooses boundaries. Each passage is one row with a copy of the metadata. A document must fit in one batch (up to 4,096 passages and 8 MiB of estimated payload including vectors).
 `search` returns passages in rank order. Several can share the same document `id`. Each includes a zero-based `chunkIndex`, `text`, `metadata`, `version` and a score when available. `get` returns the ordered chunks or `undefined`. `delete` removes the entire current document by ID and returns whether it existed.
 `add` replaces the whole document including metadata and deletes obsolete passages in one serializable transaction. The content version includes ordered chunks, serialized metadata (including key order), model name and dimensions. Repeating identical input returns `changed: false`. Restoring identical content restores its version.
-Use `ifVersion: null` for create-only or pass the version from a read to reject stale edits with `DocumentConflictError`. After an uncertain commit, read the current document before retrying.
+Pass `createOnly: true` to insert a new document or `expectedVersion: previous.version` to replace the exact content you read. A conflict throws `DocumentConflictError`. Omit both options to allow replacement. Explicit `undefined` is invalid. After an uncertain commit, read the current document before retrying.
 
 ### Supply embeddings
 
@@ -65,7 +65,8 @@ For asymmetric models use `embed` for documents and `embedQuery` for queries. Om
 Use one model and dimension per table. Return one finite, nonzero float vector per text in order and honor the signal. Unchanged documents skip the model call. Embedding runs outside the transaction and holds no session. A concurrent change during embedding raises `DocumentConflictError`.
 The default mode stays `fulltext`. Exact cosine search (`knn`) needs no vector index. After loading representative documents, call `await guides.createVectorIndex(signal)` once to enable `ann` and `hybrid`. The same index build precautions below apply.
 
-At startup, call `await guides.validate(signal)` for the default BM25 mode or `await guides.validate({ mode: 'hybrid' }, signal)` for both indexes. Mode `knn` checks the table alone and `ann` requires only the vector index. Validation checks schema and index readiness. It never calls the model and cannot detect a change of model with the same dimensions.
+At startup, call `await guides.validate(signal)` for the default BM25 mode or `await guides.validate({ mode: 'hybrid' }, signal)` for both indexes. Mode `knn` checks the table alone and `ann` requires only the vector index. Validation checks schema and index readiness without calling the model. For new tables it also checks the stored model ID and dimensions, even without an ANN index.
+Use a stable model ID including the model revision. Two providers reporting the same ID and dimension cannot be distinguished.
 
 ## Open a collection
 
@@ -156,7 +157,10 @@ It reads `DescribeTable` once per attempt and checks the primary key, column typ
 By default every declared index must be ready. Pass `{ indexes: ['titles'] }` to check only that index or `{ indexes: [] }` to check just the table. Both still check all declared columns and the write contract.
 On failure, inspect the named column or index and the underlying YDB error. Fix the mismatch or wait for the pending build before checking again.
 No data is sampled. A successful check does not establish vector quality, concurrent build consistency or whether HybridRank is enabled.
-Normal operations do not run this check or change the schema.
+When creating a vector table, Search records each physical vector column's codec, dimensions and optional `model` ID in a versioned table attribute. The serialized layout must fit in 4,096 bytes.
+The first vector write, vector index build or `DocumentStore.add()` with embeddings checks this layout via `DescribeTable` unless creation or validation has already checked it. This requires permission to describe the table.
+`await docs.validateVectors(signal)` checks the vector layout without requiring an index or checking the nullability of unrelated columns. A mismatch throws. On older tables, Search also checks existing vector indexes and returns `false` if dimensions cannot be verified. Old tables are never modified automatically. Their model identity cannot be verified.
+Reopen the collection or run `validate()` after replacing the table or changing its schema. Coordinate DDL with writers. A schema check cannot protect against a concurrent table replacement.
 
 ## Write records
 
@@ -193,7 +197,7 @@ await sql.begin({ signal }, async (tx) => {
 })
 ```
 
-Standalone collection methods reject calls inside a callback of the same SQL client to prevent an independent commit or a wait on the session already in use.
+Standalone collection methods reject calls inside SQL and raw QueryClient callbacks or transaction hooks on the same client to prevent an independent commit or a wait on the session already in use. Independent clients sharing a driver remain independent.
 
 ## Choose a search
 

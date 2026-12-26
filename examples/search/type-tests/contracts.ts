@@ -19,6 +19,13 @@ await using documents = new DocumentStore(sql, { table: 'documents' })
 await documents.add({ id: 'guide', text: 'Sessions' })
 await documents.search({ text: 'sessions', limit: 5 })
 await documents.validate(signal)
+await documents.add({ id: 'guide', text: 'Sessions', createOnly: true })
+await documents.add({ id: 'guide', text: 'Sessions', expectedVersion: 'first' })
+
+// @ts-expect-error The two write conditions are mutually exclusive.
+await documents.add({ id: 'guide', text: 'Sessions', createOnly: true, expectedVersion: 'first' })
+// @ts-expect-error Undefined must never turn a conditional edit into an unconditional write.
+await documents.add({ id: 'guide', text: 'Sessions', expectedVersion: undefined })
 
 // @ts-expect-error No vector model is configured.
 await documents.validate({ mode: 'ann' }, signal)

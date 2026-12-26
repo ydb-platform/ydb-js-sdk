@@ -41,6 +41,18 @@ export function json(value: unknown) {
 	})
 }
 
+/** Serialize a metadata object now so later mutations cannot affect a pending request. */
+export function jsonObject(value: unknown): Json {
+	object(value, 'metadata')
+	let text = json(value)
+
+	if (!text.startsWith('{')) {
+		throw new TypeError('Expected a JSON object for metadata')
+	}
+
+	return new Json(text)
+}
+
 export function scalar(type: Type, input: unknown): Primitive {
 	if (input instanceof Primitive) {
 		if (input.type.id !== type.encode().type.value) {
