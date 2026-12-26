@@ -1,11 +1,13 @@
 ---
-title: LangChain — YDB Vector Store
-description: 'YDB VectorStore для LangChain.js: KNN-поиск, фильтрация по метаданным и приближённый поиск ближайших соседей.'
+title: LangChain — поиск по документам в YDB
+description: 'Запись документов LangChain в YDB, точный и приближённый векторный поиск, BM25 и гибридное ранжирование.'
 ---
 
 # LangChain `@ydbjs/langchain`
 
-Интеграция [YDB](https://ydb.tech) для [LangChain.js](https://js.langchain.com) — `VectorStore` на базе YDB с поддержкой KNN-поиска.
+[YDB](https://ydb.tech) хранит документы [LangChain.js](https://js.langchain.com), метаданные и эмбеддинги в одной строковой таблице.
+Для записи и поиска используйте `YDBVectorStore`. Если сервису нужно только читать готовую таблицу, подойдёт `YDBRetriever`.
+Оба адаптера работают через `SearchCollection` из `@ydbjs/search`. В приложении достаточно импортировать их из `@ydbjs/langchain`.
 
 ## Установка
 
@@ -15,67 +17,142 @@ description: 'YDB VectorStore для LangChain.js: KNN-поиск, фильтр�
 npm install @ydbjs/langchain @ydbjs/core @ydbjs/query @langchain/core@^1.1.29
 ```
 
-Для примера с OpenAI установите `@langchain/openai` и задайте `OPENAI_API_KEY`.
+Для примеров с OpenAI установите `@langchain/openai` и задайте `OPENAI_API_KEY`.
+В [локальном примере](#примеры) векторы вычисляются в коде. Ключ API не нужен.
 
 ## Быстрый старт
 
-```typescript
-import { YDBVectorStore } from '@ydbjs/langchain'
-import { OpenAIEmbeddings } from '@langchain/openai'
+Хранилище создаёт таблицу при первом обращении. Для точного векторного поиска индекс не нужен.
 
-await using store = new YDBVectorStore(new OpenAIEmbeddings(), {
-  connectionString: 'grpc://localhost:2136/local',
+```typescript
+import { OpenAIEmbeddings } from '@langchain/openai'
+import { YDBVectorStore } from '@ydbjs/langchain'
+
+let connectionString = 'grpc://localhost:2136/local'
+let embeddings = new OpenAIEmbeddings({ model: 'text-embedding-3-small' })
+
+await using store = new YDBVectorStore(embeddings, {
+  connectionString,
+  table: 'guides',
 })
 
 await store.addDocuments([
-  { pageContent: 'LangChain поддерживает YDB', metadata: { source: 'docs' } },
+  { id: 'backup', pageContent: 'Восстановление из копии', metadata: { source: 'manual' } },
+  { id: 'snapshot', pageContent: 'Восстановление из снимка', metadata: { source: 'faq' } },
 ])
 
-let results = await store.similaritySearch('YDB векторный поиск', 4)
-console.log(results)
+let retriever = store.asRetriever({ k: 2 })
+let docs = await retriever.invoke('восстановить данные', { timeout: 5000 })
+
+console.log(docs.map((doc) => doc.pageContent))
 ```
 
-`await using` автоматически вызывает `store[Symbol.asyncDispose]()` при выходе из области видимости — вызывать `store.close()` явно не нужно.
+Метод `invoke()` возвращает массив `Document[]` в порядке ранжирования YDB и сохраняет идентификаторы, тексты и метаданные документов.
+Пока приложение использует результат `store.asRetriever()`, хранилище должно оставаться открытым.
 
-## Управление жизненным циклом Driver
+## Как выбрать режим поиска
 
-### Driver, управляемый стором (connection string)
+| Поиск                  | Через хранилище                                                  | `mode` в `YDBRetriever` | Нужный индекс                  | Фильтр по метаданным |
+| ---------------------- | ---------------------------------------------------------------- | ----------------------- | ------------------------------ | -------------------- |
+| Точный векторный       | `asRetriever()` с настройками по умолчанию                       | `knn`                   | Не нужен                       | Да                   |
+| Приближённый векторный | `asRetriever()` при `indexEnabled: true`                         | `ann`                   | Векторный                      | Нет                  |
+| BM25                   | `asRetriever({ searchType: 'fulltext' })`                        | `fulltext`              | Полнотекстовый с ранжированием | Да                   |
+| Гибридный              | `asRetriever({ searchType: 'hybrid' })` при `indexEnabled: true` | `hybrid`                | Оба                            | Нет                  |
 
-Если передать строку подключения, стор сам создаст `Driver` и `QueryClient`. Используйте `await using` или вызовите `await store.close()`, чтобы дождаться закрытия пула сессий и драйвера.
+В `YDBRetriever` укажите `k` от 1 до 4096. По умолчанию в выдаче до 4 документов.
+В гибридном режиме YDB объединяет результаты BM25 и векторного поиска по позициям документов с помощью алгоритма RRF. Числовой оценки в выдаче нет.
+Перед запуском проверьте, поддерживает ли ваш кластер полнотекстовые индексы с ранжированием и `HybridRank`.
+
+### Создание индексов
+
+Откройте ту же таблицу с моделью, которая использовалась для загрузки данных.
+Перед построением векторного индекса загрузите репрезентативную выборку документов. При каждой записи дерево не переобучается.
+На время построения приостановите запись, если на сервере не включено согласованное построение векторных индексов.
 
 ```typescript
-let store = new YDBVectorStore(embeddings, {
-  connectionString: 'grpc://localhost:2136/local',
+await using indexed = new YDBVectorStore(embeddings, {
+  connectionString,
+  table: 'guides',
+  indexEnabled: true,
+  indexVectorDimension: 1536,
 })
 
-// ...
+let signal = AbortSignal.timeout(120_000)
 
-await store.close()
+await indexed.createFullTextIndex({ signal })
+await indexed.createVectorIndex({ signal })
+
+let lexical = indexed.asRetriever({
+  searchType: 'fulltext',
+  filter: { source: 'manual' },
+  k: 5,
+})
+
+let hybrid = indexed.asRetriever({ searchType: 'hybrid', k: 5 })
+
+let matches = await lexical.invoke('копии', { timeout: 5000 })
+let passages = await hybrid.invoke('восстановление из копии', { timeout: 5000 })
 ```
 
-### Driver, управляемый вызывающим кодом
+Если нужен только BM25, достаточно вызвать `createFullTextIndex()` на обычном хранилище. Сам полнотекстовый поиск не вызывает модель эмбеддингов.
+Индексы создаются независимо. Если при построении истёк таймаут, проверьте состояние индекса перед повтором.
 
-Если передать готовый `Driver`, стор создаст собственный клиент запросов. Вызовите `await store.close()`, чтобы закрыть его пул сессий. Драйвер можно закрыть, когда с ним закончат работать все клиенты.
+| Параметр хранилища       | По умолчанию                        | Назначение                           |
+| ------------------------ | ----------------------------------- | ------------------------------------ |
+| `fullTextIndexName`      | `langchain_fulltext_index`          | Имя индекса BM25 по тексту документа |
+| `indexName`              | `langchain_vector_index`            | Имя векторного индекса               |
+| `indexVectorDimension`   | Обязателен при `indexEnabled: true` | Число координат вектора              |
+| `indexConfigLevels`      | `2`                                 | Глубина дерева                       |
+| `indexConfigClusters`    | `128`                               | Число кластеров на уровне            |
+| `indexTreeSearchTopSize` | `1`                                 | Ширина поиска по дереву              |
+
+### Чтение существующей таблицы
+
+`YDBRetriever` работает только на чтение. Он не создаёт таблицу и индексы.
+Подготовьте таблицу LangChain и нужные индексы заранее. Для BM25 сервису не нужна модель эмбеддингов.
 
 ```typescript
-import { Driver } from '@ydbjs/core'
+import { YDBRetriever } from '@ydbjs/langchain'
 
-let driver = new Driver('grpc://localhost:2136/local')
+await using retriever = new YDBRetriever({
+  connectionString: 'grpc://localhost:2136/local',
+  table: 'guides',
+  mode: 'fulltext',
+  filter: { source: 'manual' },
+  k: 5,
+})
 
-await driver.ready()
-
-let store = new YDBVectorStore(embeddings, { driver })
-
-// ...
-
-await store.close()
-driver.close()
+let pipeline = retriever.pipe((docs) => docs.map((doc) => doc.pageContent))
+let passages = await pipeline.invoke('копии', { timeout: 5000 })
 ```
 
-### Общий пул сессий
+Для режимов `knn`, `ann` и `hybrid` передайте `embeddings` с методом `embedQuery`.
+Используйте ту же модель, метрику и имена индексов, что и при загрузке. Если колонки названы иначе, укажите `columnMap`.
 
-Передайте один из четырёх параметров подключения — `connectionString`, `driver`, `sql` или `queryClient`. Параметр `driverOptions` применим только со строкой подключения.
-Если приложение уже вызывает `query(driver)`, передайте полученный `sql`, чтобы использовать тот же пул сессий.
+```typescript
+await using reader = new YDBRetriever({
+  connectionString,
+  table: 'guides',
+  mode: 'hybrid',
+  embeddings,
+  k: 5,
+})
+
+let hits = await reader.invoke('восстановление из снимка', { timeout: 5000 })
+```
+
+## Подключение и закрытие ресурсов
+
+В конструктор хранилища или отдельного `YDBRetriever` передайте ровно один параметр подключения.
+Используйте `await using` или вызовите `await store.close()` либо `await retriever.close()` при завершении работы.
+
+| Параметр                | Что закрывает адаптер                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------- |
+| `connectionString`      | Сначала свой пул, затем драйвер. Только в этом варианте можно задать `driverOptions`. |
+| `driver`                | Свой пул. Драйвер закрывает приложение.                                               |
+| `sql` или `queryClient` | Ничего. Общий пул и драйвер закрывает приложение.                                     |
+
+Если приложение уже вызывает `query(driver)`, передайте полученный SQL-тег, чтобы использовать тот же пул сессий.
 
 ```typescript
 import { Driver } from '@ydbjs/core'
@@ -83,188 +160,129 @@ import { query } from '@ydbjs/query'
 
 using driver = new Driver('grpc://localhost:2136/local')
 await using sql = query(driver)
-await using store = new YDBVectorStore(embeddings, { sql })
+await using store = new YDBVectorStore(embeddings, { sql, table: 'guides' })
 
-await store.similaritySearch('векторный поиск в YDB', 4)
+await store.similaritySearch('восстановить данные', 4)
 ```
 
-Если приложение управляет `QueryClient` напрямую, передайте `{ queryClient }`.
-Операции хранилища сами получают сессию. Вызывайте их вне обработчиков `sql.do()`, `sql.begin()` и `sql.transaction()` того же клиента. Внутри этих обработчиков хранилище вернёт ошибку до вызова модели эмбеддингов.
-Сначала закройте хранилище, затем клиент и драйвер. Метод `close()` отклоняет новые операции и ждёт завершения уже начатых, включая загрузку документов. Переданные приложением ресурсы остаются открытыми.
+Операции адаптера сами получают сессию. Вызывайте их вне обработчиков `sql.do()`, `sql.begin()` и `sql.transaction()` того же клиента.
+Сначала закройте адаптер, затем общие ресурсы. При закрытии хранилище отклоняет новые операции и ждёт завершения уже начатых, включая загрузку документов.
 
-## Статические хелперы
+## Статические методы
 
-```typescript
-// Создать стор и вставить документы за один вызов
-let store = await YDBVectorStore.fromDocuments(docs, embeddings, {
-  connectionString: 'grpc://localhost:2136/local',
-})
-```
-
-```typescript
-// Подключиться к существующей таблице без CREATE TABLE
-let store = YDBVectorStore.fromExistingTable(embeddings, {
-  driver,
-  table: 'my_vectors',
-})
-```
+Метод `YDBVectorStore.fromDocuments(docs, embeddings, { connectionString })` создаёт хранилище и записывает документы.
+Для записи в существующую таблицу без вызова `CREATE TABLE` используйте `YDBVectorStore.fromExistingTable(embeddings, { connectionString, table: 'guides' })`.
 
 ## Вставка документов
-
-```typescript
-import { Document } from '@langchain/core/documents'
-
-let ids = await store.addDocuments([
-  new Document({ pageContent: 'первый документ', metadata: { source: 'wiki' } }),
-  new Document({ pageContent: 'второй документ', metadata: { source: 'docs' }, id: 'my-id' }),
-])
-// ids[0] → автоматически сгенерированный UUID
-// ids[1] → 'my-id'
-```
-
-`addDocuments(documents, { ids })` и `addVectors(vectors, documents, { ids })` принимают явные идентификаторы.
-`options.ids` имеет приоритет над `Document.id`. Если оба значения отсутствуют, стор генерирует UUID.
-Массив `ids` должен содержать по одной непустой строке на документ.
-Например, `store.addDocuments([doc], { ids: [''] })` отклоняется до запроса к модели и подготовки таблицы.
-`addVectors` тоже проверяет `options.ids` до подготовки таблицы.
-Если `options.ids` не задан, стор до подготовки таблицы проверяет ID из `Document.id`. В `addDocuments` эта проверка также предшествует запросу к модели.
 
 ```typescript
 await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
 await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
 ```
 
-Повторная вставка с тем же ID заменяет документ (`UPSERT`). Это правило применяется и к ID, которые передаёт LangChain `index()` через `RecordManager`.
+У `options.ids` приоритет перед `Document.id`. Если оба варианта отсутствуют, хранилище генерирует UUID.
+Каждому документу должна соответствовать одна непустая строка ID. В пределах пакета ID должны быть уникальны.
+Повторная запись существующего ID заменяет строку. Это правило действует и для ID, которые передаёт LangChain `index()` через `RecordManager`.
+Проверка идентификаторов проходит до обращения к модели и подготовки таблицы.
 
-`batchSize` ограничивает число документов в одном запросе к модели и в одной записи в YDB, по умолчанию 32.
-Пакеты обрабатываются последовательно и фиксируются отдельно.
-Если поздний пакет завершится с ошибкой, уже записанные документы останутся в таблице.
-При внутреннем повторе записи сгенерированные UUID сохраняются. Чтобы повторный вызов записал те же документы, передайте стабильные ID.
+`batchSize` ограничивает число документов в одном запросе к модели и в одной записи в YDB. По умолчанию в пакете 32 документа.
+Один пакет вмещает до 4096 строк. Лимит расчётного объёма данных — 8 МиБ, включая метаданные и упакованные векторы.
+До завершения вызова сохраняйте данные последующих пакетов неизменными. Пакеты обрабатываются последовательно и фиксируются отдельно.
+При ошибке очередного пакета уже записанные документы останутся в таблице.
+При внутренних повторах UUID сохраняются. Чтобы повторный вызов записал те же документы, передайте стабильные ID.
 
-Эмбеддинги должны быть непустыми, содержать конечные значения Float32 и иметь одинаковую размерность в пределах одной загрузки. При включённом индексе размерность загрузки и поискового вектора должна совпадать с `indexVectorDimension`. Без индекса стор не определяет размерность существующих данных автоматически; при смене модели используйте таблицу с совместимыми эмбеддингами.
+Используйте одну модель на таблицу и векторы одинаковой размерности с конечными координатами. Для косинусной метрики нужны ненулевые векторы.
+При включённом индексе размерность векторов при записи и поиске должна совпадать с `indexVectorDimension`.
 
 ## Поиск по сходству
 
 ```typescript
-// Возвращает Document[]
-let docs = await store.similaritySearch('текст запроса', 4)
-
-// Возвращает [Document, score][]
-let scored = await store.similaritySearchWithScore('текст запроса', 4)
-
-// Поиск по готовому вектору эмбеддинга
+let docs = await store.similaritySearch('восстановить данные', 4)
+let scored = await store.similaritySearchWithScore('восстановить данные', 4)
 let vectorResults = await store.similaritySearchVectorWithScore(queryVector, 4)
 ```
 
-При `k: 0` методы поиска возвращают пустой массив без запроса к модели эмбеддингов и без обращения к таблице. Если YDB возвращает `null` или некорректный score, поиск завершается ошибкой вместо подмены результата нулём.
+Методы с суффиксом `WithScore` возвращают массив пар `[Document, score]`.
+При `k: 0` эти методы поиска по сходству возвращают пустой массив без запроса к модели и без обращения к таблице.
 
-## Отмена и ограничения времени
+### Разнообразие результатов с MMR
 
-Передавайте `signal`, чтобы управлять отменой операции. Для ограничения времени используйте `AbortSignal.timeout(миллисекунды)`. Через `AbortSignal.any(...)` его можно объединить с сигналом отмены приложения. Retriever передаёт сигнал из `invoke` операции стора, в том числе при вызове внутри `RunnableSequence`.
+Когда несколько ближайших документов повторяют друг друга, используйте стандартный режим LangChain `mmr`.
+YDB выбирает кандидатов по заданной векторной метрике. Затем Search сравнивает их векторы по косинусному сходству и отбирает разные по содержанию документы.
 
 ```typescript
-await store.addDocuments(docs, {
-  ids,
-  signal: AbortSignal.timeout(30_000),
-})
 let retriever = store.asRetriever({
+  searchType: 'mmr',
   k: 4,
-  filter: { source: 'docs' },
+  searchKwargs: { fetchK: 20, lambda: 0.3 },
 })
-let results = await retriever.invoke('query', {
-  signal: AbortSignal.any([externalSignal, AbortSignal.timeout(5_000)]),
-})
+
+let passages = await retriever.invoke('восстановить данные')
 ```
 
-Методы поиска сохраняют штатные сигнатуры LangChain: `similaritySearch(query, k?, filter?, callbacks?)`, `similaritySearchWithScore(query, k?, filter?, callbacks?)` и `similaritySearchVectorWithScore(vector, k, filter?)`. Для текстового поиска с отменой передавайте `signal` в конфигурацию `retriever.invoke`. `addDocuments`, `addVectors` и `delete` принимают `signal` в существующем объекте параметров; `drop` и `createVectorIndex` — в необязательном аргументе `{ signal }`.
-
-Сигнал действует на весь вызов: получение эмбеддингов, подготовку таблицы, все пакеты и повторы запросов. Отсчёт начинается при создании сигнала; при повторной передаче действует тот же срок. Отменённая операция не начинает следующие записи. Интерфейс LangChain `EmbeddingsInterface` не принимает сигнал отмены, поэтому уже отправленный запрос к модели может продолжать работу. Стор прекращает его ожидание; `close()` не ждёт такой запрос после отмены операции. Отмена записи в YDB не доказывает, что запись не была выполнена; при повторе сохраняйте ID документов.
-
-Ошибки проверки аргументов и состояния используют классы `YDBVectorStoreError`. Ошибки YDB, модели эмбеддингов и значений векторов сохраняют свои исходные типы.
+`fetchK` задаёт число кандидатов от `k` до 256. По умолчанию это большее из 20 и `k`.
+Чем ближе `lambda` к 1, тем важнее сходство с запросом. При значениях ближе к 0 важнее различия между результатами. По умолчанию `lambda` равна 0.5.
+В этом режиме приложение получает из YDB векторы кандидатов. Для MMR нужны ненулевые векторы.
 
 ## Фильтрация по метаданным
 
-Для каждой пары ключ-значение стор строит предикат `JSON_VALUE`, а несколько предикатов объединяет через `AND`. Значения фильтра — строки, ключи — относительные пути JSONPath. Ключ `tenant.id` выбирает поле `id` внутри объекта `tenant`, а `'"tenant.id"'` — поле с буквальным именем `tenant.id`.
+Точный векторный и полнотекстовый поиск поддерживают сравнение полей JSON со строкой. Несколько условий объединяются через `AND`.
+Путь `tenant.id` выбирает вложенное поле, а `'"tenant.id"'` — один ключ с точкой в имени.
+Маски, индексы массивов и вызовы методов не допускаются.
 
 ```typescript
-let results = await store.similaritySearch('запрос', 4, {
-  source: 'docs',
-  lang: 'ru',
+let results = await store.similaritySearch('копия', 4, {
+  source: 'manual',
+  'tenant.id': 'docs',
 })
-
-await store.similaritySearch('query', 4, { 'tenant.id': 'nested-value' })
-await store.similaritySearch('query', 4, { '"tenant.id"': 'literal-value' })
 ```
 
-> **Примечание:** фильтрация по метаданным несовместима с `indexEnabled: true`.
+При `indexEnabled: true` векторный поиск использует ANN и отклоняет фильтры по метаданным. Полнотекстовый поиск на том же хранилище по-прежнему принимает фильтр.
+
+## Отмена и ограничения времени
+
+```typescript
+let signal = AbortSignal.any([externalSignal, AbortSignal.timeout(5000)])
+let docs = await retriever.invoke('восстановить данные', { signal })
+```
+
+Передавайте `signal` в параметрах `addDocuments`, `addVectors`, `delete`, `drop`, `createFullTextIndex` и `createVectorIndex`.
+Retriever использует сигнал из `invoke`, в том числе внутри `RunnableSequence`.
+При повторном использовании одного сигнала для нескольких вызовов действует общий срок.
+После отмены адаптер прекращает ожидание эмбеддингов. Если провайдер не поддерживает отмену, уже отправленный запрос может продолжить работу.
+Отменённая запись могла завершиться на сервере. Перед повтором проверьте, не перезапишете ли вы чужие изменения.
+
+Ошибки проверки аргументов и состояния хранилища используют классы `YDBVectorStoreError`. Ошибки YDB и модели сохраняют свои исходные типы.
 
 ## Стратегии поиска
 
-| Стратегия                         | Сортировка | Лучшее совпадение  |
-| --------------------------------- | ---------- | ------------------ |
-| `CosineSimilarity` (по умолчанию) | DESC       | максимальный score |
-| `InnerProductSimilarity`          | DESC       | максимальный score |
-| `CosineDistance`                  | ASC        | минимальный score  |
-| `EuclideanDistance`               | ASC        | минимальный score  |
-| `ManhattanDistance`               | ASC        | минимальный score  |
+| Стратегия                         | Сортировка | Лучшее совпадение      |
+| --------------------------------- | ---------- | ---------------------- |
+| `CosineSimilarity` (по умолчанию) | DESC       | максимальная оценка    |
+| `InnerProductSimilarity`          | DESC       | максимальная оценка    |
+| `CosineDistance`                  | ASC        | минимальное расстояние |
+| `EuclideanDistance`               | ASC        | минимальное расстояние |
+| `ManhattanDistance`               | ASC        | минимальное расстояние |
 
 ```typescript
-import { YDBVectorStore, YDBSearchStrategy } from '@ydbjs/langchain'
+import { YDBSearchStrategy } from '@ydbjs/langchain'
 
-let store = new YDBVectorStore(embeddings, {
-  driver,
+await using distances = new YDBVectorStore(embeddings, {
+  connectionString,
   strategy: YDBSearchStrategy.EuclideanDistance,
 })
 ```
 
-## Приближённый поиск ближайших соседей (ANN-индекс)
-
-Создайте индекс `vector_kmeans_tree` для сублинейного поиска на больших таблицах.
-
-```typescript
-let store = new YDBVectorStore(embeddings, {
-  driver,
-  indexEnabled: true,
-  indexVectorDimension: 1536, // Размерность вектора модели
-})
-
-await store.addDocuments(docs)
-await store.createVectorIndex() // построить один раз после начальной загрузки
-```
-
-Параметры настройки индекса:
-
-| Параметр                 | По умолчанию               | Описание                                            |
-| ------------------------ | -------------------------- | --------------------------------------------------- |
-| `indexName`              | `"langchain_vector_index"` | Имя индекса в YDB                                   |
-| `indexConfigLevels`      | `2`                        | Глубина дерева (Рекомендуется 1–3)                  |
-| `indexConfigClusters`    | `128`                      | Кластеров k-means на уровень (Рекомендуется 64–512) |
-| `indexTreeSearchTopSize` | `1`                        | Листовых кластеров при запросе                      |
-
-## Удаление документов
-
-```typescript
-// Удалить конкретные документы
-await store.delete({ ids: ['id1', 'id2'] })
-
-// Очистить всю таблицу
-await store.delete({ deleteAll: true })
-
-// Удалить таблицу целиком (будет пересоздана при следующей записи)
-await store.drop()
-```
-
-`deleteAll` принимает логическое значение. При `deleteAll: true` стор удаляет все строки.
-Пустой массив `ids` без `deleteAll: true` не выполняет запросов.
-Если указан `ids`, метод `delete()` отклоняет некорректные ID до подготовки таблицы.
-
 ## Переопределение имён колонок
 
-Используйте `columnMap` при подключении к таблице с нестандартной схемой.
+По умолчанию хранилище использует таблицу `langchain_vectors`.
+В новых таблицах все четыре колонки имеют ограничение `NOT NULL`. Первичный ключ `id` и текст `document` имеют тип `Utf8`, вектор `embedding` — `String`, метаданные `metadata` — `Json`.
+Совместимые строки без `NULL` в старых таблицах остаются доступны. Адаптер не меняет схему существующих таблиц.
+Если колонки названы иначе, укажите их физические имена в `columnMap`.
 
 ```typescript
-let store = new YDBVectorStore(embeddings, {
-  driver,
+await using store = YDBVectorStore.fromExistingTable(embeddings, {
+  connectionString,
   table: 'my_vectors',
   columnMap: {
     id: 'doc_id',
@@ -275,14 +293,29 @@ let store = new YDBVectorStore(embeddings, {
 })
 ```
 
+## Удаление документов
+
+За один вызов можно удалить до 4096 документов по ID.
+
+`store.delete({ ids: ['backup'] })` удаляет указанные документы. При пустом массиве ID без `deleteAll: true` запросов к YDB не будет.
+`store.delete({ deleteAll: true })` удаляет все строки. `store.drop()` удаляет таблицу вместе с индексами.
+Перед удалением таблицы дождитесь завершения всех операций с ней.
+
+При `dropExistingTable: true` хранилище один раз удаляет таблицу перед первым созданием.
+Поиск не запускает отложенное удаление таблицы. Сначала запишите документы или явно вызовите `drop()`.
+Если удаление подтверждено, а создание завершилось ошибкой, следующая операция повторит `CREATE TABLE IF NOT EXISTS`.
+Если само удаление завершилось ошибкой, следующие операции с таблицей вернут эту ошибку. Для повторного удаления явно вызовите `drop()`.
+Параллельные вызовы `drop()` дожидаются одной операции удаления. После успешного явного удаления начальный флаг также сбрасывается.
+Следующая операция может создать таблицу заново. Нужные индексы создайте отдельно.
+
 ## Примеры
 
-В репозитории есть готовый пример:
-
-- `examples/langchain` — JavaScript CLI-пример со вставкой, поиском, фильтрацией по метаданным, удалением и демонстрацией стратегий поиска.
+Из корня репозитория с установленными зависимостями запустите пример на тестовой базе с правами на создание таблиц и индексов.
+Пример создаёт временную таблицу, сравнивает результаты BM25, ANN и гибридного поиска и удаляет таблицу.
 
 ```bash
-cd examples/langchain
-npm install
-npm start
+npm run build -- --filter=@ydbjs/examples-langchain...
+YDB_CONNECTION_STRING=grpc://localhost:2136/local npm run retrieval --workspace=examples/langchain
 ```
+
+Для примера с OpenAI в `examples/langchain/index.js` нужен `OPENAI_API_KEY`. Он удаляет демонстрационные таблицы, поэтому запускайте его только на тестовой базе.

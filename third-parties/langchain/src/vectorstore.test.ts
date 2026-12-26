@@ -1,4 +1,8 @@
 import { afterAll, expect, onTestFinished, test, vi } from 'vitest'
+import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
+import { fromYdb, toJs } from '@ydbjs/value'
+import { List } from '@ydbjs/value/list'
+import type { Struct } from '@ydbjs/value/struct'
 import { Float32Vector } from '@ydbjs/value/vector'
 import { abortable } from '@ydbjs/abortable'
 import { Driver, DriverCSProtocolError, kRegisterLibrary } from '@ydbjs/core'
@@ -12,6 +16,7 @@ import {
 import { RunnableLambda, RunnableSequence } from '@langchain/core/runnables'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 
+import { startClientServer, statusPart } from '../../../packages/query/src/client.fixtures.ts'
 import { YDBVectorStoreConfigError, YDBVectorStoreError } from './errors.ts'
 import { YDBSearchStrategy, YDBVectorStore, type YDBVectorStoreConfig } from './vectorstore.ts'
 
@@ -19,8 +24,8 @@ let driver = new Driver('grpc://localhost:1/local', { 'ydb.sdk.enable_discovery'
 afterAll(() => driver.close())
 
 let embeddings: EmbeddingsInterface = {
-	embedDocuments: async (docs) => docs.map(() => [0, 0, 0, 0]),
-	embedQuery: async () => [0, 0, 0, 0],
+	embedDocuments: async (docs) => docs.map(() => [1, 0, 0, 0]),
+	embedQuery: async () => [1, 0, 0, 0],
 }
 
 // ── constructor validation ────────────────────────────────────────────────
@@ -154,55 +159,83 @@ test('invalid options fail before the store registers with the driver', () => {
 	expect(register).not.toHaveBeenCalled()
 })
 
-test('each attempt binds fresh parameters with the same IDs, embeddings and filters', async () => {
-	let { client, execute, retrySession } = fakeClient()
-	let session = { execute } as unknown as QueryExecutor
-
-	retrySession.mockImplementation(async (_options, callback) => {
-		await callback(session)
-
-		return callback(session)
-	})
-
+test('retries send the original IDs, embeddings and filters after caller mutations', async ({
+	signal,
+}) => {
 	let vector = [1, 2]
 	let filter = { source: 'docs' }
-	let embedQuery = vi.fn(async () => {
-		return vector
+	let doc = { pageContent: 'document', metadata: { origin: 'first' } }
+	let ids: string[] = []
+	let attempts = 0
+
+	// Change the caller's inputs after each first request has crossed the gRPC boundary.
+	using server = await startClientServer({
+		async *executeQuery() {
+			switch (++attempts) {
+				case 1:
+					doc.pageContent = 'changed'
+					doc.metadata.origin = 'changed'
+					break
+				case 3:
+					vector[0] = 3
+					filter.source = 'changed'
+					break
+				case 5:
+					ids[0] = 'changed'
+					break
+			}
+
+			yield statusPart(attempts % 2 ? Status.ABORTED : Status.SUCCESS)
+		},
 	})
-	let embedDocuments = vi.fn(embeddings.embedDocuments)
+
+	await using client = new QueryClient(server.driver)
+	using retries = vi.spyOn(client, 'retrySession')
+	let embedDocuments = vi.fn(async () => [vector])
+	let embedQuery = vi.fn(async () => vector)
+
 	await using store = YDBVectorStore.fromExistingTable(
 		{ embedDocuments, embedQuery },
-		{
-			queryClient: client,
-			table: 'vectors',
-		}
+		{ queryClient: client, table: 'vectors' }
 	)
 
-	let ids = await store.addDocuments([{ pageContent: 'document', metadata: {} }])
-
-	execute.mockImplementationOnce(async () => {
-		vector[0] = 3
-		filter.source = 'changed'
-
-		return { resultSets: [{ rows: [] }] }
-	})
+	ids = await store.addDocuments([doc], { signal })
+	let original = ids[0]!
 
 	await store.similaritySearch('query', 2, filter)
-	await store.delete({ ids })
+	await store.delete({ ids, signal })
 
-	let [first, replay, search, searchReplay, deletion, deletionReplay] = execute.mock.calls
-	expect(first![1]?.batch).toEqual([expect.objectContaining({ id: ids[0] })])
-	expect(replay).toEqual(first)
-	expect(replay![1]).not.toBe(first![1])
-	expect(search![1]?.filter0).toBe('docs')
-	expect(searchReplay).toEqual(search)
-	expect(searchReplay![1]).not.toBe(search![1])
-	expect(searchReplay![1]?.k).not.toBe(search![1]?.k)
-	expect(deletion![1]?.ids).toEqual(ids)
-	expect(deletionReplay).toEqual(deletion)
-	expect(deletionReplay![1]).not.toBe(deletion![1])
-	expect(retrySession.mock.calls[0]![0]).toMatchObject({ signal: expect.any(AbortSignal) })
-	expect(retrySession.mock.calls[1]![0]).toMatchObject({ idempotent: true })
+	expect(server.executions).toHaveLength(6)
+
+	for (let i of [0, 2, 4]) {
+		let first = server.executions[i]!
+		let replay = server.executions[i + 1]!
+
+		expect(replay.query).toEqual(first.query)
+		expect(replay.parameters).toEqual(first.parameters)
+	}
+
+	let rows = server.executions[0]!.parameters.$rows!
+	let batch = toJs(fromYdb(rows.value!, rows.type!)) as { embedding: Uint8Array }[]
+	let packed = [...new Float32Vector([1, 2]).value]
+
+	expect(batch).toMatchObject([
+		{ id: original, document: 'document', metadata: { origin: 'first' } },
+	])
+	expect([...batch[0]!.embedding]).toEqual(packed)
+
+	let search = server.executions[2]!.parameters
+	let coordinates = search.$p0!.value!.value
+
+	expect(coordinates.case === 'bytesValue' && [...coordinates.value]).toEqual(packed)
+	expect(search.$p1!.value!.value.value).toBe('docs')
+	expect(Object.values(search).map((value) => value.value!.value.value)).toContain(2n)
+
+	let deletion = server.executions[4]!.parameters.$ids!
+	expect(toJs(fromYdb(deletion.value!, deletion.type!))).toEqual([original])
+
+	expect(retries.mock.calls[0]![0]).toMatchObject({ signal: expect.any(AbortSignal) })
+	expect(retries.mock.calls[1]![0]).toMatchObject({ idempotent: true })
 	expect(embedQuery).toHaveBeenCalledOnce()
 	expect(embedDocuments).toHaveBeenCalledOnce()
 })
@@ -279,22 +312,47 @@ test.each(Object.values(YDBSearchStrategy))('constructs the %s strategy', async 
 	expect(store).toBeInstanceOf(YDBVectorStore)
 })
 
-function fakeClient(rows: Record<string, unknown>[] = []) {
+function batchIds(parameters?: QueryParameters) {
+	let rows = parameters?.rows
+	if (!(rows instanceof List)) {
+		throw new TypeError('Expected a typed batch of documents')
+	}
+
+	return rows.items.map((row: Struct) => {
+		return toJs(row.items[row.type.names.indexOf('id')]!)
+	})
+}
+
+// Control session admission and responses while exercising real Search requests.
+function fakeClient(rows: unknown[][] = []) {
 	let execute = vi.fn(async (_query: string, _parameters?: QueryParameters) => {
 		return { resultSets: [{ rows }] }
 	})
+
+	let session = {
+		execute,
+		async *stream(query: string, parameters: QueryParameters, options: { rowMode: string }) {
+			expect(options.rowMode).toBe('array')
+			let result = await execute(query, parameters)
+
+			yield* result.resultSets
+		},
+	} as unknown as QueryExecutor
+
 	let retrySession = vi.fn(
 		async (
 			_options: OperationOptions,
 			callback: (session: QueryExecutor) => Promise<unknown>
 		) => {
-			return callback({ execute } as unknown as QueryExecutor)
+			return callback(session)
 		}
 	)
+
 	let client = Object.assign(new QueryClient(driver), { retrySession })
 	onTestFinished(() => client.destroy())
 	let close = vi.spyOn(client, 'close')
-	return { client, execute, retrySession, close }
+
+	return { client, execute, retrySession, close, session }
 }
 
 test.each(['addDocuments', 'addVectors'] as const)(
@@ -309,9 +367,7 @@ test.each(['addDocuments', 'addVectors'] as const)(
 				: await store.addVectors([[1, 2]], documents, { ids: ['option-id'] })
 
 		expect(ids).toEqual(['option-id'])
-		expect(execute.mock.calls.at(-1)![1]?.batch).toEqual([
-			expect.objectContaining({ id: 'option-id' }),
-		])
+		expect(batchIds(execute.mock.calls.at(-1)![1])).toEqual(['option-id'])
 	}
 )
 
@@ -401,13 +457,13 @@ test('rejects mixed dimensions before schema setup and indexed dimension mismatc
 test.each([null, Number.NaN, Number.POSITIVE_INFINITY, '0.5'])(
 	'rejects invalid score %s without numeric coercion',
 	async (score) => {
-		let { client } = fakeClient([{ id: 'one', document: 'one', metadata: {}, score }])
+		let { client } = fakeClient([['one', score, 'one', {}]])
 		await using store = YDBVectorStore.fromExistingTable(embeddings, {
 			queryClient: client,
 			table: 'vectors',
 		})
 		await expect(store.similaritySearchVectorWithScore([1, 2], 1)).rejects.toThrow(
-			/invalid vector score/
+			/invalid score/
 		)
 	}
 )
@@ -429,23 +485,20 @@ test('zero-result searches skip embedding and schema setup', async () => {
 test('embeds and commits one batch before requesting the next batch', async () => {
 	let { client, execute, retrySession } = fakeClient()
 	let events: string[] = []
+
 	let embedDocuments = vi.fn(async (documents: string[]) => {
 		events.push(`embed:${documents.join(',')}`)
 		return documents.map(() => {
 			return [1, 2]
 		})
 	})
+
 	execute.mockImplementation(async (_query, parameters) => {
-		let batch = parameters?.batch as unknown as { id: string }[]
-		events.push(
-			`write:${batch
-				.map((row) => {
-					return row.id
-				})
-				.join(',')}`
-		)
+		events.push(`write:${batchIds(parameters).join(',')}`)
+
 		return { resultSets: [{ rows: [] }] }
 	})
+
 	await using store = YDBVectorStore.fromExistingTable(
 		{ ...embeddings, embedDocuments },
 		{
@@ -454,6 +507,7 @@ test('embeds and commits one batch before requesting the next batch', async () =
 			batchSize: 2,
 		}
 	)
+
 	let ids = await store.addDocuments(
 		['a', 'b', 'c'].map((id) => {
 			return { id, pageContent: id, metadata: {} }
@@ -462,7 +516,7 @@ test('embeds and commits one batch before requesting the next batch', async () =
 
 	expect(ids).toEqual(['a', 'b', 'c'])
 	expect(events).toEqual(['embed:a,b', 'write:a,b', 'embed:c', 'write:c'])
-	expect(retrySession.mock.calls[0]![0].signal).toBe(retrySession.mock.calls[1]![0].signal)
+	expect(retrySession).toHaveBeenCalledTimes(2)
 })
 
 test('close drains an active operation without closing a borrowed client', async () => {
@@ -561,26 +615,69 @@ test('non-finite search coordinates fail before schema setup', async () => {
 	expect(execute).not.toHaveBeenCalled()
 })
 
-test('write batches share the caller budget and preserve query errors', async () => {
+test.each([1, 2])('the caller can cancel batch %s before the next write', async (batch) => {
+	let { client, retrySession, session, execute } = fakeClient()
+	let controller = new AbortController()
+	let started = Promise.withResolvers<AbortSignal>()
+	let writing = Promise.withResolvers<void>()
+
+	retrySession.mockImplementation(async ({ signal }, callback) => {
+		if (retrySession.mock.calls.length === batch) {
+			started.resolve(signal!)
+			await abortable(signal, writing.promise)
+		}
+
+		return callback(session)
+	})
+
+	await using store = YDBVectorStore.fromExistingTable(embeddings, {
+		queryClient: client,
+		table: 'vectors',
+		batchSize: 1,
+	})
+
+	let docs = ['one', 'two', 'three'].map((pageContent) => ({ pageContent, metadata: {} }))
+	let operation = store.addDocuments(docs, { signal: controller.signal })
+	let signal = await started.promise
+
+	try {
+		expect(signal.aborted).toBe(false)
+
+		let reason = new Error('cancel ingestion')
+		controller.abort(reason)
+
+		expect(signal.reason).toBe(reason)
+		await expect(operation).rejects.toBe(reason)
+		expect(retrySession).toHaveBeenCalledTimes(batch)
+		expect(execute).toHaveBeenCalledTimes(batch - 1)
+	} finally {
+		writing.resolve()
+	}
+})
+
+test('write batches preserve query errors after initialization', async () => {
 	let { client, retrySession } = fakeClient()
 	await using store = new YDBVectorStore(embeddings, { queryClient: client, batchSize: 1 })
+
 	await store.addDocuments([
 		{ pageContent: 'one', metadata: {} },
 		{ pageContent: 'two', metadata: {} },
 	])
-	let signals = retrySession.mock.calls.map(([options]) => {
-		return options.signal
-	})
+
+	let signals = retrySession.mock.calls.map(([options]) => options.signal)
 	expect(signals).toHaveLength(3)
-	expect(signals[1]).toBe(signals[2])
 	expect(signals[0]).not.toBe(signals[1])
+
+	await expect(store.similaritySearchVectorWithScore([1, 2], 1)).rejects.toThrow(/4 dimensions/)
+	expect(retrySession).toHaveBeenCalledTimes(3)
+
 	let failure = new Error('original query failure')
 	retrySession.mockRejectedValueOnce(failure)
-	await expect(store.similaritySearchVectorWithScore([1, 2], 1)).rejects.toBe(failure)
+	await expect(store.similaritySearchVectorWithScore([1, 0, 0, 0], 1)).rejects.toBe(failure)
 })
 
 test('cancelling one caller preserves shared initialization for another caller', async () => {
-	let { client, execute, retrySession } = fakeClient()
+	let { client, execute, retrySession, session } = fakeClient()
 	let started = Promise.withResolvers<AbortSignal>()
 	let initialized = Promise.withResolvers<void>()
 	let firstAttempt = true
@@ -592,7 +689,7 @@ test('cancelling one caller preserves shared initialization for another caller',
 			await abortable(options.signal, initialized.promise)
 		}
 
-		return callback({ execute } as unknown as QueryExecutor)
+		return callback(session)
 	})
 
 	await using store = new YDBVectorStore(embeddings, { queryClient: client })
@@ -609,19 +706,20 @@ test('cancelling one caller preserves shared initialization for another caller',
 	expect(initializationSignal.aborted).toBe(false)
 	initialized.resolve()
 	expect(await second).toEqual(['second'])
+
 	expect(execute).toHaveBeenCalledTimes(2)
-	expect(execute.mock.calls[1]![1]?.batch).toEqual([expect.objectContaining({ id: 'second' })])
+	expect(batchIds(execute.mock.calls[1]![1])).toEqual(['second'])
 })
 
 test('cancelling all initialization waiters stops setup and prevents later writes', async () => {
-	let { client, execute, retrySession } = fakeClient()
+	let { client, execute, retrySession, session } = fakeClient()
 	let started = Promise.withResolvers<AbortSignal>()
 	let initialized = Promise.withResolvers<void>()
 
 	retrySession.mockImplementation(async (options, callback) => {
 		started.resolve(options.signal!)
 		await abortable(options.signal, initialized.promise)
-		return callback({ execute } as unknown as QueryExecutor)
+		return callback(session)
 	})
 
 	let store = new YDBVectorStore(embeddings, { queryClient: client })
@@ -647,7 +745,7 @@ test('cancelling all initialization waiters stops setup and prevents later write
 })
 
 test('a cancelled initialization cannot clear a replacement initialization', async () => {
-	let { client, execute, retrySession } = fakeClient()
+	let { client, retrySession, session } = fakeClient()
 	let firstStarted = Promise.withResolvers<void>()
 	let secondStarted = Promise.withResolvers<void>()
 	let firstCleanup = Promise.withResolvers<void>()
@@ -671,7 +769,7 @@ test('a cancelled initialization cannot clear a replacement initialization', asy
 			await secondInitialized.promise
 		}
 
-		return callback({ execute } as unknown as QueryExecutor)
+		return callback(session)
 	})
 
 	await using store = new YDBVectorStore(embeddings, { queryClient: client })
@@ -695,12 +793,12 @@ test('a cancelled initialization cannot clear a replacement initialization', asy
 })
 
 test('a cancelled DROP is not repeated by a later caller', async () => {
-	let { client, execute, retrySession } = fakeClient()
+	let { client, execute, retrySession, session } = fakeClient()
 	let started = Promise.withResolvers<void>()
 	let neverConfirmed = Promise.withResolvers<void>()
 
 	retrySession.mockImplementation(async (options, callback) => {
-		await callback({ execute } as unknown as QueryExecutor)
+		await callback(session)
 		started.resolve()
 		return abortable(options.signal, neverConfirmed.promise)
 	})
@@ -727,15 +825,20 @@ test('precomputed vectors accept typed-array views with their visible coordinate
 		queryClient: client,
 		table: 'vectors',
 	})
+
 	let backing = new Float32Array([99, 1.5, 2.5, 99])
 	let vector = backing.subarray(1, 3)
+
 	await store.addVectors([vector], [{ id: 'one', pageContent: 'one', metadata: {} }])
 	await store.similaritySearchVectorWithScore(vector, 1)
 
-	let batch = execute.mock.calls[0]![1]?.batch as unknown as { embedding: Float32Vector }[]
-	let query = execute.mock.calls[1]![1]?.vector as Float32Vector
-	expect(batch[0]!.embedding).toBeInstanceOf(Float32Vector)
-	expect(batch[0]!.embedding.toTypedArray()).toEqual(new Float32Array([1.5, 2.5]))
+	let batch = execute.mock.calls[0]![1]?.rows as List<Struct>
+	let row = batch.items[0]!
+	let packed = row.items[row.type.names.indexOf('embedding')] as Float32Vector
+	let query = execute.mock.calls[1]![1]?.p0 as Float32Vector
+
+	expect(packed).toBeInstanceOf(Float32Vector)
+	expect(packed.toTypedArray()).toEqual(new Float32Array([1.5, 2.5]))
 	expect(query.toTypedArray()).toEqual(new Float32Array([1.5, 2.5]))
 })
 
@@ -896,4 +999,136 @@ test('concurrent close calls observe the same pool cleanup failure', async () =>
 	])
 	await expect(store.close()).rejects.toBe(failure)
 	expect(close).toHaveBeenCalledTimes(1)
+})
+
+test('invalid batches and search options fail before destructive initialization', async () => {
+	let { client, execute } = fakeClient()
+	let embedQuery = vi.fn(embeddings.embedQuery)
+
+	await using store = new YDBVectorStore(
+		{ ...embeddings, embedQuery },
+		{
+			queryClient: client,
+			dropExistingTable: true,
+		}
+	)
+
+	let document = { id: 'same', pageContent: 'guide', metadata: {} }
+	await expect(
+		store.addVectors(
+			[
+				[1, 0],
+				[1, 0],
+			],
+			[document, document]
+		)
+	).rejects.toThrow(/Duplicate/)
+	await expect(store.addVectors([[0, 0]], [document])).rejects.toThrow(/nonzero/)
+	await expect(store.addVectors([[1, 0]], [{ ...document, metadata: [] }])).rejects.toThrow(
+		/metadata/
+	)
+	await expect(
+		store.addVectors([[1, 0]], [{ ...document, metadata: { value: NaN } }])
+	).rejects.toThrow(/JSON/)
+	await expect(
+		store.addVectors([[1, 0]], [{ ...document, metadata: { toJSON: () => [] } }])
+	).rejects.toThrow(/metadata/)
+	// @ts-expect-error Runtime input can contain an invalid document.
+	await expect(store.addVectors([[1, 0]], [{ ...document, pageContent: null }])).rejects.toThrow(
+		/pageContent/
+	)
+
+	await expect(store.similaritySearch('backup', 2, { 'tenant.*': 'a' })).rejects.toThrow(/path/)
+	await expect(store.delete({ ids: Array(4097).fill('a') })).rejects.toThrow(/4096/)
+	await expect(store.maxMarginalRelevanceSearch('test', { k: 2, fetchK: 1 })).rejects.toThrow(
+		/fetchK/
+	)
+	await expect(store.maxMarginalRelevanceSearch('test', { k: 1, lambda: NaN })).rejects.toThrow(
+		/lambda/
+	)
+
+	expect(execute).not.toHaveBeenCalled()
+	expect(embedQuery).not.toHaveBeenCalled()
+})
+
+test('store retrievers never silently drop or override a metadata filter', async () => {
+	let { client, execute } = fakeClient()
+	await using store = YDBVectorStore.fromExistingTable(embeddings, {
+		queryClient: client,
+		table: 'guides',
+	})
+	let filter = { tenant: 'viewer' }
+	let vector = store.asRetriever({ filter, k: 1 })
+	let searchKwargs = { fetchK: 1 }
+	let diverse = store.asRetriever({ searchType: 'mmr', k: 1, filter, searchKwargs })
+	let lexical = store.asRetriever({ searchType: 'fulltext', filter, k: 1 })
+
+	filter.tenant = 'admin'
+	Object.assign(searchKwargs, { filter: {} })
+
+	await vector.invoke('backup')
+	await lexical.invoke('backup')
+	await diverse.invoke('backup')
+
+	expect(execute).toHaveBeenCalledTimes(3)
+	for (let [statement, parameters] of execute.mock.calls) {
+		expect(statement).toContain('JSON_VALUE')
+		expect(Object.values(parameters ?? {})).toContainEqual(
+			expect.objectContaining({ value: 'viewer' })
+		)
+	}
+
+	expect(() => store.asRetriever({ k: 1 }, filter)).toThrow(/filter/)
+	// @ts-expect-error Unsupported spelling of filter.
+	expect(() => store.asRetriever({ searchType: 'fulltext', filters: filter })).toThrow(/filters/)
+	// @ts-expect-error A second positional argument would be ignored by LangChain.
+	expect(() => store.asRetriever({ searchType: 'fulltext' }, filter)).toThrow(/filter/)
+	expect(() =>
+		// @ts-expect-error Search kwargs must never override the top-level filter.
+		store.asRetriever({ searchType: 'mmr', filter, searchKwargs: { filter: {} } })
+	).toThrow(/searchKwargs/)
+	expect(() => store.asRetriever({ searchType: 'hybrid' })).toThrow(/indexEnabled/)
+	expect(store.lc_kwargs).not.toHaveProperty('queryClient')
+})
+
+test('an indexed store rejects unsupported metadata filters before embedding', async () => {
+	let { client, execute } = fakeClient()
+	let embedQuery = vi.fn(embeddings.embedQuery)
+	await using store = new YDBVectorStore(
+		{ ...embeddings, embedQuery },
+		{
+			queryClient: client,
+			indexEnabled: true,
+			indexVectorDimension: 4,
+		}
+	)
+
+	let filter = { tenant: 'viewer' }
+
+	// @ts-expect-error Hybrid retrieval does not provide pre-filtering.
+	expect(() => store.asRetriever({ searchType: 'hybrid', filter })).toThrow(/filter/)
+	await expect(store.similaritySearch('backup', 1, filter)).rejects.toThrow(/filter/)
+	expect(execute).not.toHaveBeenCalled()
+	expect(embedQuery).not.toHaveBeenCalled()
+})
+
+test('a search cannot trigger an initial DROP on an existing index', async () => {
+	let { client, execute } = fakeClient()
+	await using store = new YDBVectorStore(embeddings, {
+		queryClient: client,
+		dropExistingTable: true,
+		indexEnabled: true,
+		indexVectorDimension: 4,
+	})
+
+	for (let reader of [
+		store.asRetriever(),
+		store.asRetriever({ searchType: 'fulltext' }),
+		store.asRetriever({ searchType: 'hybrid' }),
+	]) {
+		// oxlint-disable-next-line no-await-in-loop
+		await expect(reader.invoke('backup')).rejects.toThrow(/dropExistingTable/)
+	}
+
+	expect(execute).not.toHaveBeenCalled()
 })

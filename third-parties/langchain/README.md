@@ -2,7 +2,9 @@
 
 [![langchain coverage](https://codecov.io/gh/ydb-platform/ydb-js-sdk/branch/main/graph/badge.svg?component=langchain)](https://app.codecov.io/gh/ydb-platform/ydb-js-sdk/tree/main/third-parties/langchain)
 
-[YDB](https://ydb.tech) integration for [LangChain.js](https://js.langchain.com) — a vector store and a retriever for native YDB searches.
+[YDB](https://ydb.tech) stores LangChain documents, metadata and embeddings in one row table.
+Use `YDBVectorStore` to write and search documents, or `YDBRetriever` to read an existing table from a separate service.
+Both use `SearchCollection` from `@ydbjs/search` internally. Applications import the adapters from `@ydbjs/langchain`.
 
 ## Installation
 
@@ -12,246 +14,243 @@ Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`.
 npm install @ydbjs/langchain @ydbjs/core @ydbjs/query @langchain/core@^1.1.29
 ```
 
-For the OpenAI example, install `@langchain/openai` and set `OPENAI_API_KEY`.
+For the OpenAI examples, install `@langchain/openai` and set `OPENAI_API_KEY`.
+The [local retrieval example](../../examples/langchain/retrieval.js) uses deterministic vectors and requires no API key.
 
-## Usage
+## Quick Start
 
-### Retrieve documents with native YDB search
-
-Use `YDBRetriever` to plug a search function into a LangChain pipeline. Install `@ydbjs/search`, `@ydbjs/core`, `@ydbjs/query` and `@ydbjs/value` for the [native search examples](../../packages/search/README.md).
-The application owns the SQL tag and collection. Keep both open until all calls finish. The retriever runs no DDL.
-
-For BM25, open an existing `DocumentStore` table with its text index. Give each passage a distinct ID and keep its source in metadata.
+The store creates the table on first use. Exact vector search works without an index.
 
 ```typescript
-import { Driver } from '@ydbjs/core'
-import { query } from '@ydbjs/query'
-import { DocumentStore } from '@ydbjs/search'
+import { OpenAIEmbeddings } from '@langchain/openai'
+import { YDBVectorStore } from '@ydbjs/langchain'
+
+let connectionString = 'grpc://localhost:2136/local'
+let embeddings = new OpenAIEmbeddings({ model: 'text-embedding-3-small' })
+
+await using store = new YDBVectorStore(embeddings, {
+  connectionString,
+  table: 'guides',
+})
+
+await store.addDocuments([
+  { id: 'backup', pageContent: 'Recover from backup', metadata: { source: 'manual' } },
+  { id: 'snapshot', pageContent: 'Restore a snapshot', metadata: { source: 'faq' } },
+])
+
+let retriever = store.asRetriever({ k: 2 })
+let docs = await retriever.invoke('restore data', { timeout: 5000 })
+
+console.log(docs.map((doc) => doc.pageContent))
+```
+
+`invoke()` returns LangChain `Document[]` in YDB rank order, with the original IDs, text and metadata.
+Keep the store open while its retrievers are in use.
+
+## Choose a search mode
+
+| Search             | From a store                                                      | Standalone `mode` | Required index      | Metadata filter |
+| ------------------ | ----------------------------------------------------------------- | ----------------- | ------------------- | --------------- |
+| Exact vector       | `asRetriever()` with the default store settings                   | `knn`             | None                | Yes             |
+| Approximate vector | `asRetriever()` with `indexEnabled: true`                         | `ann`             | Vector              | No              |
+| BM25               | `asRetriever({ searchType: 'fulltext' })`                         | `fulltext`        | Full-text relevance | Yes             |
+| Hybrid             | `asRetriever({ searchType: 'hybrid' })` with `indexEnabled: true` | `hybrid`          | Both                | No              |
+
+The standalone retriever returns at most `k` documents, with a default of 4 and a range of 1–4,096.
+Hybrid search combines BM25 and vector ranks in YDB using reciprocal rank fusion. Hybrid results have no numeric score.
+Check that your YDB deployment supports full-text relevance indexes and `HybridRank` before using those modes.
+
+### Build indexes once
+
+Open the same table with the embedding model used for ingestion.
+Load a representative set of documents before building the vector index. The index does not retrain on each write.
+Use a server with consistent vector index builds enabled or pause writers during the build.
+
+```typescript
+await using indexed = new YDBVectorStore(embeddings, {
+  connectionString,
+  table: 'guides',
+  indexEnabled: true,
+  indexVectorDimension: 1536,
+})
+
+let signal = AbortSignal.timeout(120_000)
+
+await indexed.createFullTextIndex({ signal })
+await indexed.createVectorIndex({ signal })
+
+let lexical = indexed.asRetriever({
+  searchType: 'fulltext',
+  filter: { source: 'manual' },
+  k: 5,
+})
+
+let hybrid = indexed.asRetriever({ searchType: 'hybrid', k: 5 })
+
+let matches = await lexical.invoke('backup', { timeout: 5000 })
+let passages = await hybrid.invoke('recover from backup', { timeout: 5000 })
+```
+
+For BM25 alone, call `createFullTextIndex()` on an ordinary store. BM25 never invokes the embedding provider.
+Index builds are independent operations. If a timeout interrupts a build, check the index state before retrying.
+
+| Store option             | Default                            | Purpose                              |
+| ------------------------ | ---------------------------------- | ------------------------------------ |
+| `fullTextIndexName`      | `langchain_fulltext_index`         | BM25 index on the document text      |
+| `indexName`              | `langchain_vector_index`           | Vector index on the packed embedding |
+| `indexVectorDimension`   | Required with `indexEnabled: true` | Number of coordinates per embedding  |
+| `indexConfigLevels`      | `2`                                | Tree depth                           |
+| `indexConfigClusters`    | `128`                              | Clusters per level                   |
+| `indexTreeSearchTopSize` | `1`                                | Search breadth at query time         |
+
+### Read an existing table
+
+`YDBRetriever` is read-only. It runs no schema setup and requires an existing LangChain table with the indexes needed for the chosen mode.
+A service using only BM25 can run without an embedding model.
+
+```typescript
 import { YDBRetriever } from '@ydbjs/langchain'
 
-using driver = new Driver('grpc://localhost:2136/local')
-await using sql = query(driver)
-await using manuals = new DocumentStore(sql, { table: 'manuals' })
-
-let retriever = new YDBRetriever({
-  search: (text, signal) => manuals.search({ text, limit: 5 }, signal),
-  document: ({ id, version, chunkIndex, text }) => ({
-    id: JSON.stringify([id, version, chunkIndex]),
-    pageContent: text,
-    metadata: { documentId: id, version, chunkIndex },
-  }),
-})
-
-let docs = await retriever.invoke('restore backup', { signal: AbortSignal.timeout(5000) })
-```
-
-For hybrid search, use a provisioned `SearchCollection` with matching text and vector index prefixes. This example assumes a string ID, a `body` field, a shared `language` prefix and the same embedding model used at ingestion.
-
-```typescript
-let hybrid = new YDBRetriever({
-  search: async (text, signal) => {
-    let vector = await embeddings.embedQuery(text)
-    signal.throwIfAborted()
-    return articles.hybrid(
-      { text, vector, prefix: { language: 'en' }, fields: ['body'], limit: 5 },
-      signal
-    )
-  },
-  document: ({ id, fields }) => ({
-    id,
-    pageContent: fields.body,
-    metadata: { language: 'en' },
-  }),
-})
-
-let pipeline = hybrid.pipe((docs) => docs.map((doc) => doc.pageContent))
-let passages = await pipeline.invoke('restore backup', { timeout: 5000 })
-```
-
-Bind access rules in trusted application code and select only fields allowed in LangChain callbacks and traces. The search callback receives the query string and the invocation's abort signal.
-Forward the signal to the database and to providers that support cancellation. Cancellation stops waiting for the search, but a provider that ignores the signal can keep running.
-The mapper preserves native order. For scored queries you can include the score explicitly in metadata. Hybrid hits carry no numeric score.
-
-### Using a connection string
-
-The store creates its own driver and query client. Call `await store.close()` to drain the session pool and close the driver.
-
-```typescript
-import { YDBVectorStore } from '@ydbjs/langchain'
-import { OpenAIEmbeddings } from '@langchain/openai'
-
-let store = new YDBVectorStore(new OpenAIEmbeddings(), {
+await using retriever = new YDBRetriever({
   connectionString: 'grpc://localhost:2136/local',
+  table: 'guides',
+  mode: 'fulltext',
+  filter: { source: 'manual' },
+  k: 5,
 })
 
-await store.addDocuments([
-  {
-    pageContent: 'LangChain supports YDB',
-    metadata: { source: 'docs' },
-  },
-])
-
-let results = await store.similaritySearch('YDB vector search', 4)
-
-console.log(results)
-
-await store.close()
+let pipeline = retriever.pipe((docs) => docs.map((doc) => doc.pageContent))
+let passages = await pipeline.invoke('backup', { timeout: 5000 })
 ```
 
-### Using a pre-built Driver
-
-The store creates its own query client for the supplied driver. Close the store to drain that client’s pool, then close the driver when your application has finished with it.
+For `knn`, `ann` and `hybrid`, pass `embeddings` with an `embedQuery` method.
+Use the original embedding model, vector strategy and index names. Set `columnMap` if the table uses custom physical names.
 
 ```typescript
-import { Driver } from '@ydbjs/core'
-import { YDBVectorStore } from '@ydbjs/langchain'
-import { OpenAIEmbeddings } from '@langchain/openai'
+await using reader = new YDBRetriever({
+  connectionString,
+  table: 'guides',
+  mode: 'hybrid',
+  embeddings,
+  k: 5,
+})
 
-let driver = new Driver('grpc://localhost:2136/local')
-
-await driver.ready()
-
-let store = new YDBVectorStore(new OpenAIEmbeddings(), { driver })
-
-await store.addDocuments([
-  {
-    pageContent: 'LangChain supports YDB',
-    metadata: { source: 'docs' },
-  },
-])
-
-let results = await store.similaritySearch('YDB vector search', 4)
-
-console.log(results)
-
-await store.close()
-driver.close()
+let hits = await reader.invoke('restore a snapshot', { timeout: 5000 })
 ```
 
-### Sharing a session pool
+## Driver Lifecycle
 
-Choose exactly one of `connectionString`, `driver`, `sql` or `queryClient`. Only `connectionString` accepts `driverOptions`.
-If the application already calls `query(driver)`, pass its SQL tag to reuse the same session pool.
+Pass exactly one source to the store or standalone retriever.
+Use `await using` or call `await store.close()` or `await retriever.close()` at shutdown.
+
+| Source                 | Resources released by the adapter                                  |
+| ---------------------- | ------------------------------------------------------------------ |
+| `connectionString`     | Its pool, then its driver. Only this form accepts `driverOptions`. |
+| `driver`               | Its pool. The application owns the driver.                         |
+| `sql` or `queryClient` | None. The application owns the shared pool and driver.             |
+
+If the application already calls `query(driver)`, pass its SQL tag to reuse the same pool.
 
 ```typescript
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
-import { YDBVectorStore } from '@ydbjs/langchain'
-import { OpenAIEmbeddings } from '@langchain/openai'
 
 using driver = new Driver('grpc://localhost:2136/local')
 await using sql = query(driver)
-await using store = new YDBVectorStore(new OpenAIEmbeddings(), { sql })
+await using store = new YDBVectorStore(embeddings, { sql, table: 'guides' })
 
-let results = await store.similaritySearch('YDB vector search', 4)
+await store.similaritySearch('recover data', 4)
 ```
 
-If the application already manages a `QueryClient`, pass `{ queryClient }` instead.
-Store operations acquire their own sessions. Run them outside `sql.do()`, `sql.begin()` and `sql.transaction()` callbacks on the same client. Calls inside those callbacks fail before requesting embeddings.
-Close the store before the shared client and driver. The store's `close()` rejects new operations and waits for active operations, including document ingestion. It leaves all caller-supplied resources open.
+Run adapter operations outside `sql.do()`, `sql.begin()` and `sql.transaction()` callbacks on the same client. They acquire their own sessions.
+Close the adapter before closing shared resources. The store rejects new operations during shutdown and waits for active operations, including ingestion.
 
-### Static helpers
+## Static Helpers
 
-```typescript
-// Create store and insert documents in one call
-let store = await YDBVectorStore.fromDocuments(docs, embeddings, {
-  connectionString: 'grpc://localhost:2136/local',
-})
-```
+`YDBVectorStore.fromDocuments(docs, embeddings, { connectionString })` creates a store and inserts the documents.
+Use `YDBVectorStore.fromExistingTable(embeddings, { connectionString, table: 'guides' })` to skip table creation in a service that also needs to write documents.
 
-```typescript
-// Connect to an existing table without running CREATE TABLE
-let store = YDBVectorStore.fromExistingTable(embeddings, {
-  driver,
-  table: 'my_vectors',
-})
-```
-
-With `dropExistingTable: true`, the store drops the table once before its first lazy creation. If creation fails after the drop was confirmed, the next operation retries `CREATE TABLE IF NOT EXISTS`. If the drop itself fails, subsequent operations that need the table return that error. Call `drop()` explicitly to request deletion again.
-
-A successful `await store.drop()` consumes the initial drop option even on an unused store. The next operation creates the table if necessary, preserving any data written by another store in the meantime. Concurrent calls to `drop()` on the same store share the pending deletion. Finish outstanding reads and writes before deliberately dropping a table they use.
-
-### Inserting documents
-
-`addDocuments(documents, { ids })` and `addVectors(vectors, documents, { ids })` accept explicit IDs.
-`options.ids` takes precedence over `Document.id`. If neither is supplied, the store generates a UUID.
-The `ids` array must contain one non-empty string per document.
-For example, `store.addDocuments([doc], { ids: [''] })` rejects before embedding or schema initialization.
-`addVectors` also checks `options.ids` before schema initialization.
-When `options.ids` is omitted, the store also validates `Document.id` before schema initialization. In `addDocuments` this happens before embedding.
+## Inserting Documents
 
 ```typescript
 await store.addDocuments(docs, { ids: ['source-a', 'source-b'] })
 await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
 ```
 
-Inserting the same ID replaces the document (`UPSERT`). This also applies to IDs supplied by LangChain `index()` with a `RecordManager`.
+`options.ids` takes precedence over `Document.id`. If neither is supplied, the store generates a UUID.
+Supply one non-empty string per document. IDs must be unique within each batch.
+Inserting an existing ID replaces the row, including when LangChain `index()` supplies the ID through a `RecordManager`.
+Invalid IDs fail before embedding or schema initialization.
 
-`batchSize` limits both embedding requests and YDB write batches and defaults to 32 documents.
-Once `close()` starts, new text searches and non-empty document writes reject before contacting the embedding model.
-`addVectors` captures the first write batch before table setup. Keep inputs for later batches intact until the returned promise settles.
-Batches run sequentially and commit separately.
-If a later batch fails, earlier writes remain.
-Generated UUIDs stay fixed across internal write retries. Supply stable IDs when retrying a failed call, since a new call generates new UUIDs.
+`batchSize` limits both embedding requests and write batches. It defaults to 32 documents.
+A write batch can contain up to 4,096 rows and 8 MiB of estimated payload, including metadata and packed vectors.
+Keep inputs for later batches intact until the promise settles. Batches commit sequentially and independently.
+If a later batch fails, earlier writes remain. Generated IDs stay fixed during internal retries. Supply stable IDs when retrying a failed call.
 
-Embeddings must be non-empty, contain finite Float32 values, and have a consistent dimension within an ingestion call. With an index, ingestion and query vectors must match `indexVectorDimension`. Without an index, the store does not infer the dimension of existing rows; use a table with compatible embeddings when changing models.
+Use finite vectors of the same dimension and one model per table. Cosine search requires nonzero vectors.
+With an index, ingestion and query vectors must match `indexVectorDimension`.
 
-### Metadata filtering
+## Similarity Search
 
 ```typescript
-// Each key-value pair becomes a JSON_VALUE predicate; multiple pairs use AND.
-// Note: incompatible with indexEnabled: true.
-let results = await store.similaritySearch('query', 4, {
-  source: 'docs',
-  lang: 'en',
-})
+let docs = await store.similaritySearch('restore data', 4)
+let scored = await store.similaritySearchWithScore('restore data', 4)
+let vectorResults = await store.similaritySearchVectorWithScore(queryVector, 4)
 ```
 
-Filter values are strings. Keys are relative JSON paths. `tenant.id` selects the nested `id` field of `tenant`, while `'"tenant.id"'` selects a literal field named `tenant.id`.
+The two methods ending in `WithScore` return `[Document, score][]`.
+With `k: 0`, these similarity methods return an empty array without requesting embeddings or accessing the table.
+
+### Diversify vector results with MMR
+
+Use LangChain's standard `mmr` mode when the nearest documents repeat the same information.
+YDB selects candidates using the configured vector metric. Search then uses cosine similarity to balance relevance and diversity in the application.
 
 ```typescript
-await store.similaritySearch('query', 4, { 'tenant.id': 'nested-value' })
-await store.similaritySearch('query', 4, { '"tenant.id"': 'literal-value' })
-```
-
-### Approximate nearest-neighbour index
-
-```typescript
-let store = new YDBVectorStore(embeddings, {
-  driver,
-  indexEnabled: true,
-  indexVectorDimension: 1536, // length of vectors your embeddings model produces
-})
-
-await store.addDocuments(docs)
-await store.createVectorIndex() // build once after the initial load
-```
-
-### Cancellation and timeouts
-
-Pass `signal` to control cancellation for each operation. Use `AbortSignal.timeout(milliseconds)` for a time limit, or combine it with an application signal using `AbortSignal.any(...)`. Retrievers propagate the signal supplied to `invoke`, including when used inside a `RunnableSequence`.
-
-```typescript
-await store.addDocuments(docs, {
-  ids,
-  signal: AbortSignal.timeout(30_000),
-})
 let retriever = store.asRetriever({
+  searchType: 'mmr',
   k: 4,
-  filter: { source: 'docs' },
+  searchKwargs: { fetchK: 20, lambda: 0.3 },
 })
-let results = await retriever.invoke('query', {
-  signal: AbortSignal.any([externalSignal, AbortSignal.timeout(5_000)]),
+
+let passages = await retriever.invoke('restore data')
+```
+
+Set `fetchK` between `k` and 256. The default is the larger of 20 and `k`.
+Set `lambda` between 0 for diversity and 1 for relevance. The default is 0.5.
+MMR transfers candidate vectors from YDB and requires nonzero vectors.
+
+## Metadata Filtering
+
+Exact vector and full-text searches support string equality on JSON members. Multiple conditions use `AND`.
+Use `tenant.id` for a nested field or `'"tenant.id"'` for a single key containing a dot.
+Wildcards, array subscripts and methods are rejected.
+
+```typescript
+let results = await store.similaritySearch('backup', 4, {
+  source: 'manual',
+  'tenant.id': 'docs',
 })
 ```
 
-Search methods retain the standard LangChain signatures: `similaritySearch(query, k?, filter?, callbacks?)`, `similaritySearchWithScore(query, k?, filter?, callbacks?)`, and `similaritySearchVectorWithScore(vector, k, filter?)`. For cancellable text search, pass `signal` through the retriever's `invoke` configuration. `addDocuments`, `addVectors`, and `delete` accept `signal` in their existing options; `drop` and `createVectorIndex` accept an optional `{ signal }` argument.
+Vector searches with `indexEnabled: true` use ANN and reject metadata filters. A full-text retriever on the same store can still use a filter.
 
-The signal covers the complete call: embedding, schema initialization, all batches, and query retries. The time limit starts when the signal is created; reusing the signal shares the same deadline. A cancelled operation starts no further writes. LangChain's `EmbeddingsInterface` does not accept a cancellation signal, so an already dispatched embedding request may continue running. The store stops waiting for it, and `close()` does not wait for that request after the operation is cancelled. Cancelling a YDB write does not establish whether it committed; keep document IDs stable when retrying.
+## Cancellation and Timeouts
 
-Store argument and state errors use the `YDBVectorStoreError` classes. YDB, embedding-provider, and vector-value errors retain their original types.
+```typescript
+let signal = AbortSignal.any([externalSignal, AbortSignal.timeout(5000)])
+let docs = await retriever.invoke('restore data', { signal })
+```
 
-## Search strategies
+Pass `signal` to `addDocuments`, `addVectors`, `delete`, `drop`, `createFullTextIndex` and `createVectorIndex` in their options.
+Retrievers use the signal supplied to `invoke`, including inside a `RunnableSequence`.
+Reusing one signal shares its deadline across calls.
+Cancellation stops the adapter from waiting for embeddings. A provider that ignores cancellation may keep running.
+A cancelled write may have committed. Check the stored data before repeating a write that could overwrite concurrent edits.
+
+Store argument and state errors use the `YDBVectorStoreError` classes. YDB and embedding-provider errors retain their own types.
+
+## Search Strategies
 
 | Strategy                     | Sort order | Best match    |
 | ---------------------------- | ---------- | ------------- |
@@ -262,13 +261,59 @@ Store argument and state errors use the `YDBVectorStoreError` classes. YDB, embe
 | `ManhattanDistance`          | ASC        | lowest score  |
 
 ```typescript
-import { YDBVectorStore, YDBSearchStrategy } from '@ydbjs/langchain'
+import { YDBSearchStrategy } from '@ydbjs/langchain'
 
-let store = new YDBVectorStore(embeddings, {
-  driver,
+await using distances = new YDBVectorStore(embeddings, {
+  connectionString,
   strategy: YDBSearchStrategy.EuclideanDistance,
 })
 ```
+
+## Column Name Overrides
+
+The default table is `langchain_vectors`. New tables have four `NOT NULL` columns, a primary key `id` of type `Utf8`, `document` of type `Utf8`, `embedding` of type `String` and `metadata` of type `Json`.
+Compatible rows with non-null values in older tables remain readable. The adapter does not migrate existing tables.
+Use `columnMap` to select the corresponding physical columns.
+
+```typescript
+await using store = YDBVectorStore.fromExistingTable(embeddings, {
+  connectionString,
+  table: 'my_vectors',
+  columnMap: {
+    id: 'doc_id',
+    document: 'doc_text',
+    embedding: 'doc_vec',
+    metadata: 'doc_meta',
+  },
+})
+```
+
+## Deleting Documents
+
+Delete up to 4,096 IDs per call.
+
+`store.delete({ ids: ['backup'] })` removes specific documents. An empty ID array alone issues no queries.
+`store.delete({ deleteAll: true })` removes all rows. `store.drop()` removes the entire table and its indexes.
+Wait for outstanding reads and writes to finish before dropping a table.
+
+With `dropExistingTable: true`, the store drops the table once before its first lazy creation.
+Search cannot trigger the initial drop. Write documents or explicitly call `drop()` before searching with this option.
+If creation fails after a confirmed drop, the next operation retries `CREATE TABLE IF NOT EXISTS`.
+If the drop fails, subsequent operations that need the table return that error. Call `drop()` explicitly to request deletion again.
+Concurrent calls to `drop()` share the pending deletion. A successful explicit drop also consumes the initial drop option.
+The next operation can create the table again. Rebuild any indexes needed for retrieval.
+
+## Examples
+
+From a repository checkout with dependencies installed, run the local retrieval example against a test database with permission to create tables and indexes.
+It creates a temporary table, compares BM25, ANN and hybrid results, then drops the table.
+
+```bash
+npm run build -- --filter=@ydbjs/examples-langchain...
+YDB_CONNECTION_STRING=grpc://localhost:2136/local npm run retrieval --workspace=examples/langchain
+```
+
+The [OpenAI example](../../examples/langchain/index.js) uses `OPENAI_API_KEY` and drops its example tables. Run it only on a test database.
 
 ## License
 
