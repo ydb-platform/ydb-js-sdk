@@ -25,6 +25,10 @@ type IndexedQuery = VectorQuery & {
 /** Read an existing LangChain table. Only vector modes need an embedding provider. */
 export type YDBRetrieverConfig = QueryClientSource &
 	BaseRetrieverInput & {
+		/**
+		 * Table path relative to the connected database (e.g. `search/knowledge`)
+		 * or absolute (e.g. `/local/search/knowledge`).
+		 */
 		table: string
 		columnMap?: Partial<YDBColumnMap>
 		k?: number

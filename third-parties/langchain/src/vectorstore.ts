@@ -74,7 +74,10 @@ export interface YDBColumnMap {
 
 /** Common options, independent of how the driver is provided. */
 export interface YDBVectorStoreBaseConfig {
-	/** YDB table name. Defaults to `"langchain_vectors"`. */
+	/**
+	 * Table path relative to the connected database (e.g. `search/knowledge`)
+	 * or absolute (e.g. `/local/search/knowledge`). Defaults to `langchain_vectors`.
+	 */
 	table?: string
 	/**
 	 * Override individual column names when the table was not created by this
@@ -164,16 +167,12 @@ export type YDBVectorStoreQueryClientConfig = Extract<
 	{ queryClient: QueryClient }
 >
 
-/**
- * Config for {@link YDBVectorStore.fromExistingTable}. Like
- * {@link YDBVectorStoreConfig} but `table` is required (connecting to "the
- * existing table" without naming it is almost always a footgun) and
- * `dropExistingTable` is forbidden (it would defeat the purpose).
- */
+/** Opening an existing table requires its path and skips schema initialization. */
 export type YDBVectorStoreExistingTableConfig = Omit<
 	YDBVectorStoreBaseConfig,
 	'table' | 'dropExistingTable'
 > & {
+	/** Absolute YDB table path or path relative to the connected database. */
 	table: string
 	dropExistingTable?: never
 } & YDBVectorStoreIndexOptions &

@@ -9,7 +9,7 @@ assert(
 	'Set YDB_CONNECTION_STRING to a test database with full-text and hybrid search.'
 )
 
-let table = 'guides_' + randomUUID().replaceAll('-', '')
+let table = 'examples/langchain/guides_' + randomUUID().replaceAll('-', '')
 let signal = AbortSignal.timeout(120_000)
 
 // Local vectors put the snapshot first in ANN and the exact text match first in hybrid search.

@@ -33,7 +33,7 @@ let embeddings = new OpenAIEmbeddings({ model: 'text-embedding-3-small' })
 
 await using store = new YDBVectorStore(embeddings, {
   connectionString,
-  table: 'guides',
+  table: 'search/knowledge',
 })
 
 await store.addDocuments([
@@ -49,6 +49,12 @@ console.log(docs.map((doc) => doc.pageContent))
 
 `invoke()` returns LangChain `Document[]` in YDB rank order, with the original IDs, text and metadata.
 Keep the store open while its retrievers are in use.
+
+### Table paths
+
+Pass a table path in `table`. A leading `/` makes the path absolute. YDB resolves relative paths from the database in `connectionString`.
+For example, with `grpc://localhost:2136/local`, both `search/knowledge` and `/local/search/knowledge` refer to the same table.
+If you pass `driver`, `queryClient` or `sql`, relative paths use that connection's database.
 
 ## Choose a search mode
 
@@ -72,7 +78,7 @@ Use a server with consistent vector index builds enabled or pause writers during
 ```typescript
 await using indexed = new YDBVectorStore(embeddings, {
   connectionString,
-  table: 'guides',
+  table: 'search/knowledge',
   indexEnabled: true,
   indexVectorDimension: 1536,
 })
@@ -116,7 +122,7 @@ import { YDBRetriever } from '@ydbjs/langchain'
 
 await using retriever = new YDBRetriever({
   connectionString: 'grpc://localhost:2136/local',
-  table: 'guides',
+  table: '/local/search/knowledge',
   mode: 'fulltext',
   filter: { source: 'manual' },
   k: 5,
@@ -132,7 +138,7 @@ Use the original embedding model, vector strategy and index names. Set `columnMa
 ```typescript
 await using reader = new YDBRetriever({
   connectionString,
-  table: 'guides',
+  table: 'search/knowledge',
   mode: 'hybrid',
   embeddings,
   k: 5,
@@ -160,7 +166,7 @@ import { query } from '@ydbjs/query'
 
 using driver = new Driver('grpc://localhost:2136/local')
 await using sql = query(driver)
-await using store = new YDBVectorStore(embeddings, { sql, table: 'guides' })
+await using store = new YDBVectorStore(embeddings, { sql, table: 'search/knowledge' })
 
 await store.similaritySearch('recover data', 4)
 ```
@@ -171,7 +177,7 @@ Close the adapter before closing shared resources. The store rejects new operati
 ## Static Helpers
 
 `YDBVectorStore.fromDocuments(docs, embeddings, { connectionString })` creates a store and inserts the documents.
-Use `YDBVectorStore.fromExistingTable(embeddings, { connectionString, table: 'guides' })` to skip table creation in a service that also needs to write documents.
+Use `YDBVectorStore.fromExistingTable(embeddings, { connectionString, table: 'search/knowledge' })` to skip table creation in a service that also needs to write documents.
 
 ## Inserting Documents
 
@@ -281,7 +287,7 @@ Use `columnMap` to select the corresponding physical columns.
 ```typescript
 await using store = YDBVectorStore.fromExistingTable(embeddings, {
   connectionString,
-  table: 'my_vectors',
+  table: 'search/my_vectors',
   columnMap: {
     id: 'doc_id',
     document: 'doc_text',

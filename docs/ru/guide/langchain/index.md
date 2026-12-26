@@ -33,7 +33,7 @@ let embeddings = new OpenAIEmbeddings({ model: 'text-embedding-3-small' })
 
 await using store = new YDBVectorStore(embeddings, {
   connectionString,
-  table: 'guides',
+  table: 'search/knowledge',
 })
 
 await store.addDocuments([
@@ -49,6 +49,12 @@ console.log(docs.map((doc) => doc.pageContent))
 
 Метод `invoke()` возвращает массив `Document[]` в порядке ранжирования YDB и сохраняет идентификаторы, тексты и метаданные документов.
 Пока приложение использует результат `store.asRetriever()`, хранилище должно оставаться открытым.
+
+### Путь к таблице
+
+В `table` передайте путь к таблице. Начальный `/` задаёт абсолютный путь в YDB. Без него YDB отсчитывает путь от базы из `connectionString`.
+Например, при подключении к `grpc://localhost:2136/local` пути `search/knowledge` и `/local/search/knowledge` ведут к одной таблице.
+При передаче `driver`, `queryClient` или `sql` относительный путь отсчитывается от базы этого подключения.
 
 ## Как выбрать режим поиска
 
@@ -72,7 +78,7 @@ console.log(docs.map((doc) => doc.pageContent))
 ```typescript
 await using indexed = new YDBVectorStore(embeddings, {
   connectionString,
-  table: 'guides',
+  table: 'search/knowledge',
   indexEnabled: true,
   indexVectorDimension: 1536,
 })
@@ -116,7 +122,7 @@ import { YDBRetriever } from '@ydbjs/langchain'
 
 await using retriever = new YDBRetriever({
   connectionString: 'grpc://localhost:2136/local',
-  table: 'guides',
+  table: '/local/search/knowledge',
   mode: 'fulltext',
   filter: { source: 'manual' },
   k: 5,
@@ -132,7 +138,7 @@ let passages = await pipeline.invoke('копии', { timeout: 5000 })
 ```typescript
 await using reader = new YDBRetriever({
   connectionString,
-  table: 'guides',
+  table: 'search/knowledge',
   mode: 'hybrid',
   embeddings,
   k: 5,
@@ -160,7 +166,7 @@ import { query } from '@ydbjs/query'
 
 using driver = new Driver('grpc://localhost:2136/local')
 await using sql = query(driver)
-await using store = new YDBVectorStore(embeddings, { sql, table: 'guides' })
+await using store = new YDBVectorStore(embeddings, { sql, table: 'search/knowledge' })
 
 await store.similaritySearch('восстановить данные', 4)
 ```
@@ -171,7 +177,7 @@ await store.similaritySearch('восстановить данные', 4)
 ## Статические методы
 
 Метод `YDBVectorStore.fromDocuments(docs, embeddings, { connectionString })` создаёт хранилище и записывает документы.
-Для записи в существующую таблицу без вызова `CREATE TABLE` используйте `YDBVectorStore.fromExistingTable(embeddings, { connectionString, table: 'guides' })`.
+Для записи в существующую таблицу без вызова `CREATE TABLE` используйте `YDBVectorStore.fromExistingTable(embeddings, { connectionString, table: 'search/knowledge' })`.
 
 ## Вставка документов
 
@@ -283,7 +289,7 @@ await using distances = new YDBVectorStore(embeddings, {
 ```typescript
 await using store = YDBVectorStore.fromExistingTable(embeddings, {
   connectionString,
-  table: 'my_vectors',
+  table: 'search/my_vectors',
   columnMap: {
     id: 'doc_id',
     document: 'doc_text',

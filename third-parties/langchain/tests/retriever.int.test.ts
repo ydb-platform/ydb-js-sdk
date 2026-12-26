@@ -11,13 +11,21 @@ function tableName() {
 	return 'lc_retriever_' + randomUUID().replaceAll('-', '')
 }
 
-test('standalone and store retrievers preserve the configured metadata filter and KNN order', async ({
+function tablePaths(driver: Driver) {
+	let table = 'langchain/' + tableName()
+	let absolute = driver.database.replace(/\/$/, '') + '/' + table
+
+	return { table, absolute }
+}
+
+test('absolute and relative table paths share the same documents, filter and KNN order', async ({
 	signal,
 }) => {
 	using driver = new Driver(inject('connectionString'))
 	await using sql = query(driver)
 
-	let table = tableName()
+	let { table, absolute } = tablePaths(driver)
+
 	let embeddings = {
 		embedQuery: async () => [1, 0],
 		embedDocuments: async () => [
@@ -46,7 +54,7 @@ test('standalone and store retrievers preserve the configured metadata filter an
 		{
 			await using reader = new YDBRetriever({
 				sql,
-				table,
+				table: absolute,
 				mode: 'knn',
 				embeddings,
 				k: 2,
@@ -75,7 +83,11 @@ test('standalone and store retrievers preserve the configured metadata filter an
 			expect(results[0]!.metadata).toEqual({ language: 'en' })
 		}
 
-		await store.delete({ ids: ['a'], signal })
+		await using writer = YDBVectorStore.fromExistingTable(embeddings, {
+			driver,
+			table: absolute,
+		})
+		await writer.delete({ ids: ['a'], signal })
 
 		let remaining = await retriever.invoke('backup', { signal })
 		expect(remaining.map((doc) => doc.id)).toEqual(['b'])
@@ -189,10 +201,10 @@ test.runIf(process.env.YDB_SEARCH_HYBRID === '1')(
 	'one LangChain table supports BM25 without embeddings, ANN and hybrid retrieval',
 	async ({ signal }) => {
 		let connectionString = inject('connectionString')
-		let table = tableName()
-
 		using driver = new Driver(connectionString)
 		await using sql = query(driver)
+
+		let { table, absolute } = tablePaths(driver)
 
 		let embeddings = {
 			embedQuery: vi.fn(async () => [1, 0]),
@@ -206,7 +218,7 @@ test.runIf(process.env.YDB_SEARCH_HYBRID === '1')(
 
 		await using store = new YDBVectorStore(embeddings, {
 			connectionString,
-			table,
+			table: absolute,
 			indexEnabled: true,
 			indexVectorDimension: 2,
 			indexConfigLevels: 1,
