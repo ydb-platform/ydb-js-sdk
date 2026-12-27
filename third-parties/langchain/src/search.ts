@@ -3,7 +3,7 @@ import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 import { abortable, linkSignals } from '@ydbjs/abortable'
 import type { QueryClient } from '@ydbjs/query'
 import { inQueryScope } from '@ydbjs/query/interop'
-import { type JsonData, type Metric, SearchCollection, jsonEquals, mmr } from '@ydbjs/search'
+import { type JsonData, type Metric, type Mmr, SearchCollection, jsonEquals } from '@ydbjs/search'
 import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -38,7 +38,6 @@ type LayoutInput = {
 type Mode = 'knn' | 'ann' | 'fulltext' | 'hybrid'
 
 let fields = ['document', 'metadata'] as const
-let vectorFields = [...fields, 'embedding'] as const
 
 export function searchLayout(config: LayoutInput) {
 	let {
@@ -275,37 +274,28 @@ export class DocumentSearch implements AsyncDisposable {
 		}
 	}
 
-	async #nearest<const F extends readonly ('embedding' | 'document' | 'metadata')[]>(
+	async #nearest(
 		vector: Float32Vector,
 		limit: number,
 		conditions: Conditions,
 		indexed: boolean,
-		projection: F,
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		mmr?: Mmr
 	) {
 		let rows = this.vectors(vector.dimension)
 		await this.validate(rows, signal)
 
+		let request = { vector, limit, fields, ...(mmr && { mmr }) }
 		if (indexed) {
 			if (conditions.filter) {
 				throw new YDBVectorStoreArgumentError('ANN does not support metadata filters.')
 			}
 
-			return rows.ann(
-				{ vector, limit, fields: projection, searchTopSize: this.#layout.searchTopSize },
-				signal
-			)
+			return rows.ann({ ...request, searchTopSize: this.#layout.searchTopSize }, signal)
 		}
 
 		return rows.knn(
-			{
-				field: 'embedding',
-				vector,
-				...this.#layout.metric,
-				...conditions,
-				fields: projection,
-				limit,
-			},
+			{ ...request, field: 'embedding', ...this.#layout.metric, ...conditions },
 			signal
 		)
 	}
@@ -317,7 +307,7 @@ export class DocumentSearch implements AsyncDisposable {
 		indexed: boolean,
 		signal?: AbortSignal
 	): Promise<[Document, number][]> {
-		let hits = await this.#nearest(vector, limit, conditions, indexed, fields, signal)
+		let hits = await this.#nearest(vector, limit, conditions, indexed, signal)
 
 		return hits.map((hit) => [toDocument(hit), hit.score])
 	}
@@ -329,27 +319,10 @@ export class DocumentSearch implements AsyncDisposable {
 		signal?: AbortSignal
 	) {
 		let indexed = this.#layout.indexVectorDimension !== undefined
-		let hits = await this.#nearest(
-			vector,
-			request.fetchK,
-			conditions,
-			indexed,
-			vectorFields,
-			signal
-		)
+		let { k, fetchK, lambda } = request
+		let hits = await this.#nearest(vector, k, conditions, indexed, signal, { fetchK, lambda })
 
-		let selected = await mmr(
-			hits,
-			{
-				vector: vector.toTypedArray(),
-				getVector: (hit) => hit.fields.embedding,
-				limit: request.k,
-				lambda: request.lambda,
-			},
-			signal
-		)
-
-		return selected.map(toDocument)
+		return hits.map(toDocument)
 	}
 
 	async retrieve(
@@ -404,7 +377,7 @@ export class DocumentSearch implements AsyncDisposable {
 			return hits.map(toDocument)
 		}
 
-		let hits = await this.#nearest(vector, limit, conditions, mode === 'ann', fields, operation)
+		let hits = await this.#nearest(vector, limit, conditions, mode === 'ann', operation)
 
 		return hits.map(toDocument)
 	}

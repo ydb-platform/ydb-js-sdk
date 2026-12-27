@@ -55,6 +55,11 @@ try {
 	await store.createVectorIndex({ signal })
 
 	let vector = store.asRetriever({ k: 2 })
+	let diverse = store.asRetriever({
+		searchType: 'mmr',
+		k: 2,
+		searchKwargs: { fetchK: 3, lambda: 0.3 },
+	})
 	let hybrid = store.asRetriever({ searchType: 'hybrid', k: 2 })
 
 	await using lexical = new YDBRetriever({
@@ -67,18 +72,22 @@ try {
 	let question = 'backup'
 	let matches = await lexical.invoke(question, { signal })
 	let neighbors = await vector.invoke(question, { signal })
+	let selected = await diverse.invoke(question, { signal })
 	let passages = await hybrid.invoke(question, { signal })
 
 	let textIds = matches.map((doc) => doc.id)
 	let vectorIds = neighbors.map((doc) => doc.id)
+	let diverseIds = selected.map((doc) => doc.id)
 	let hybridIds = passages.map((doc) => doc.id)
 
 	console.log('BM25', textIds)
 	console.log('ANN', vectorIds)
+	console.log('MMR', diverseIds)
 	console.log('Hybrid', hybridIds)
 
 	assert.deepEqual(textIds, ['backup'])
 	assert.deepEqual(vectorIds, ['snapshot', 'backup'])
+	assert.deepEqual(diverseIds, ['snapshot', 'metrics'])
 	assert.deepEqual(hybridIds, ['backup', 'snapshot'])
 } finally {
 	await store.drop({ signal: AbortSignal.timeout(15_000) })

@@ -1173,7 +1173,7 @@ test('a failed delete batch rolls back all previous chunks in that cleanup call'
 	expect(server.rollbacks).toHaveLength(1)
 })
 
-test('reading an unverified legacy layout does not bind a dimension', async () => {
+test('reading an unverified external layout does not bind a dimension', async () => {
 	let { client, create, validate } = fakeClient()
 	validate.mockResolvedValue(false)
 	await using store = new YDBVectorStore(embeddings, { queryClient: client })

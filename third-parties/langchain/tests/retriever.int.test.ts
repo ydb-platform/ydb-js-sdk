@@ -96,7 +96,9 @@ test('absolute and relative table paths share the same documents, filter and KNN
 	}
 })
 
-test('an existing nullable LangChain table works with renamed columns', async ({ signal }) => {
+test('an external nullable table supports mapped columns without asserting a model', async ({
+	signal,
+}) => {
 	using driver = new Driver(inject('connectionString'))
 	await using sql = query(driver)
 
@@ -138,6 +140,17 @@ test('an existing nullable LangChain table works with renamed columns', async ({
 		expect(await reader.invoke('backup', { signal })).toMatchObject([
 			{ id: 'b', pageContent: 'Restore', metadata: { source: 'faq' } },
 		])
+
+		await using bound = new YDBRetriever({
+			sql,
+			table,
+			columnMap,
+			embeddings,
+			embeddingModel: 'manuals-v1',
+			mode: 'knn',
+		})
+
+		await expect(bound.invoke('backup', { signal })).rejects.toThrow(/model.*attribute/i)
 
 		await store.delete({ ids: ['b'], signal })
 

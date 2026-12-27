@@ -218,7 +218,7 @@ With an index, ingestion and query vectors must match `indexVectorDimension`.
 New tables store the vector format and dimension from the first batch in YDB table attributes.
 To distinguish models of equal dimension, set `embeddingModel` to a stable model ID including its revision when creating the table. Supply the same ID when reopening the store or using a vector mode in `YDBRetriever`.
 The first vector operation checks the layout using `DescribeTable` and requires permission to read the schema.
-For legacy tables without attributes the adapter can verify dimensions only if a vector index exists. Existing tables are left unchanged.
+For an external table without the vector attribute, omit `embeddingModel`. The adapter can verify dimensions from a vector index, but only a matching attribute can verify the model ID.
 Reopen the adapter if another process replaces the table.
 
 ## Similarity Search
@@ -235,7 +235,7 @@ With `k: 0`, these similarity methods return an empty array without requesting e
 ### Diversify vector results with MMR
 
 Use LangChain's standard `mmr` mode when the nearest documents repeat the same information.
-YDB selects candidates using the configured vector metric. Search then uses cosine similarity to balance relevance and diversity in the application.
+YDB selects candidates using the configured vector metric and balances query relevance against similarity to previous selections using cosine similarity in the same query.
 
 ```typescript
 let retriever = store.asRetriever({
@@ -249,7 +249,7 @@ let passages = await retriever.invoke('restore data')
 
 Set `fetchK` between `k` and 256. The default is the larger of 20 and `k`.
 Set `lambda` between 0 for diversity and 1 for relevance. The default is 0.5.
-MMR transfers candidate vectors from YDB and requires nonzero vectors.
+Use nonzero vectors. Only selected documents travel back to LangChain.
 
 ## Metadata Filtering
 
@@ -303,7 +303,7 @@ await using distances = new YDBVectorStore(embeddings, {
 ## Column Name Overrides
 
 The default table is `langchain_vectors`. New tables have four `NOT NULL` columns, a primary key `id` of type `Utf8`, `document` of type `Utf8`, `embedding` of type `String` and `metadata` of type `Json`.
-Compatible rows with non-null values in older tables remain readable. The adapter does not migrate existing tables.
+Compatible rows with non-null values in external tables remain readable. The adapter does not migrate existing tables.
 Use `columnMap` to select the corresponding physical columns.
 
 ```typescript
