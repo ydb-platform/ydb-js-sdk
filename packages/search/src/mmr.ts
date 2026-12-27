@@ -52,11 +52,13 @@ export function diversify(schema: Schema, params: Parameters, selection: Selecti
 	// Keep the index-specific ORDER BY and LIMIT together. Only the winners need the
 	// requested document columns, read in the same snapshot as the candidate pool.
 	return `$top = (
-    SELECT ${key} AS k, ${embedding} AS v${score ? ', ' + score + ' AS s' : ''}
+    SELECT ${key}, ${embedding}${score ? ', ' + score + ' AS ' + schema.scoreAlias : ''}
     ${source} LIMIT ${poolSize}
 );
 
-$pool = (SELECT AGGREGATE_LIST(AsStruct(k AS k, v AS v${score ? ', s AS s' : ''})) FROM $top);
+$pool = (SELECT AGGREGATE_LIST(AsStruct(
+    ${key} AS k, ${embedding} AS v${score ? ', ' + schema.scoreAlias + ' AS s' : ''}
+)) FROM $top);
 $initial = ListMap($pool, ($hit) -> {
     $v = Ensure($hit.v, COALESCE(${valid}, false), "Invalid MMR vector norm");
     $similarity = Unwrap(Knn::CosineSimilarity(${vector.target}, $v));
@@ -79,7 +81,8 @@ $step = ($round, $remaining) -> {
         RETURN ReplaceMember($x, "overlap", MaxOf($x.overlap, $cos));
     });
 
-    RETURN (AsStruct($round AS pos, $winner.hit AS hit), ListCollect($updated));
+    $next = IF($round + 1ul == ${limit} OR ${weight} == 1.0, $rest, $updated);
+    RETURN (AsStruct($round AS pos, $winner.hit AS hit), ListCollect($next));
 };
 
 $start = ListCollect($initial);
