@@ -1,5 +1,24 @@
 # @ydbjs/query
 
+## 6.4.1
+
+### Patch Changes
+
+- [#854](https://github.com/ydb-platform/ydb-js-sdk/pull/854) [`b0198b5`](https://github.com/ydb-platform/ydb-js-sdk/commit/b0198b5915c9392668502834791ad474b7ec2b35) Thanks [@polRk](https://github.com/polRk)! - Document how named bindings interact with interpolated values in SQL fragments.
+
+- [#849](https://github.com/ydb-platform/ydb-js-sdk/pull/849) [`b01e25b`](https://github.com/ydb-platform/ydb-js-sdk/commit/b01e25b20bb88c0e83e2b4e7326fbde729d2098c) Thanks [@polRk](https://github.com/polRk)! - Point application developers to the ydb-table skill for agent guidance on Query.
+
+- [#855](https://github.com/ydb-platform/ydb-js-sdk/pull/855) [`e7a175d`](https://github.com/ydb-platform/ydb-js-sdk/commit/e7a175d72c215a59dceabfb01f30dbee859b4d36) Thanks [@polRk](https://github.com/polRk)! - Explain how to keep a tagged pre-commit hook’s writes in the enclosing transaction.
+
+- [#877](https://github.com/ydb-platform/ydb-js-sdk/pull/877) [`70dec01`](https://github.com/ydb-platform/ydb-js-sdk/commit/70dec01ab08e568c829cd7c906ce5c8459d82715) Thanks [@polRk](https://github.com/polRk)! - Correct public examples for retry budgets, session ownership, logger and error imports, and Drizzle prepared queries.
+- Updated dependencies [[`49090cb`](https://github.com/ydb-platform/ydb-js-sdk/commit/49090cb4e2d318bca5309da16003ffd657b03cf0), [`70dec01`](https://github.com/ydb-platform/ydb-js-sdk/commit/70dec01ab08e568c829cd7c906ce5c8459d82715), [`98da301`](https://github.com/ydb-platform/ydb-js-sdk/commit/98da301a3fb90eb6e76034403a7e0a0c618fa193), [`994997a`](https://github.com/ydb-platform/ydb-js-sdk/commit/994997aa16c7a817655be9dbc98becfa50171441)]:
+  - @ydbjs/abortable@6.2.1
+  - @ydbjs/core@6.3.3
+  - @ydbjs/retry@6.3.3
+  - @ydbjs/debug@6.0.7
+  - @ydbjs/error@6.0.8
+  - @ydbjs/value@6.0.10
+
 ## 6.4.0
 
 ### Minor Changes

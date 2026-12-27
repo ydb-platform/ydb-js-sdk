@@ -13,8 +13,8 @@
 		"dev": "npm run build --silent && DEBUG=ydbjs:* node dist/index.js"
 	},
 	"dependencies": {
-		"@ydbjs/core": "^6.3.2",
-		"@ydbjs/query": "^6.4.0",
+		"@ydbjs/core": "^6.3.3",
+		"@ydbjs/query": "^6.4.1",
 		"@ydbjs/topic": "^6.2.0"
 	},
 	"devDependencies": {

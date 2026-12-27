@@ -1,5 +1,11 @@
 # @ydbjs/error
 
+## 6.0.8
+
+### Patch Changes
+
+- [#877](https://github.com/ydb-platform/ydb-js-sdk/pull/877) [`70dec01`](https://github.com/ydb-platform/ydb-js-sdk/commit/70dec01ab08e568c829cd7c906ce5c8459d82715) Thanks [@polRk](https://github.com/polRk)! - Correct public examples for retry budgets, session ownership, logger and error imports, and Drizzle prepared queries.
+
 ## 6.0.7
 
 ### Patch Changes

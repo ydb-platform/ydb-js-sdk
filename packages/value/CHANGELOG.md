@@ -1,5 +1,15 @@
 # @ydbjs/value
 
+## 6.0.10
+
+### Patch Changes
+
+- [#881](https://github.com/ydb-platform/ydb-js-sdk/pull/881) [`98da301`](https://github.com/ydb-platform/ydb-js-sdk/commit/98da301a3fb90eb6e76034403a7e0a0c618fa193) Thanks [@polRk](https://github.com/polRk)! - Reject incompatible List elements, Dict keys and values, and declared Struct fields before encoding. This prevents positional decoding from assigning values to the wrong fields.
+
+- [#879](https://github.com/ydb-platform/ydb-js-sdk/pull/879) [`994997a`](https://github.com/ydb-platform/ydb-js-sdk/commit/994997aa16c7a817655be9dbc98becfa50171441) Thanks [@polRk](https://github.com/polRk)! - Reject malformed UUIDs to prevent queries from matching a valid key when the input contains extra characters.
+  `new Uuid(text)` and `bigIntsFromUuid(text)` now throw `TypeError` for invalid input, including cases that previously raised a buffer `RangeError`.
+  Both still accept 32 hexadecimal digits in any case, with standard `8-4-4-4-12` grouping or without dashes.
+
 ## 6.0.9
 
 ### Patch Changes

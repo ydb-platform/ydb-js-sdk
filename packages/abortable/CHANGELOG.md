@@ -1,5 +1,11 @@
 # @ydbjs/abortable
 
+## 6.2.1
+
+### Patch Changes
+
+- [#848](https://github.com/ydb-platform/ydb-js-sdk/pull/848) [`49090cb`](https://github.com/ydb-platform/ydb-js-sdk/commit/49090cb4e2d318bca5309da16003ffd657b03cf0) Thanks [@polRk](https://github.com/polRk)! - Honor caller cancellation when another listener stops propagation of the abort event.
+
 ## 6.2.0
 
 ### Minor Changes
