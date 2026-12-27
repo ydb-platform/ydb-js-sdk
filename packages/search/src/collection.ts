@@ -518,7 +518,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		return this.#schema.definition as CollectionDefinition<K, F, I>
 	}
 
-	/** Compare declared vectors with the stored codecs, dimensions and model IDs or legacy indexes. */
+	/** Check stored vector settings. An index alone cannot verify a declared model ID. */
 	validateVectors(signal?: AbortSignal): Promise<boolean> {
 		return this.#operations.run(signal, (operation) => this.#vectors.check(operation))
 	}

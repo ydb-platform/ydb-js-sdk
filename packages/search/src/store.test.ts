@@ -124,7 +124,7 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, embedding.model)
 	await using client = new QueryClient(server.driver)
 	await using store = new DocumentStore(client, {
 		table: 'docs',
@@ -251,7 +251,7 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, embedding.model)
 	await using sql = query(server.driver)
 	let writes: string[][] = []
 	let queries: string[] = []
@@ -288,8 +288,9 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 	expect(writes).toEqual([[text]])
 })
 
-test('query embeddings must pass dimension, finite and cosine checks before opening a session', async () => {
+test('query embeddings must pass dimension, finite and cosine checks before search', async () => {
 	using server = await startClientServer()
+	mockTables(server, embedding.model)
 	await using sql = query(server.driver)
 
 	let vector = [1]
@@ -307,13 +308,14 @@ test('query embeddings must pass dimension, finite and cosine checks before open
 	vector = [0, 0]
 	await expect(store.search(request)).rejects.toThrow(/nonzero/)
 
-	expect(server.createCount).toBe(0)
+	expect(server.executions).toHaveLength(0)
 })
 
 test('a cancelled query stops waiting for a slow encoder without sending a query', async ({
 	signal,
 }) => {
 	using server = await startClientServer()
+	mockTables(server, embedding.model)
 	await using sql = query(server.driver)
 
 	let entered = Promise.withResolvers<AbortSignal>()
@@ -339,7 +341,7 @@ test('a cancelled query stops waiting for a slow encoder without sending a query
 
 	await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
 	expect(operation.aborted).toBe(true)
-	expect(server.createCount).toBe(0)
+	expect(server.executions).toHaveLength(0)
 })
 
 test('disposal aborts a pending model call before any write and leaves the pool open', async ({
@@ -351,7 +353,7 @@ test('disposal aborts a pending model call before any write and leaves the pool 
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, embedding.model)
 	await using client = new QueryClient(server.driver)
 
 	let entered = Promise.withResolvers<AbortSignal>()
@@ -434,7 +436,7 @@ test('a document keeps one table and encoder even when configuration uses getter
 			yield resultPart([])
 		},
 	})
-	mockTables(server)
+	mockTables(server, 'first-model')
 	await using sql = query(server.driver)
 
 	let tables = ['first', 'second']

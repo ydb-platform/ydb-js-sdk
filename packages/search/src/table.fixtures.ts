@@ -12,10 +12,18 @@ import { BytesType, Utf8Type } from '@ydbjs/value/primitive'
 
 import type { startClientServer } from '../../query/src/client.fixtures.ts'
 
-// Controlled Query tests use legacy tables unless they explicitly provision a new one.
-export function mockTables(server: Awaited<ReturnType<typeof startClientServer>>) {
+// The fixture can represent a table supplied by the app or a model-bound vector table.
+export function mockTables(server: Awaited<ReturnType<typeof startClientServer>>, model?: string) {
 	let tables = new Map<string, DescribeTableResult>()
-	let legacy = create(DescribeTableResultSchema, {
+	let existing = create(DescribeTableResultSchema, {
+		attributes:
+			model === undefined
+				? {}
+				: {
+						ydbjs_vectors_v1: JSON.stringify({
+							fields: { embedding: { type: 'float', dimensions: 2, model } },
+						}),
+					},
 		primaryKey: ['id'],
 		columns: [
 			{ name: 'id', type: new Utf8Type().encode() },
@@ -46,7 +54,7 @@ export function mockTables(server: Awaited<ReturnType<typeof startClientServer>>
 		},
 
 		describeTable(request) {
-			let table = tables.get(request.path) ?? legacy
+			let table = tables.get(request.path) ?? existing
 
 			return create(DescribeTableResponseSchema, {
 				operation: {

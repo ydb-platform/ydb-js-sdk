@@ -274,7 +274,6 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 				throw new TypeError('A vector index requires an embedding model')
 			}
 
-			await this.#store.rows.validateVectors(operation)
 			await this.#store.rows.createIndex('semantic', operation)
 		})
 	}
@@ -533,6 +532,9 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 			}
 
 			let { model, rows } = semanticStore(store, mode)
+
+			await rows.validateVectors(operation)
+
 			let vector = await embedQuery(model, text, operation)
 			let query = { vector, limit, fields }
 

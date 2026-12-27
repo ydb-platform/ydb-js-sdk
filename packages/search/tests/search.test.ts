@@ -537,6 +537,9 @@ test.runIf(main)(
 			{ id, chunkIndex: 3 },
 		])
 
+		let edit = await store.get(id, signal)
+		expect(edit?.version).toBe(first.version)
+
 		let metadata = { language: 'en' }
 		let update = await store.add(
 			{ id, chunks: chunks.slice(0, 3), metadata, expectedVersion: first.version },
@@ -544,7 +547,7 @@ test.runIf(main)(
 		)
 
 		await expect(
-			store.add({ id, text: 'stale', expectedVersion: first.version }, signal)
+			store.add({ id, text: 'stale', expectedVersion: edit!.version }, signal)
 		).rejects.toBeInstanceOf(DocumentConflictError)
 
 		expect(await store.get(id, signal)).toEqual({
@@ -639,6 +642,82 @@ test.runIf(main)(
 		await expect(store.validate({ mode: 'hybrid' }, signal)).rejects.toThrow(/lexical.*missing/)
 	}
 )
+
+test('an index cannot establish which embedding model produced the stored vectors', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	let name = sql.identifier(table)
+	await sql`CREATE TABLE ${name} (
+		id Utf8 NOT NULL,
+		documentId Utf8 NOT NULL,
+		version Utf8 NOT NULL,
+		chunkIndex Uint32 NOT NULL,
+		chunkCount Uint32 NOT NULL,
+		text Utf8 NOT NULL,
+		metadata Json NOT NULL,
+		embedding String NOT NULL,
+		PRIMARY KEY (id)
+	)`.signal(signal)
+
+	await using external = new SearchCollection(sql, {
+		table,
+		id: new Utf8Type(),
+		fields: {
+			documentId: new Utf8Type(),
+			version: new Utf8Type(),
+			chunkIndex: new Uint32Type(),
+			chunkCount: new Uint32Type(),
+			text: new Utf8Type(),
+			metadata: new JsonType(),
+			embedding: { vector: Float32Vector, dimensions: 2 },
+		},
+		indexes: {
+			semantic: {
+				kind: 'vector',
+				field: 'embedding',
+				similarity: 'cosine',
+				levels: 1,
+				clusters: 2,
+			},
+		},
+	})
+
+	expect(await external.validateVectors(signal)).toBe(false)
+	let passage = { version: 'v1', chunkIndex: 0, chunkCount: 1, text: 'test', metadata: {} }
+	await external.upsert(
+		[
+			{ ...passage, id: 'one#0', documentId: 'one', embedding: [1, 0] },
+			{ ...passage, id: 'two#0', documentId: 'two', embedding: [0, 1] },
+		],
+		signal
+	)
+	await external.createIndex('semantic', signal)
+	await external.validate(signal)
+	expect(await external.validateVectors(signal)).toBe(true)
+
+	let calls = 0
+	await using store = new DocumentStore(sql, {
+		table,
+		embedding: {
+			model: 'v1',
+			dimensions: 2,
+			embed: async () => {
+				calls++
+				return [[1, 0]]
+			},
+		},
+	})
+
+	await expect(store.validate({ mode: 'knn' }, signal)).rejects.toThrow(/model.*attribute/i)
+	await expect(store.add({ id: 'guide', text: 'backup' }, signal)).rejects.toThrow(
+		/model.*attribute/i
+	)
+	await expect(store.search({ mode: 'knn', text: 'backup', limit: 1 }, signal)).rejects.toThrow(
+		/model.*attribute/i
+	)
+	expect(calls).toBe(0)
+})
 
 test('new vector tables reject a different codec, dimension or model before index creation', async ({
 	db: { sql, table },

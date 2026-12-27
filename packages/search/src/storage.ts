@@ -106,6 +106,13 @@ export function checkVectors(schema: Schema, table: DescribeTableResult) {
 
 	for (let [name, field] of schema.vectors) {
 		let column = schema.columnName(name)
+		// A vector index records the format and dimensions, but never the encoder identity.
+		if (!fields && field.model !== undefined) {
+			throw new Error(
+				`Cannot verify the embedding model for "${column}" in table "${schema.table}". Missing ${marker} table attribute.`
+			)
+		}
+
 		let expected = vectorType(field)
 		let mismatch = () =>
 			new Error(

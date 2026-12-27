@@ -43,6 +43,8 @@ Supply either one non-empty `text` or an ordered array of non-empty `chunks`. Th
 `search` returns passages in rank order. Several can share the same document `id`. Each includes a zero-based `chunkIndex`, `text`, `metadata`, `version` and a score when available. `get` returns the ordered chunks or `undefined`. `delete` removes the entire current document by ID and returns whether it existed.
 `add` replaces the whole document including metadata and deletes obsolete passages in one serializable transaction. The content version includes ordered chunks, serialized metadata (including key order), model name and dimensions. Repeating identical input returns `changed: false`. Restoring identical content restores its version.
 Pass `createOnly: true` to insert a new document or `expectedVersion: previous.version` to replace the exact content you read. A conflict throws `DocumentConflictError`. Omit both options to allow replacement. Explicit `undefined` is invalid. After an uncertain commit, read the current document before retrying.
+Use `expectedVersion` when a document was read earlier, for example when saving an edit made in a form. The write transaction compares that version with the current document before changing any passages.
+Embedding runs outside the transaction. The store checks for edits made during embedding even when the caller supplied no version.
 
 ### Supply embeddings
 
@@ -65,7 +67,7 @@ For asymmetric models use `embed` for documents and `embedQuery` for queries. Om
 Use one model and dimension per table. Return one finite, nonzero float vector per text in order and honor the signal. Unchanged documents skip the model call. Embedding runs outside the transaction and holds no session. A concurrent change during embedding raises `DocumentConflictError`.
 The default mode stays `fulltext`. Exact cosine search (`knn`) needs no vector index. After loading representative documents, call `await guides.createVectorIndex(signal)` once to enable `ann` and `hybrid`. The same index build precautions below apply.
 
-At startup, call `await guides.validate(signal)` for the default BM25 mode or `await guides.validate({ mode: 'hybrid' }, signal)` for both indexes. Mode `knn` checks the table alone and `ann` requires only the vector index. Validation checks schema and index readiness without calling the model. For new tables it also checks the stored model ID and dimensions, even without an ANN index.
+At startup, call `await guides.validate(signal)` for the default BM25 mode or `await guides.validate({ mode: 'hybrid' }, signal)` for both indexes. Mode `knn` checks the table alone and `ann` requires only the vector index. Validation checks schema and index readiness without calling the model. A document store configured with embeddings requires its model ID, vector format and dimensions to match the table attribute written by `create()`, even without an ANN index.
 Use a stable model ID including the model revision. Two providers reporting the same ID and dimension cannot be distinguished.
 
 ## Open a collection
@@ -159,7 +161,7 @@ On failure, inspect the named column or index and the underlying YDB error. Fix 
 No data is sampled. A successful check does not establish vector quality, concurrent build consistency or whether HybridRank is enabled.
 When creating a vector table, Search records each physical vector column's codec, dimensions and optional `model` ID in a versioned table attribute. The serialized layout must fit in 4,096 bytes.
 The first vector write, vector index build or `DocumentStore.add()` with embeddings checks this layout via `DescribeTable` unless creation or validation has already checked it. This requires permission to describe the table.
-`await docs.validateVectors(signal)` checks the vector layout without requiring an index or checking the nullability of unrelated columns. A mismatch throws. On older tables, Search also checks existing vector indexes and returns `false` if dimensions cannot be verified. Old tables are never modified automatically. Their model identity cannot be verified.
+`await docs.validateVectors(signal)` checks the vector layout without requiring an index or checking the nullability of unrelated columns. A mismatch throws. For application tables created outside Search, a vector index can confirm format and dimensions. Without either source of information, the method returns `false`. A declared `model` always requires a matching table attribute.
 Reopen the collection or run `validate()` after replacing the table or changing its schema. Coordinate DDL with writers. A schema check cannot protect against a concurrent table replacement.
 
 ## Write records
