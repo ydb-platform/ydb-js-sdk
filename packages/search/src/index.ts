@@ -16,6 +16,7 @@ export type {
 	Hit,
 	Index,
 	Metric,
+	Mmr,
 	Patch,
 	Group,
 	RecordInput,
@@ -34,4 +35,4 @@ export {
 
 export { jsonObject } from './values.js'
 
-export { mmr, rerank, type ScoreTexts } from './ranking.js'
+export { rerank, type ScoreTexts } from './ranking.js'

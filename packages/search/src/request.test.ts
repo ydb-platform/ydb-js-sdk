@@ -265,3 +265,25 @@ test('only unambiguous indexes can be omitted and hybrid budgets follow the requ
 		}).toThrow(/weights/)
 	}
 })
+
+test('MMR validates its bounded pool and cosine query before requesting a session', () => {
+	for (let mmr of [
+		{ fetchK: 4 },
+		{ fetchK: 257 },
+		{ fetchK: 5.5 },
+		{ fetchK: 5, lambda: -0.1 },
+		{ fetchK: 5, lambda: 1.1 },
+		{ fetchK: 5, lambda: NaN },
+		{ fetchK: 5, extra: 0 },
+	]) {
+		expect(() => knn(docs, { ...query, mmr })).toThrow(/mmr/)
+	}
+
+	expect(() => knn(docs, { ...query, vector: [0, 0, 0], mmr: { fetchK: 5 } })).toThrow(/nonzero/)
+	let plan = knn(docs, { ...query, fields: ['body'], mmr: { fetchK: 17, lambda: 0.37 } })
+	expect(plan.names).toEqual(['body'])
+	expect(plan.sql).not.toContain('0.37')
+	expect(Object.values(plan.parameters).map((value) => value.encode().value.value)).toEqual(
+		expect.arrayContaining([0.37, 17n, 5n])
+	)
+})

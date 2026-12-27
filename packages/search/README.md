@@ -293,31 +293,23 @@ Select only the fields you need because the result is materialized in memory.
 
 ## Diversify or rerank a short list
 
-The [standalone MMR query](../../examples/search/mmr.yql) performs the selection entirely inside YDB using `ListFold` and `Knn::CosineSimilarity`. It returns only the selected IDs. Nearly equal vectors can tie in Float32 even when the SDK's Float64 calculation distinguishes them.
-
-Use `mmr` when the closest passages repeat the same information. Use `rerank` to score texts with an application function. Both work on a materialized array, accept up to 256 candidates and return up to `limit` results (1–256). They run after the database query, without holding its session. Apply access restrictions before passing passages to any external scorer.
+Use `mmr` with `knn`, `ann` or `hybrid` to select diverse results in YDB. Set `limit <= mmr.fetchK <= 256`.
+The original search determines the candidate pool. Hybrid search fuses both branches first and applies any `candidateFilter` before selecting up to `fetchK` candidates. Its default budget per branch is 10 × `fetchK`.
+MMR picks the highest query cosine first, then balances query cosine against the largest cosine with a previous selection. Use nonzero vectors. The default `lambda` is 0.5. Set it to 0 for diversity after the first result or 1 for pure query cosine. Ties within the pool favor the smaller primary key.
+One snapshot query returns the selected fields in MMR order. Candidate vectors stay in YDB unless explicitly projected. Vector hits retain their original score. Hybrid hits have no score.
+The [standalone YQL example](../../examples/search/mmr.yql) shows the same selection on a fixed pool.
 
 ```ts
-import { mmr, rerank } from '@ydbjs/search'
+import { rerank } from '@ydbjs/search'
 
-let candidates = await docs.knn(
+let diverse = await docs.knn(
   {
     field: 'embedding',
     similarity: 'cosine',
     vector,
-    fields: ['title', 'embedding'],
-    limit: 40,
-  },
-  signal
-)
-
-let diverse = await mmr(
-  candidates,
-  {
-    vector,
-    getVector: (hit) => hit.fields.embedding,
+    fields: ['title'],
     limit: 12,
-    lambda: 0.6,
+    mmr: { fetchK: 40, lambda: 0.6 },
   },
   signal
 )
@@ -334,8 +326,7 @@ let results = await rerank(
 )
 ```
 
-Maximal marginal relevance starts with the highest query cosine. Each next choice balances relevance against the maximum cosine similarity to previously selected passages. `lambda` ranges from 0 (prefer diversity after the first choice) to 1 (query cosine only), default 0.5. Input order breaks ties. Use nonzero, finite `Float32Array` or number arrays from the same embedding space with matching dimensions (1–16,384). Projecting vectors increases transfer size. MMR returns the original hits in selection order, including their original scores.
-
+Use `rerank` to score up to 256 materialized hits with an application function outside the database session. Apply access restrictions before passing passages to any external scorer.
 Supply `scoreTexts(query, texts, signal)` as an async function returning one finite number per input text in order. Higher values rank first, with ties preserving input order. For an empty list the scorer is skipped. Provider failures propagate. Cancellation stops waiting and the scorer must honor the signal to stop its own work.
 Each result contains `{ hit, rerankScore }`. Hybrid hits still have no native numeric score. To rerank BM25 or hybrid hits directly, skip MMR and select only the text fields you need. With `DocumentStore`, use `getText: (hit) => hit.text`.
 

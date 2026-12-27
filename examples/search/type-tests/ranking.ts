@@ -1,5 +1,5 @@
 import type { SQLClient } from '@ydbjs/query'
-import { type ScoreTexts, SearchCollection, mmr, rerank } from '@ydbjs/search'
+import { type ScoreTexts, SearchCollection, rerank } from '@ydbjs/search'
 import { Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -23,17 +23,13 @@ await using collection = new SearchCollection(sql, {
 
 let nearest = await collection.ann({ vector, fields: ['features', 'body'], limit: 20 }, signal)
 
-let diverse = await mmr(
-	nearest,
-	{
-		vector,
-		getVector: (hit) => {
-			return hit.fields.features
-		},
-		limit: 5,
-	},
+let diverse = await collection.ann(
+	{ vector, fields: ['body'], limit: 5, mmr: { fetchK: 20, lambda: 0.3 } },
 	signal
 )
+
+// @ts-expect-error MMR uses the vector in YDB without adding it to the projection.
+void diverse[0]!.fields.features
 
 let id: string = diverse[0]!.id
 let similarity: number = diverse[0]!.score
@@ -41,7 +37,7 @@ let text: string = diverse[0]!.fields.body
 void [id, similarity, text]
 
 let hybrid = await collection.hybrid(
-	{ vector, text: 'backup', fields: ['body'], limit: 20 },
+	{ vector, text: 'backup', fields: ['body'], limit: 20, mmr: { fetchK: 50 } },
 	signal
 )
 
@@ -64,13 +60,16 @@ void rerankScore
 // @ts-expect-error Hybrid results have no retrieval score.
 void scored[0]!.hit.score
 
-await mmr(hybrid, {
+// @ts-expect-error Full-text retrieval has no query vector.
+await collection.fulltext({ text: 'backup', limit: 3, mmr: { fetchK: 5 } })
+
+await collection.knn({
+	field: 'features',
+	similarity: 'cosine',
 	vector,
-	limit: 5,
-	getVector: (hit) => {
-		// @ts-expect-error The selected projection excludes features.
-		return hit.fields.features
-	},
+	limit: 3,
+	// @ts-expect-error Diversification requires a bounded candidate pool.
+	mmr: { lambda: 0.6 },
 })
 
 await rerank(nearest, {

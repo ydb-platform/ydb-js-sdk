@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
-import { SearchCollection, mmr, rerank } from '@ydbjs/search'
+import { SearchCollection, rerank } from '@ydbjs/search'
 import { Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -41,33 +41,20 @@ try {
 	)
 
 	let vector = [1, 0]
-	let candidates = await guides.knn(
+	let diverse = await guides.knn(
 		{
 			field: 'features',
 			similarity: 'cosine',
 			vector,
 			filter: { language: 'en' },
-			fields: ['title', 'features'],
-			limit: 3,
-		},
-		signal
-	)
-
-	assert.equal(candidates[1]?.id, 'schedule')
-
-	let diverse = await mmr(
-		candidates,
-		{
-			vector,
-			getVector: (hit) => {
-				return hit.fields.features
-			},
-			lambda: 0.3,
+			fields: ['title'],
 			limit: 2,
+			mmr: { fetchK: 3, lambda: 0.3 },
 		},
 		signal
 	)
 
+	assert.equal(diverse[0]?.id, 'backup')
 	assert.equal(diverse[1]?.id, 'restore')
 
 	let results = await rerank(

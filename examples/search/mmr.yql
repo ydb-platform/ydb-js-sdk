@@ -1,4 +1,4 @@
--- Run as a single YDB YQL query. Input order breaks ties.
+-- Run as a single YDB YQL query. Smaller primary keys break ties within the pool.
 -- Use finite, nonzero vectors of equal dimension and lambda in [0, 1].
 $query = Knn::ToBinaryStringFloat([1.0f, 0.0f]);
 $lambda = 0.3;
@@ -11,36 +11,34 @@ $pool = [
     AsStruct("recovery"u AS id, Knn::ToBinaryStringFloat([0.0f, 1.0f]) AS v)
 ];
 
-$initial = ListMap(ListEnumerate($pool), ($pair) -> {
-    $hit = $pair.1;
+$initial = ListMap($pool, ($hit) -> {
     $relevance = Unwrap(Knn::CosineSimilarity($query, $hit.v));
-    RETURN AsStruct($pair.0 AS pos, $hit AS hit, $relevance AS relevance, -2.0f AS overlap);
+    RETURN AsStruct($hit AS hit, $relevance AS relevance, -2.0 AS overlap);
 });
 
-$step = ($round, $state) -> {
-    -- The first winner depends only on query similarity, even when lambda is zero.
+$step = ($round, $remaining) -> {
     $score = ($x) -> (IF(
         $round == 0,
         $x.relevance,
         $lambda * $x.relevance - (1.0 - $lambda) * $x.overlap
     ));
 
-    $better = ($x, $best) -> (IF($score($x) > $score($best), $x, $best));
-    $winner = Unwrap(ListFold1($state.pool, ($x) -> ($x), $better));
+    $better = ($x, $best) -> {
+        $beats = $score($x) > $score($best) OR ($score($x) == $score($best) AND $x.hit.id < $best.hit.id);
+        RETURN IF($beats, $x, $best);
+    };
+    $winner = Unwrap(ListFold1($remaining, ($x) -> ($x), $better));
 
-    -- Each candidate retains its maximum similarity to any earlier winner.
-    $remaining = ListFilter($state.pool, ($x) -> ($x.pos != $winner.pos));
-    $updated = ListMap($remaining, ($x) -> {
+    $rest = ListFilter($remaining, ($x) -> ($x.hit.id != $winner.hit.id));
+    $updated = ListMap($rest, ($x) -> {
         $cos = Unwrap(Knn::CosineSimilarity($x.hit.v, $winner.hit.v));
         RETURN ReplaceMember($x, "overlap", MaxOf($x.overlap, $cos));
     });
 
-    $ids = ListExtend($state.ids, [$winner.hit.id]);
-    RETURN AsStruct(ListCollect($updated) AS pool, $ids AS ids);
+    RETURN (AsStruct($round AS pos, $winner.hit.id AS id), ListCollect($updated));
 };
+$start = ListCollect($initial);
+$rounds = ListFromRange(0ul, MinOf($k, ListLength($start)));
+$chosen = ListFoldMap($rounds, $start, $step);
 
-$start = AsStruct(ListCollect($initial) AS pool, ListCreate(Utf8) AS ids);
-$rounds = ListFromRange(0ul, MinOf($k, ListLength($pool)));
-$result = ListFold($rounds, $start, $step);
-
-SELECT $result.ids AS selected;
+SELECT ListExtract($chosen, "id") AS selected;
