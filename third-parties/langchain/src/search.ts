@@ -3,7 +3,7 @@ import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 import { abortable, linkSignals } from '@ydbjs/abortable'
 import type { QueryClient } from '@ydbjs/query'
 import { inQueryScope } from '@ydbjs/query/interop'
-import { type JsonData, type Metric, type Mmr, SearchCollection, jsonEquals } from '@ydbjs/search'
+import { type JsonData, type Metric, type Mmr, SearchCollection, jsonFilter } from '@ydbjs/search'
 import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -153,15 +153,28 @@ export function metadataFilter(filter: YDBFilter | undefined) {
 		throw new YDBVectorStoreArgumentError('Expected a metadata filter object.')
 	}
 
-	let conditions = Object.entries(filter).map(([jsonPath, eq]) => {
-		if (!jsonPath || typeof eq !== 'string') {
+	let keys = Reflect.ownKeys(filter)
+	if (!keys.length) return {}
+
+	// LangChain compares JSON scalars as text, including numeric metadata.
+	let metadata: Record<string, { textEquals: string }> = Object.create(null)
+
+	for (let path of keys) {
+		let property = Object.getOwnPropertyDescriptor(filter, path)
+		if (typeof path !== 'string' || !property?.enumerable || !('value' in property)) {
+			throw new YDBVectorStoreArgumentError(
+				'Expected enumerable string keys and data properties in a metadata filter.'
+			)
+		}
+
+		if (!path || typeof property.value !== 'string') {
 			throw new YDBVectorStoreArgumentError('Metadata filter values must be strings.')
 		}
 
-		return { metadata: jsonEquals(jsonPath, eq) }
-	})
+		metadata[path] = { textEquals: property.value }
+	}
 
-	return conditions.length ? { filter: { $and: conditions } } : {}
+	return { filter: { metadata: jsonFilter(metadata) } }
 }
 
 function toDocument(hit: { id: string; fields: { document: string; metadata: JsonData } }) {

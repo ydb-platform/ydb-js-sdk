@@ -181,7 +181,7 @@ export type YDBVectorStoreExistingTableConfig = YDBVectorStoreConfig & {
  * Multiple entries are combined with `AND`.
  *
  * **Limitations:**
- * - Values must be strings (JSON scalars are compared as text).
+ * - Use own enumerable string keys and string values (JSON scalars are compared as text).
  * - Supported by exact vector and full-text retrieval. ANN and hybrid reject filters.
  */
 export type YDBFilter = Record<string, string>

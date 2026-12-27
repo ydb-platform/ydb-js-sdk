@@ -6,4 +6,6 @@ Use YDB Search for vector storage, indexing and retrieval. Build a BM25 index wi
 
 Remove `dropExistingTable`. Use `await store.drop()` for explicit deletion. Only a nonempty write provisions a table. New tables use required columns and record the vector dimension and optional `embeddingModel` in table attributes. Reading or writing vectors requires permission to describe the table. Omit `embeddingModel` for external tables without a stored model ID.
 
+Metadata filters keep comparing JSON scalars as text. Use enumerable string keys and string values. Hidden properties, symbols and accessors now fail before embedding.
+
 Capture each batch's text and metadata before requesting embeddings. Use distinct IDs per write batch and at most 4,096 results per search. A batch can contain up to 4,096 rows and 8 MiB of estimated payload. LangChain cleanup can delete more than 4,096 IDs in a single transaction.

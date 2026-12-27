@@ -250,9 +250,9 @@ Use nonzero vectors. Only selected documents travel back to LangChain.
 
 ## Metadata Filtering
 
-Exact vector and full-text searches support string equality on JSON members. Multiple conditions use `AND`.
+Exact vector and full-text searches compare JSON scalars as text. A filter such as `{ revision: '1' }` matches both the number `1` and the string `"1"`. Multiple conditions use `AND`.
 Use `tenant.id` for a nested field or `'"tenant.id"'` for a single key containing a dot.
-Wildcards, array subscripts and methods are rejected.
+Use a plain object with enumerable string keys and string values. Accessors, hidden properties, symbols, wildcards, array subscripts and methods are rejected.
 
 ```typescript
 let results = await store.similaritySearch('backup', 4, {

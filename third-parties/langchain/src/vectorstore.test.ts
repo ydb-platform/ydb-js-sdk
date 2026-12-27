@@ -219,7 +219,7 @@ test('retries send the original IDs, embeddings and filters after caller mutatio
 		expect(replay.parameters).toEqual(first.parameters)
 	}
 
-	let rows = server.executions[0]!.parameters.$rows!
+	let rows = server.executions[0]!.parameters.$p0!
 	let batch = toJs(fromYdb(rows.value!, rows.type!)) as { embedding: Uint8Array }[]
 	let packed = [...new Float32Vector([1, 2]).value]
 
@@ -228,14 +228,14 @@ test('retries send the original IDs, embeddings and filters after caller mutatio
 	])
 	expect([...batch[0]!.embedding]).toEqual(packed)
 
-	let search = server.executions[2]!.parameters
-	let coordinates = search.$p0!.value!.value
+	let values = Object.values(server.executions[2]!.parameters).map((item) => item.value!.value)
+	let coordinates = values.filter((value) => value.case === 'bytesValue')
 
-	expect(coordinates.case === 'bytesValue' && [...coordinates.value]).toEqual(packed)
-	expect(search.$p1!.value!.value.value).toBe('docs')
-	expect(Object.values(search).map((value) => value.value!.value.value)).toContain(2n)
+	expect(coordinates).toHaveLength(1)
+	expect([...coordinates[0]!.value]).toEqual(packed)
+	expect(values.map((value) => value.value)).toEqual(expect.arrayContaining(['docs', 2n]))
 
-	let deletion = server.executions[4]!.parameters.$ids!
+	let deletion = server.executions[4]!.parameters.$p0!
 	expect(toJs(fromYdb(deletion.value!, deletion.type!))).toEqual([original])
 
 	let operations = retries.mock.calls.map(([options]) => options)
@@ -318,13 +318,17 @@ test.each(Object.values(YDBSearchStrategy))('constructs the %s strategy', async 
 	expect(store).toBeInstanceOf(YDBVectorStore)
 })
 
-function batchIds(parameters?: QueryParameters) {
-	let rows = parameters?.rows
+function documentBatch(parameters?: QueryParameters) {
+	let rows = Object.values(parameters ?? {}).find((item) => item instanceof List)
 	if (!(rows instanceof List)) {
 		throw new TypeError('Expected a typed batch of documents')
 	}
 
-	return rows.items.map((row: Struct) => {
+	return rows as List<Struct>
+}
+
+function batchIds(parameters?: QueryParameters) {
+	return documentBatch(parameters).items.map((row) => {
 		return toJs(row.items[row.type.names.indexOf('id')]!)
 	})
 }
@@ -827,14 +831,16 @@ test('precomputed vectors accept typed-array views with their visible coordinate
 	await store.addVectors([vector], [{ id: 'one', pageContent: 'one', metadata: {} }])
 	await store.similaritySearchVectorWithScore(vector, 1)
 
-	let batch = execute.mock.calls[0]![1]?.rows as List<Struct>
+	let batch = documentBatch(execute.mock.calls[0]![1])
 	let row = batch.items[0]!
 	let packed = row.items[row.type.names.indexOf('embedding')] as Float32Vector
-	let query = execute.mock.calls[1]![1]?.p0 as Float32Vector
+	let query = Object.values(execute.mock.calls[1]![1]!).find(
+		(value) => value instanceof Float32Vector
+	)
 
 	expect(packed).toBeInstanceOf(Float32Vector)
 	expect(packed.toTypedArray()).toEqual(new Float32Array([1.5, 2.5]))
-	expect(query.toTypedArray()).toEqual(new Float32Array([1.5, 2.5]))
+	expect(query?.toTypedArray()).toEqual(new Float32Array([1.5, 2.5]))
 })
 
 test('malformed JavaScript vectors fail before schema setup', async () => {
@@ -1045,6 +1051,35 @@ test('invalid batches and search options fail before schema initialization', asy
 	expect(embedQuery).not.toHaveBeenCalled()
 })
 
+test('metadata filters reject hidden keys and accessors before calling the model', async () => {
+	let { client, execute } = fakeClient()
+	let embedQuery = vi.fn(embeddings.embedQuery)
+	await using store = YDBVectorStore.fromExistingTable(
+		{ ...embeddings, embedQuery },
+		{ queryClient: client, table: 'guides' }
+	)
+
+	let getter = vi.fn(() => 'docs')
+	let filters = [
+		{ source: 'manual', [Symbol('tenant')]: 'docs' },
+		Object.defineProperty({ source: 'manual' }, 'tenant', { value: 'docs' }),
+		Object.defineProperty({ source: 'manual' }, 'tenant', { enumerable: true, get: getter }),
+	]
+
+	await Promise.all(
+		filters.map(async (filter) => {
+			await expect(store.similaritySearch('backup', 2, filter)).rejects.toThrow(
+				/metadata filter/
+			)
+			expect(() => store.asRetriever({ filter })).toThrow(/metadata filter/)
+		})
+	)
+
+	expect(getter).not.toHaveBeenCalled()
+	expect(embedQuery).not.toHaveBeenCalled()
+	expect(execute).not.toHaveBeenCalled()
+})
+
 test('store retrievers never silently drop or override a metadata filter', async () => {
 	let { client, execute } = fakeClient()
 	await using store = YDBVectorStore.fromExistingTable(embeddings, {
@@ -1153,7 +1188,7 @@ test('a failed delete batch rolls back all previous chunks in that cleanup call'
 }) => {
 	using server = await startClientServer({
 		async *executeQuery(request) {
-			let ids = request.parameters.$ids!.value!.items
+			let ids = request.parameters.$p0!.value!.items
 			yield statusPart(ids.length === 1 ? Status.BAD_REQUEST : Status.SUCCESS)
 		},
 	})
@@ -1165,7 +1200,7 @@ test('a failed delete batch rolls back all previous chunks in that cleanup call'
 	let ids = Array.from({ length: 4097 }, (_, index) => String(index))
 	await expect(store.delete({ ids, signal })).rejects.toThrow(/BAD_REQUEST/)
 
-	expect(server.executions.map((req) => req.parameters.$ids!.value!.items.length)).toEqual([
+	expect(server.executions.map((req) => req.parameters.$p0!.value!.items.length)).toEqual([
 		4096, 1,
 	])
 	expect(server.begins).toHaveLength(1)

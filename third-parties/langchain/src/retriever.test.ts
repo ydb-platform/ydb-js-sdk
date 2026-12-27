@@ -53,11 +53,12 @@ test('a read-only retriever binds its fixed filter outside LangChain constructor
 
 	let [request] = server.executions
 	expect(request!.query.value).toMatchObject({
-		text: expect.stringMatching(/^SELECT .*FulltextScore/),
+		text: expect.stringMatching(/^SELECT .*FulltextScore/m),
 	})
-	expect(Object.values(request!.parameters).map((item) => item.value?.value.value)).toContain(
-		'viewer'
-	)
+	let inputs = Object.values(request!.parameters).map((item) => item.value?.value.value)
+
+	expect(inputs).toContain('viewer')
+	expect(inputs.filter((value) => value === 'backup')).toHaveLength(1)
 	expect(retriever.lc_kwargs).not.toHaveProperty('connectionString')
 	expect(retriever.lc_kwargs).not.toHaveProperty('filter')
 })

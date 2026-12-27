@@ -373,6 +373,26 @@ test('multi-key metadata filter narrows results to all matching keys', async () 
 	expect(results[0]!.pageContent).toBe('wiki en')
 })
 
+test('LangChain compares JSON scalars as text across multiple metadata paths', async ({
+	signal,
+}) => {
+	await using store = makeStore()
+	await store.addDocuments(
+		[
+			{ id: 'number', pageContent: 'manual', metadata: { revision: 1, source: 'docs' } },
+			{ id: 'string', pageContent: 'guide', metadata: { revision: '1', source: 'docs' } },
+			{ id: 'other', pageContent: 'other', metadata: { revision: 1, source: 'wiki' } },
+			{ id: 'missing', pageContent: 'draft', metadata: { source: 'docs' } },
+		],
+		{ signal }
+	)
+
+	let retriever = store.asRetriever({ filter: { revision: '1', source: 'docs' }, k: 4 })
+	let matches = await retriever.invoke('manual', { signal })
+
+	expect(matches.map((doc) => doc.id).sort()).toEqual(['number', 'string'])
+})
+
 test('metadata filters distinguish nested JSON paths from quoted literal keys', async (tc) => {
 	await using store = makeStore()
 	await store.addDocuments(

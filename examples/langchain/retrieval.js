@@ -66,6 +66,7 @@ try {
 		connectionString,
 		table,
 		mode: 'fulltext',
+		filter: { source: 'manual' },
 		k: 2,
 	})
 
@@ -80,7 +81,7 @@ try {
 	let diverseIds = selected.map((doc) => doc.id)
 	let hybridIds = passages.map((doc) => doc.id)
 
-	console.log('BM25', textIds)
+	console.log('BM25 in manuals', textIds)
 	console.log('ANN', vectorIds)
 	console.log('MMR', diverseIds)
 	console.log('Hybrid', hybridIds)
