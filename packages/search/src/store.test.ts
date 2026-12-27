@@ -114,7 +114,7 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 
 	using server = await startClientServer({
 		async *executeQuery(request) {
-			if (request.parameters['$id']) {
+			if (request.parameters.$p0?.value?.value.case === 'textValue') {
 				yield version
 					? row({ version: new Utf8(version), chunkCount: new Uint32(2) })
 					: resultPart([])
@@ -158,10 +158,16 @@ test('a failed replacement rolls back the tail deletion in the same transaction'
 }) => {
 	using server = await startClientServer({
 		async *executeQuery(request) {
-			if (request.parameters['$id']) {
+			if (request.parameters.$p0?.value?.value.case === 'textValue') {
 				yield row({ version: new Utf8('original'), chunkCount: new Uint32(5) })
 			} else {
-				yield statusPart(request.parameters['$rows'] ? Status.BAD_REQUEST : Status.SUCCESS)
+				yield statusPart(
+					request.query.value &&
+						'text' in request.query.value &&
+						request.query.value.text.startsWith('UPSERT')
+						? Status.BAD_REQUEST
+						: Status.SUCCESS
+				)
 			}
 		},
 	})
@@ -175,7 +181,7 @@ test('a failed replacement rolls back the tail deletion in the same transaction'
 	).rejects.toMatchObject({ code: Status.BAD_REQUEST })
 
 	expect(
-		server.executions[1]?.parameters['$ids']?.value?.items.map((item) => {
+		server.executions[1]?.parameters.$p0?.value?.items.map((item) => {
 			return item.value.value
 		})
 	).toEqual(['id#3', 'id#4'])
@@ -390,7 +396,7 @@ test('get reads metadata once, skips embeddings and rejects an incomplete snapsh
 
 	using server = await startClientServer({
 		async *executeQuery(request) {
-			if (request.parameters['$id']) {
+			if (request.parameters.$p0?.value?.value.case === 'textValue') {
 				yield row({
 					...shared,
 					chunkCount: new Uint32(2),

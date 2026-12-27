@@ -60,14 +60,14 @@ test('nested filters keep values out of YQL and preserve schema types and null t
 		},
 	})
 
-	expect(plan.sql).not.toContain('DECLARE')
-	expect(plan.sql).not.toContain(input)
-	expect(plan.sql).not.toContain('article')
-	expect(plan.sql).toMatch(
+	expect(plan.text).not.toContain('DECLARE')
+	expect(plan.text).not.toContain(input)
+	expect(plan.text).not.toContain('article')
+	expect(plan.text).toMatch(
 		/FulltextScore.* > 0 AND .* IS NULL.* OR .*!=.*AND \(NOT .* IN .*AND .*>=.* AND .*</
 	)
 
-	let bindings = Object.values(plan.parameters)
+	let bindings = Object.values(plan.params)
 
 	expect(
 		bindings.map((item) => {
@@ -88,7 +88,7 @@ test('filters reject ambiguous ranges, empty lists and accidental conditions on 
 		{ price: null },
 		{ published: { lte: true } },
 		{ language: { contains: 'a' } },
-		{ metadata: { name: 'a' } },
+		{ metadata: { name: 1 } },
 		{ vector: [0, 1, 0] },
 		{},
 		{ $not: {} },
@@ -100,9 +100,9 @@ test('filters reject ambiguous ranges, empty lists and accidental conditions on 
 	}
 
 	let plan = knn(docs, { ...query, filter: { author: { ne: null } } })
-	expect(plan.sql).toContain('IS NOT NULL')
-	expect(plan.sql).toContain('ManhattanDistance')
-	expect(plan.sql).not.toContain(' VIEW ')
+	expect(plan.text).toContain('IS NOT NULL')
+	expect(plan.text).toContain('ManhattanDistance')
+	expect(plan.text).not.toContain(' VIEW ')
 })
 
 test('prefix bindings, projections and candidate budgets cannot accidentally widen a query', () => {
@@ -135,7 +135,7 @@ test('prefix bindings, projections and candidate budgets cannot accidentally wid
 	}).toThrow(/projection/)
 
 	let plan = ann(docs, { index: 'global', vector: query.vector, limit: 1 })
-	expect(plan.sql).toMatch(/ORDER BY Knn::InnerProductSimilarity.* DESC/)
+	expect(plan.text).toMatch(/ORDER BY Knn::InnerProductSimilarity.* DESC/)
 	expect(plan.names).not.toContain('vector')
 })
 
@@ -227,9 +227,9 @@ test('only unambiguous indexes can be omitted and hybrid budgets follow the requ
 	let request = { text: 'one', vector: query.vector, limit: 3 }
 	let plan = hybrid(docs, request)
 
-	expect(plan.sql).toContain('("text", "global") AS Indexes')
-	expect(plan.sql).toContain('(30, 30) AS Limits')
-	expect(fulltext(docs, { text: 'one', limit: 1 }).sql).toContain('VIEW `text`')
+	expect(plan.text).toContain('("text", "global") AS Indexes')
+	expect(plan.text).toContain('(30, 30) AS Limits')
+	expect(fulltext(docs, { text: 'one', limit: 1 }).text).toContain('VIEW `text`')
 
 	expect(() => {
 		ann(docs, { vector: query.vector, limit: 1 })
@@ -256,8 +256,8 @@ test('only unambiguous indexes can be omitted and hybrid budgets follow the requ
 		fusion: { kind: 'rrf', weights: { text: 1, vector: 0.5 } },
 	})
 
-	expect(explicit.sql).toContain('("another", "global") AS Indexes')
-	expect(explicit.sql).toContain('(10, 15) AS Limits, (1, 0.5) AS Weights')
+	expect(explicit.text).toContain('("another", "global") AS Indexes')
+	expect(explicit.text).toContain('(10, 15) AS Limits, (1, 0.5) AS Weights')
 
 	for (let text of [NaN, Infinity, -1, 0, '0) AS Weights' as unknown as number]) {
 		expect(() => {
@@ -281,9 +281,12 @@ test('MMR validates its bounded pool and cosine query before requesting a sessio
 
 	expect(() => knn(docs, { ...query, vector: [0, 0, 0], mmr: { fetchK: 5 } })).toThrow(/nonzero/)
 	let plan = knn(docs, { ...query, fields: ['body'], mmr: { fetchK: 17, lambda: 0.37 } })
+	expect(
+		Object.values(plan.params).filter((value) => value instanceof Float32Vector)
+	).toHaveLength(1)
 	expect(plan.names).toEqual(['body'])
-	expect(plan.sql).not.toContain('0.37')
-	expect(Object.values(plan.parameters).map((value) => value.encode().value.value)).toEqual(
+	expect(plan.text).not.toContain('0.37')
+	expect(Object.values(plan.params).map((value) => value.encode().value.value)).toEqual(
 		expect.arrayContaining([0.37, 17n, 5n])
 	)
 })
@@ -299,9 +302,9 @@ test('mapped names are quoted as one identifier and cannot shadow score aliases'
 
 	let plan = knn(schema, { ...query, fields: ['body'], filter: { id: 2n } })
 
-	expect(plan.sql).toContain('SELECT `key-name`, Knn::ManhattanDistance(`_search_score`')
-	expect(plan.sql).toContain(' AS `_search_score_`, `doc``text`')
-	expect(plan.sql).toContain('`key-name` = $p')
+	expect(plan.text).toContain('SELECT `key-name`, Knn::ManhattanDistance(`_search_score`')
+	expect(plan.text).toContain(' AS `_search_score_`, `doc``text`')
+	expect(plan.text).toContain('`key-name` = $p')
 	expect(plan.names).toEqual(['body'])
 
 	expect(schema.createIndex('text')).toContain('ON (`doc``text`)')
@@ -338,8 +341,8 @@ test('physical names select the same indexes in DDL, VIEW and HybridRank', () =>
 	})
 
 	expect(schema.createIndex('lexical')).toContain('ADD INDEX `text_index`')
-	expect(fulltext(schema, { text: 'backup', limit: 1 }).sql).toContain('VIEW `text_index`')
-	expect(hybrid(schema, { text: 'backup', vector: [1, 0, 0], limit: 1 }).sql).toContain(
+	expect(fulltext(schema, { text: 'backup', limit: 1 }).text).toContain('VIEW `text_index`')
+	expect(hybrid(schema, { text: 'backup', vector: [1, 0, 0], limit: 1 }).text).toContain(
 		'("text_index", "vector_index") AS Indexes'
 	)
 
@@ -383,8 +386,8 @@ test('HybridRank uses the same physical names that passed schema validation', ()
 
 	let plan = hybrid(schema, { text: 'backup', vector: [1, 0, 0], limit: 1 })
 
-	expect(plan.sql).toContain('("text_index", "semantic") AS Indexes')
-	expect(plan.sql).toContain('FulltextScore(`doc-title`')
+	expect(plan.text).toContain('("text_index", "semantic") AS Indexes')
+	expect(plan.text).toContain('FulltextScore(`doc-title`')
 	expect(names).toHaveLength(2)
 	expect(columns).toHaveLength(1)
 })

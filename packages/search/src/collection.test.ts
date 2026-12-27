@@ -4,7 +4,7 @@ import { abortable } from '@ydbjs/abortable'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
 import { YDBError } from '@ydbjs/error'
-import { QueryClient, query } from '@ydbjs/query'
+import { Fragment, QueryClient, fragment, query, unsafe } from '@ydbjs/query'
 import { fromYdb, toJs } from '@ydbjs/value'
 import { Optional, OptionalType } from '@ydbjs/value/optional'
 import {
@@ -108,7 +108,11 @@ test('nullable JSON survives a get followed by an upsert', async ({ signal }) =>
 
 	using server = await startClientServer({
 		async *executeQuery(request) {
-			if (request.parameters['$rows']) {
+			if (
+				request.query.value &&
+				'text' in request.query.value &&
+				request.query.value.text.startsWith('UPSERT')
+			) {
 				yield statusPart(Status.SUCCESS)
 				return
 			}
@@ -140,7 +144,7 @@ test('nullable JSON survives a get followed by an upsert', async ({ signal }) =>
 	await docs.upsert(records, signal)
 
 	expect(
-		server.executions[1]!.parameters['$rows']!.value!.items.map((item) => {
+		server.executions[1]!.parameters.$p0!.value!.items.map((item) => {
 			return item.items[1]!.value.case
 		})
 	).toEqual(['textValue', 'nullFlagValue'])
@@ -198,7 +202,7 @@ test('replays the same typed batch after abort without observing later mutations
 	expect(first!.parameters).toEqual(second!.parameters)
 	expect(first!.query.value).toMatchObject({ text: expect.stringMatching(/^UPSERT INTO /) })
 
-	let batch = first!.parameters['$rows']!
+	let batch = first!.parameters.$p0!
 	expect(batch.type?.type.case).toBe('listType')
 
 	let values = batch.value!.items[0]!.items
@@ -456,7 +460,7 @@ test('import carries the first row over the byte limit into the next batch exact
 	expect(await docs.import(input, { batchSize: 128 }, signal)).toBe(4)
 
 	let batches = server.executions.map((request) => {
-		return request.parameters['$rows']!.value!.items.map((record) => {
+		return request.parameters.$p0!.value!.items.map((record) => {
 			return record.items.find((item) => {
 				return item.value.case === 'uint64Value'
 			})!.value.value
@@ -576,7 +580,7 @@ test('prepareUpsert checks the entire batch before DDL and retains the original 
 	await collection.create({ ifNotExists: true }, signal)
 	await write(signal)
 
-	let rows = server.executions[0]!.parameters.$rows!
+	let rows = server.executions[0]!.parameters.$p0!
 	let batch = toJs(fromYdb(rows.value!, rows.type!)) as { embedding: Uint8Array }[]
 	expect(batch).toMatchObject([{ metadata: { tag: 'original' } }])
 	expect([...batch[0]!.embedding]).toEqual([...new Float32Vector([1, 0]).value])
@@ -612,4 +616,76 @@ test('raw callbacks cannot commit outside the owning client but other clients re
 
 	expect(server.executions).toHaveLength(2)
 	expect(server.commits).toHaveLength(1)
+})
+
+test('table and where compose without a session and bind each occurrence in SQL order', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, {
+		...definition,
+		table: '/local/a`b',
+		columns: { id: 'key', language: 'doc-lang', metadata: 'props' },
+	})
+
+	let input = "x' OR true --"
+	let conditions = {
+		id: doc.id,
+		$or: [{ language: input }, { $not: { metadata: { project: 'demo' } } }],
+	}
+	let scope = docs.where(conditions, { alias: 'item' })
+	conditions.id = 1n
+	conditions.$or[0]!.language = 'changed'
+
+	let queryText = sql`SELECT ${42} FROM ${docs.table} AS item WHERE ${scope} OR ${scope} LIMIT ${3n}`
+	expect(scope).toBeInstanceOf(Fragment)
+	expect(docs.definition.table).toBe('/local/a`b')
+	expect(queryText.text).toContain('FROM `/local/a``b` AS item WHERE (`item`.`key` = $p1 AND (')
+	expect(queryText.text).toContain('`item`.`doc-lang` = $p2')
+	expect(queryText.text).toContain('JSON_EXISTS(`item`.`props`')
+	expect(queryText.text).toContain('LIMIT $p7')
+	expect(queryText.text).not.toContain(input)
+	expect(Object.values(queryText.parameters).map((value) => toJs(value))).toEqual([
+		42,
+		doc.id,
+		input,
+		'demo',
+		doc.id,
+		input,
+		'demo',
+		3n,
+	])
+	expect(server.createCount).toBe(0)
+})
+
+test('invalid filters and aliases fail synchronously without interpreting SQL fragments', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, definition)
+	let predicate = { language: 'en' }
+
+	for (let alias of ['', ' ', '\n', '\ud800', null, 42, sql.identifier('d')]) {
+		expect(() => docs.where(predicate, { alias: alias as string })).toThrow(TypeError)
+	}
+
+	let alias = 'x`; SELECT 999; --'
+	let expression = docs.where(predicate, { alias })
+	expect(sql`WHERE ${expression}`.text).toBe('WHERE (`x``; SELECT 999; --`.`language` = $p0)')
+
+	for (let invalid of [
+		{},
+		{ $or: [] },
+		{ $and: Object.assign([predicate], { ignored: true }) },
+		{ $or: Array(1) },
+		{ $not: {} },
+		{ embedding: [1, 0] },
+		{ language: fragment`true` },
+		{ metadata: unsafe('true') },
+		expression,
+		Object.defineProperty({ ...predicate }, 'year', { value: 2020 }),
+		{ ...predicate, [Symbol('key')]: true },
+	]) {
+		expect(() => docs.where(invalid as typeof predicate)).toThrow(TypeError)
+	}
+
+	expect(server.createCount).toBe(0)
 })

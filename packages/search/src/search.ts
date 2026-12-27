@@ -1,7 +1,9 @@
+import { type Fragment, fragment, join, unsafe } from '@ydbjs/query'
+import { compileFragment } from '@ydbjs/query/interop'
 import { Double, Uint64, Utf8 } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
-import { Parameters, filter, prefix } from './filter.js'
+import { filter, prefix } from './filter.js'
 import { diversify } from './mmr.js'
 import { type Schema, metric, options, positive, quote } from './schema.js'
 import type { Branches, Fusion, Index, Metric, Mmr } from './types.js'
@@ -50,7 +52,6 @@ function resolve(schema: Schema, kind: Index['kind'], name?: string) {
 
 function vectorScore(
 	schema: Schema,
-	params: Parameters,
 	field: string,
 	input: unknown,
 	settings: Metric,
@@ -63,75 +64,91 @@ function vectorScore(
 	}
 
 	let { fn, name, order } = metric(settings)
-	let target = params.add(encodeVector(spec, input, diverse || name === 'cosine'))
+	let target = encodeVector(spec, input, diverse || name === 'cosine')
 
-	return { expression: `Knn::${fn}(${schema.column(field)}, ${target})`, order, target, field }
+	// The index rewrite needs the same expression in SELECT and ORDER BY.
+	let expression = fragment`Knn::${unsafe(fn)}(${schema.column(field)}, $target)`
+	let sort = order === 'ASC' ? fragment`${expression} ASC` : fragment`${expression} DESC`
+
+	return { expression, sort, field, target }
 }
 
-function textScore(column: string, input: string, params: Parameters) {
+function searchText(input: string) {
 	if (typeof input !== 'string' || !input.trim()) {
 		throw new TypeError('Expected non-empty search text')
 	}
 
-	return `FulltextScore(${column}, ${params.add(new Utf8(input))})`
+	return new Utf8(input)
 }
 
 function pragma(size?: number) {
-	return size === undefined
-		? ''
-		: `PRAGMA ydb.KMeansTreeSearchTopSize = "${positive(size, 'searchTopSize', 4294967295)}";\n`
+	if (size === undefined) {
+		return fragment``
+	}
+
+	let count = positive(size, 'searchTopSize', 4294967295)
+
+	return fragment`PRAGMA ydb.KMeansTreeSearchTopSize = "${unsafe(String(count))}";`
 }
 
 type Plan = {
-	score?: string
-	order: string
-	conditions: string[]
+	score?: Fragment
+	order: Fragment
+	conditions: Fragment[]
 	view?: string
-	pragma?: string
-	vector?: { field: string; target: string }
+	pragma?: Fragment
+	vector?: ReturnType<typeof vectorScore>
+	text?: Utf8
 }
 
-function select(schema: Schema, params: Parameters, request: Common, plan: Plan) {
-	let fields = request.fields === undefined ? schema.defaults : request.fields
-	let names = schema.projection(fields)
+function select(schema: Schema, request: Common, plan: Plan) {
+	let names = schema.projection(request.fields === undefined ? schema.defaults : request.fields)
+	let count = positive(request.limit, 'limit', 4096)
+	let limit = new Uint64(BigInt(count))
+	let view = plan.view ? fragment` VIEW ${quote(plan.view)}` : fragment``
+	let where = plan.conditions.length
+		? fragment` WHERE ${join(plan.conditions, ' AND ')}`
+		: fragment``
+	let source = fragment`FROM ${schema.tableId}${view}${where} ORDER BY ${plan.order}`
 
-	let from = quote(schema.table) + (plan.view ? ' VIEW ' + quote(plan.view) : '')
-	let where = plan.conditions.length ? ' WHERE ' + plan.conditions.join(' AND ') : ''
-	let limit = params.add(new Uint64(BigInt(positive(request.limit, 'limit', 4096))))
-	let source = `FROM ${from}${where} ORDER BY ${plan.order}`
+	let parts: Fragment[] = []
+	if (plan.pragma) {
+		parts.push(plan.pragma)
+	}
+
+	// Bind repeated inputs once, including large vectors shared with the MMR stage.
+	if (plan.vector) {
+		parts.push(fragment`$target = ${plan.vector.target};`)
+	}
+	if (plan.text) {
+		parts.push(fragment`$query = ${plan.text};`)
+	}
 
 	if (request.mmr !== undefined && plan.vector) {
-		let sql = diversify(schema, params, {
-			source,
-			names,
-			vector: plan.vector,
-			score: plan.score,
-			limit,
-			count: request.limit,
-			mmr: request.mmr,
-		})
-
-		return {
-			sql: (plan.pragma ?? '') + sql,
-			names,
-			parameters: params.values,
-			scored: plan.score !== undefined,
+		parts.push(
+			diversify(schema, {
+				source,
+				names,
+				field: plan.vector.field,
+				score: plan.score,
+				limit,
+				count,
+				mmr: request.mmr,
+			})
+		)
+	} else {
+		let columns = [fragment`${schema.column('id')}`]
+		if (plan.score) {
+			columns.push(fragment`${plan.score} AS ${schema.scoreAlias}`)
 		}
+		for (let name of names) {
+			columns.push(fragment`${schema.column(name)}`)
+		}
+
+		parts.push(fragment`SELECT ${join(columns, ', ')} ${source} LIMIT ${limit}`)
 	}
 
-	let columns = [schema.column('id')]
-
-	if (plan.score) {
-		columns.push(plan.score + ' AS ' + schema.scoreAlias)
-	}
-
-	for (let name of names) {
-		columns.push(schema.column(name))
-	}
-
-	let sql = `${plan.pragma ?? ''}SELECT ${columns.join(', ')} ${source} LIMIT ${limit}`
-
-	return { sql, names, parameters: params.values, scored: plan.score !== undefined }
+	return { ...compileFragment(join(parts, '\n')), names, scored: plan.score !== undefined }
 }
 
 export function knn(schema: Schema, request: Common & Exact) {
@@ -141,32 +158,30 @@ export function knn(schema: Schema, request: Common & Exact) {
 		'knn'
 	)
 
-	let params = new Parameters()
 	let vector = vectorScore(
 		schema,
-		params,
 		request.field,
 		request.vector,
 		request,
 		request.mmr !== undefined
 	)
-	let conditions = request.filter === undefined ? [] : [filter(schema, params, request.filter)]
+	let conditions = request.filter === undefined ? [] : [filter(schema, request.filter)]
 
 	// Cosine similarity in YDB is 1 for a zero norm, including rows written by other clients.
 	if (request.distance === 'cosine' || request.similarity === 'cosine') {
 		let column = schema.column(request.field)
-		let norm = `Knn::InnerProductSimilarity(${column}, ${column})`
+		let norm = fragment`Knn::InnerProductSimilarity(${column}, ${column})`
 		conditions.push(
 			schema.vectors.get(request.field)?.vector === Float32Vector
-				? `${norm} BETWEEN ${params.add(new Double(minCosineSquaredNorm))} AND ${params.add(new Double(maxCosineSquaredNorm))}`
-				: norm + ' > 0'
+				? fragment`${norm} BETWEEN ${new Double(minCosineSquaredNorm)} AND ${new Double(maxCosineSquaredNorm)}`
+				: fragment`${norm} > 0`
 		)
 	}
 
-	return select(schema, params, request, {
+	return select(schema, request, {
 		vector,
 		score: vector.expression,
-		order: vector.expression + ' ' + vector.order,
+		order: vector.sort,
 		conditions,
 	})
 }
@@ -181,22 +196,14 @@ export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }
 		throw new TypeError('ann requires a vector index')
 	}
 
-	let params = new Parameters()
-	let conditions = prefix(schema, params, index.prefix ?? [], request.prefix)
-	let vector = vectorScore(
-		schema,
-		params,
-		index.field,
-		request.vector,
-		index,
-		request.mmr !== undefined
-	)
+	let conditions = prefix(schema, index.prefix ?? [], request.prefix)
+	let vector = vectorScore(schema, index.field, request.vector, index, request.mmr !== undefined)
 
 	// The prefixed k-means rewrite needs the Knn expression itself as the sort key.
-	return select(schema, params, request, {
+	return select(schema, request, {
 		vector,
 		score: vector.expression,
-		order: vector.expression + ' ' + vector.order,
+		order: vector.sort,
 		conditions,
 		view: index.name ?? name,
 		pragma: pragma(request.searchTopSize),
@@ -216,20 +223,22 @@ export function fulltext(
 		throw new TypeError('fulltext requires a full-text index')
 	}
 
-	let params = new Parameters()
-	let score = textScore(schema.column(index.field), request.text, params)
-	let conditions = prefix(schema, params, index.prefix ?? [], request.prefix)
-	conditions.push(score + ' > 0')
+	let score = fragment`FulltextScore(${schema.column(index.field)}, $query)`
+	let conditions = prefix(schema, index.prefix ?? [], request.prefix)
+	conditions.push(fragment`${score} > 0`)
 
 	if (request.filter !== undefined) {
 		conditions.push(
-			filter(schema, params, request.filter, ['id', ...(index.prefix ?? []), index.field])
+			filter(schema, request.filter, {
+				excluded: ['id', ...(index.prefix ?? []), index.field],
+			})
 		)
 	}
 
-	return select(schema, params, request, {
+	return select(schema, request, {
 		score,
-		order: schema.scoreAlias + ' DESC',
+		text: searchText(request.text),
+		order: fragment`${schema.scoreAlias} DESC`,
 		conditions,
 		view: index.name ?? name,
 	})
@@ -343,19 +352,17 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 	}
 
 	let keys = text.prefix ?? []
-	let params = new Parameters()
-	let conditions = prefix(schema, params, keys, request.prefix)
+	let conditions = prefix(schema, keys, request.prefix)
 
 	if (request.candidateFilter !== undefined) {
 		conditions.push(
-			filter(schema, params, request.candidateFilter, ['id', ...keys, text.field])
+			filter(schema, request.candidateFilter, { excluded: ['id', ...keys, text.field] })
 		)
 	}
 
-	let relevance = textScore(schema.column(text.field), request.text, params)
+	let relevance = fragment`FulltextScore(${schema.column(text.field)}, ${searchText(request.text)})`
 	let vector = vectorScore(
 		schema,
-		params,
 		semantic.field,
 		request.vector,
 		semantic,
@@ -374,11 +381,12 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 	let vectorCount = positive(candidates.vector, 'candidates.vector', 65536)
 
 	// YQL requires literal tuples. Explicit pools allow LIMIT to be a parameter.
-	let order = `HybridRank(${relevance}, ${vector.expression}, "rrf" AS Mode,
+	let settings = unsafe(`"rrf" AS Mode,
   ("${text.name ?? lexical}", "${semantic.name ?? vectorName}") AS Indexes,
-  (${lexicalCount}, ${vectorCount}) AS Limits${weights(request.fusion)})`
+  (${lexicalCount}, ${vectorCount}) AS Limits${weights(request.fusion)}`)
+	let order = fragment`HybridRank(${relevance}, ${vector.expression}, ${settings})`
 
-	return select(schema, params, request, {
+	return select(schema, request, {
 		order,
 		vector,
 		conditions,

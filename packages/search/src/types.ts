@@ -136,13 +136,18 @@ type Predicate<T> =
 				}
 			: never)
 
+type JsonPredicate =
+	| string
+	| { exists: boolean; textEquals?: never }
+	| { textEquals: string; exists?: never }
+
+/** Relative JSON member paths. Plain strings only match JSON strings. */
+export type JsonFilter = Readonly<Record<string, JsonPredicate>>
+
 export type Filter<F> = {
 	[P in FilterKey<F>]?: Predicate<Native<F[P]>> | Input<F[P]>
 } & {
-	[P in Names<F, JsonType | OptionalType<JsonType>>]?:
-		| { jsonPath: string; eq: string; stringEquals?: never; exists?: never }
-		| { jsonPath: string; stringEquals: string; eq?: never; exists?: never }
-		| { jsonPath: string; exists: boolean; eq?: never; stringEquals?: never }
+	[P in Names<F, JsonType | OptionalType<JsonType>>]?: JsonFilter
 } & {
 	$and?: readonly Filter<F>[]
 	$or?: readonly Filter<F>[]

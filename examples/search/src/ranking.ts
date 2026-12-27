@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 import { SearchCollection, rerank } from '@ydbjs/search'
-import { Utf8Type } from '@ydbjs/value/primitive'
+import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import { temporaryTable } from './temporary-table.js'
@@ -23,7 +23,7 @@ await using guides = new SearchCollection(sql, {
 
 	fields: {
 		title: new Utf8Type(),
-		language: new Utf8Type(),
+		metadata: new JsonType(),
 		features: { vector: Float32Vector, dimensions: 2 },
 	},
 })
@@ -32,10 +32,36 @@ await guides.create(signal)
 
 await guides.upsert(
 	[
-		{ id: 'backup', title: 'Create a backup', language: 'en', features: [1, 0] },
-		{ id: 'schedule', title: 'Schedule a backup', language: 'en', features: [10, 1] },
-		{ id: 'restore', title: 'Restore from a backup', language: 'en', features: [0, 1] },
-		{ id: 'sauvegarde', title: 'Créer une sauvegarde', language: 'fr', features: [1, 0] },
+		{
+			id: 'backup',
+			title: 'Create a backup',
+			metadata: { language: 'en' },
+			features: [1, 0],
+		},
+		{
+			id: 'schedule',
+			title: 'Schedule a backup',
+			metadata: { language: 'en' },
+			features: [10, 1],
+		},
+		{
+			id: 'restore',
+			title: 'Restore from a backup',
+			metadata: { language: 'en' },
+			features: [0, 1],
+		},
+		{
+			id: 'internal',
+			title: 'Internal backup',
+			metadata: { language: 'en', skillScope: 'admin' },
+			features: [1, 0],
+		},
+		{
+			id: 'sauvegarde',
+			title: 'Créer une sauvegarde',
+			metadata: { language: 'fr' },
+			features: [1, 0],
+		},
 	],
 	signal
 )
@@ -46,7 +72,7 @@ let diverse = await guides.knn(
 		field: 'features',
 		similarity: 'cosine',
 		vector,
-		filter: { language: 'en' },
+		filter: { metadata: { language: 'en', skillScope: { exists: false } } },
 		fields: ['title'],
 		limit: 2,
 		mmr: { fetchK: 3, lambda: 0.3 },

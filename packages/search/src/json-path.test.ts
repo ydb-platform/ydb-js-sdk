@@ -1,9 +1,11 @@
 import { expect, test } from 'vitest'
+import { fragment, unsafe } from '@ydbjs/query'
+import { compileFragment } from '@ydbjs/query/interop'
 import { OptionalType } from '@ydbjs/value/optional'
 import { JsonType, Utf8, Utf8Type } from '@ydbjs/value/primitive'
 
-import { Parameters, filter } from './filter.ts'
-import { escJsonPathKey, jsonEquals } from './json-path.ts'
+import { filter } from './filter.ts'
+import { escJsonPathKey, jsonFilter } from './json-path.ts'
 import { Schema } from './schema.ts'
 import type { Filter } from './types.ts'
 
@@ -39,10 +41,15 @@ test('handles an empty string', () => {
 	expect(escJsonPathKey('')).toBe('')
 })
 
-test('JSON equality validates user input before a request is built', () => {
-	expect(jsonEquals('tenant.id', 'abc')).toEqual({ jsonPath: 'tenant.id', eq: 'abc' })
-	expect(() => jsonEquals('tenant.*', 'abc')).toThrow(/relative JSON path/)
-	expect(() => jsonEquals('source', '\ud800')).toThrow(/string/)
+test('jsonFilter validates and snapshots a map before requesting embeddings', () => {
+	let input = { 'tenant.id': { textEquals: 'abc' }, skillScope: { exists: false } }
+	let snapshot = jsonFilter(input)
+	input['tenant.id'].textEquals = 'changed'
+	input.skillScope.exists = true
+
+	expect(snapshot).toEqual({ 'tenant.id': { textEquals: 'abc' }, skillScope: { exists: false } })
+	expect(() => jsonFilter({ 'tenant.*': 'abc' })).toThrow(/relative JSON path/)
+	expect(() => jsonFilter({ source: '\ud800' })).toThrow(TypeError)
 })
 
 let fields = {
@@ -58,52 +65,65 @@ let schema = new Schema({
 	columns: { metadata: 'doc-meta' },
 })
 
-test('JSON equality binds text separately and respects the physical column name', () => {
-	let params = new Parameters()
-	let eq = "doc's shelf"
-
+test('several members use one mapped JSON column with strict and explicit text equality', () => {
+	let value = "doc's shelf"
 	let condition: Filter<typeof fields> = {
-		metadata: { jsonPath: 'tenant.id', eq },
-		extra: { jsonPath: '"tenant.id"', eq: 'other' },
+		metadata: { 'tenant.id': value, skillScope: { exists: false } },
+		extra: { '"tenant.id"': { textEquals: 'other' } },
 	}
 
-	let sql = filter(schema, params, condition)
+	let { text, params } = compileFragment(filter(schema, condition))
 
-	expect(sql).toContain("JSON_VALUE(`doc-meta`, '$.tenant.id') = $p0")
-	expect(sql).toContain('JSON_VALUE(`extra`, \'$."tenant.id"\') = $p1')
-	expect(sql).not.toContain(eq)
-
-	expect(params.values).toEqual({ p0: new Utf8(eq), p1: new Utf8('other') })
+	expect(text).toContain(
+		"JSON_EXISTS(`doc-meta`, 'strict $.tenant.id ? (@ == $expected)' PASSING $p0 AS expected"
+	)
+	expect(text).toContain(
+		"AND NOT COALESCE(JSON_EXISTS(`doc-meta`, 'strict $.skillScope' FALSE ON ERROR)"
+	)
+	expect(text).toContain(`JSON_VALUE(\`extra\`, '$."tenant.id"') = $p1`)
+	expect(text).not.toContain(value)
+	expect(params).toEqual({ $p0: new Utf8(value), $p1: new Utf8('other') })
 })
 
-test('JSON filters require an explicit scalar equality against a member path', () => {
+test('filters reject malformed JSON maps and unsupported comparisons without dropping terms', () => {
 	for (let metadata of [
 		null,
 		{},
-		{ jsonPath: 'source' },
-		{ jsonPath: 'source', eq: 1 },
-		{ jsonPath: 'source', stringEquals: true },
-		{ jsonPath: 'source', exists: 1 },
-		{ jsonPath: 'source', exists: true, eq: '1' },
-		{ jsonPath: 'source', eq: 'docs', ignored: true },
-		{ jsonPath: '', eq: 'docs' },
-		{ jsonPath: '*', eq: 'docs' },
-		{ jsonPath: 'team..name', eq: 'docs' },
-		{ jsonPath: 'tenant.id == "guest"', eq: 'true' },
-		{ jsonPath: 'tenant.type()', eq: 'object' },
-		{ jsonPath: 'team[0]', eq: 'docs' },
-		{ jsonPath: '"unterminated', eq: 'docs' },
+		[],
+		'x',
+		{ source: 1 },
+		{ source: null },
+		{ source: undefined },
+		{ source: { eq: 'docs' } },
+		{ source: { exists: 1 } },
+		{ source: {} },
+		{ source: { exists: false, textEquals: 'x' } },
+		{ source: { exists: true, ignored: true } },
+		{ source: { textEquals: false } },
+		{ jsonPath: 'source', eq: 'docs' },
+		{ jsonPath: 'source', stringEquals: 'docs' },
+		{ source: unsafe('true') },
+		{ source: fragment`true` },
+		{ '': 'docs' },
+		{ '*': 'docs' },
+		{ 'team..name': 'docs' },
+		{ 'tenant.id == "guest"': 'true' },
+		{ 'tenant.type()': 'object' },
+		{ 'team[0]': 'docs' },
+		{ '"unterminated': 'docs' },
+		{ [String.raw`"a\q"`]: 'x' },
+		{ [String.raw`"a\x"`]: 'x' },
+		{ [String.raw`"a\uZZZZ"`]: 'x' },
+		{ [String.raw`"a\uD800"`]: 'x' },
 	]) {
-		expect(() => filter(schema, new Parameters(), { metadata })).toThrow(TypeError)
+		expect(() => filter(schema, { metadata })).toThrow(TypeError)
 	}
 
-	let eq = { jsonPath: 'source', eq: 'docs' }
-
 	// @ts-expect-error JSON comparisons cannot target a text column.
-	let invalid: Filter<typeof fields> = { body: eq }
+	let invalid: Filter<typeof fields> = { body: { tag: 'docs' } }
 
-	expect(() => filter(schema, new Parameters(), invalid)).toThrow(TypeError)
-	expect(() => filter(schema, new Parameters(), { metadata: eq }, ['metadata'])).toThrow(
-		/Cannot filter/
-	)
+	expect(() => filter(schema, invalid)).toThrow(TypeError)
+	expect(() =>
+		filter(schema, { $not: { metadata: { tag: 'docs' } } }, { excluded: ['metadata'] })
+	).toThrow(/Cannot filter/)
 })
