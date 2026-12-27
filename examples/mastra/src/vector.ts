@@ -25,9 +25,10 @@ await store.createIndex({
 try {
 	await store.upsert({
 		indexName,
-		ids: ['backup', 'restore', 'recovery'],
+		ids: ['backup', 'restore', 'recovery', 'internal'],
 		vectors: [
 			[1, 0],
+			[0, 1],
 			[0, 1],
 			[0, 1],
 		],
@@ -35,6 +36,7 @@ try {
 			{ language: 'en', text: 'Take a snapshot.' },
 			{ language: 'en', text: 'Restore a backup.' },
 			{ language: 'fr', text: 'Restaurer une sauvegarde.' },
+			{ language: 'en', skillScope: 'admin', text: 'Restore an internal snapshot.' },
 		],
 		signal,
 	})
@@ -42,7 +44,7 @@ try {
 	let hits = await store.query({
 		indexName,
 		queryVector: [0, 1],
-		filter: { language: 'en' },
+		filter: { language: 'en', skillScope: { $exists: false } },
 		topK: 2,
 		signal,
 	})
@@ -51,7 +53,7 @@ try {
 		hits.map((hit) => hit.id),
 		['restore', 'backup']
 	)
-	console.log('English guides', hits)
+	console.log('Unscoped English guides', hits)
 
 	await store.updateVector({
 		indexName,
@@ -63,7 +65,7 @@ try {
 	await store.deleteVector({ indexName, id: 'backup', signal })
 
 	let stats = await store.describeIndex({ indexName, signal })
-	assert.equal(stats.count, 2)
+	assert.equal(stats.count, 3)
 	console.log('Updated index', stats)
 } finally {
 	await store.deleteIndex({ indexName, signal: AbortSignal.timeout(15_000) })

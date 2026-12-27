@@ -1,11 +1,9 @@
-type Predicate = string | { ne: string } | { in: string[] }
+import type { Filter } from '@ydbjs/search'
+import type { JsonType, Utf8Type } from '@ydbjs/value/primitive'
 
-type SearchFilter = Record<`meta_${string}`, Predicate> & {
-	metadata?: { jsonPath: string; stringEquals: string } | { jsonPath: string; exists: boolean }
-	$and?: SearchFilter[]
-	$or?: SearchFilter[]
-	$not?: SearchFilter
-}
+type SearchFilter = Filter<Record<`meta_${string}`, Utf8Type> & { metadata: JsonType }>
+type Predicate = string | { ne: string } | { in: string[] } | { exists: boolean }
+type BoundFilter = (fields: readonly string[]) => SearchFilter
 
 function entries(input: unknown): [string, unknown][] {
 	if (
@@ -65,7 +63,7 @@ function list<T>(value: unknown, operator: string, convert: (entry: unknown) => 
 	return result
 }
 
-function predicate(value: unknown): Predicate | { exists: boolean } {
+function predicate(value: unknown): Predicate {
 	if (typeof value === 'string') {
 		return text(value)
 	}
@@ -99,32 +97,28 @@ function checkName(name: string) {
 	}
 }
 
-type BoundFilter = (fields: readonly string[]) => SearchFilter
-
-function bindField(
-	jsonPath: string,
-	value: unknown,
+function resolve(
+	members: [string, Predicate][],
+	fields: readonly string[],
+	terms: SearchFilter[],
 	deleting: boolean,
 	negated: boolean
-): BoundFilter {
-	checkName(jsonPath)
-	let condition = predicate(value)
+): SearchFilter {
+	let result: SearchFilter = {}
+	let metadata: Record<string, string | { exists: boolean }> = Object.create(null)
 
-	if (typeof condition !== 'string' && 'exists' in condition) {
-		if (deleting) {
-			throw new TypeError('Cannot delete by metadata existence')
+	for (let [name, condition] of members) {
+		// Literal keys may coincide with the reserved jsonPath comparison syntax.
+		let path = name === 'jsonPath' ? '"jsonPath"' : name
+
+		if (typeof condition !== 'string' && 'exists' in condition) {
+			metadata[path] = condition
+			continue
 		}
 
-		return () => ({ metadata: { jsonPath, exists: condition.exists } })
-	}
-
-	function equals(stringEquals: string): SearchFilter {
-		return { metadata: { jsonPath, stringEquals } }
-	}
-
-	return (fields) => {
-		if (fields.includes(jsonPath)) {
-			return { [`meta_${jsonPath}`]: condition }
+		if (fields.includes(name)) {
+			result[`meta_${name}`] = condition
+			continue
 		}
 
 		// A typo in an absent JSON key must never turn a negative predicate into a table wipe.
@@ -133,15 +127,20 @@ function bindField(
 		}
 
 		if (typeof condition === 'string') {
-			return equals(condition)
+			metadata[path] = condition
+		} else if ('in' in condition) {
+			terms.push({ $or: condition.in.map((value) => ({ metadata: { [path]: value } })) })
+		} else {
+			terms.push({ $not: { metadata: { [path]: condition.ne } } })
 		}
-
-		if ('in' in condition) {
-			return { $or: condition.in.map(equals) }
-		}
-
-		return { $not: equals(condition.ne) }
 	}
+
+	if (Object.keys(metadata).length) result.metadata = metadata
+
+	if (terms.length === 1) return Object.assign(result, terms[0])
+	if (terms.length > 1) result.$and = terms
+
+	return result
 }
 
 /** Snapshot predicates before the schema RPC, then resolve physical columns or JSON members. */
@@ -157,31 +156,38 @@ export function bindFilter(filter: unknown, operation: 'query' | 'delete' = 'que
 			throw new RangeError('Filters support at most 32 nested conditions')
 		}
 
-		let terms = entries(input).map(([name, value]): BoundFilter => {
+		let members: [string, Predicate][] = []
+		let groups: BoundFilter[] = []
+
+		for (let [name, value] of entries(input)) {
 			if (name === '$and' || name === '$or') {
 				let branches = list(value, name, (branch) => visit(branch, depth + 1, negated))
 
-				return (fields) => {
-					let conditions = branches.map((branch) => branch(fields))
-
-					return name === '$and' ? { $and: conditions } : { $or: conditions }
-				}
-			}
-
-			if (name === '$not') {
+				groups.push((fields) => ({ [name]: branches.map((branch) => branch(fields)) }))
+			} else if (name === '$not') {
 				let child = visit(value, depth + 1, true)
 
-				return (fields) => ({ $not: child(fields) })
+				groups.push((fields) => ({ $not: child(fields) }))
+			} else {
+				checkName(name)
+				let condition = predicate(value)
+				if (
+					operation === 'delete' &&
+					typeof condition !== 'string' &&
+					'exists' in condition
+				) {
+					throw new TypeError('Cannot delete by metadata existence')
+				}
+
+				members.push([name, condition])
 			}
-
-			return bindField(name, value, operation === 'delete', negated)
-		})
-
-		if (terms.length === 1) {
-			return terms[0]!
 		}
 
-		return (fields) => ({ $and: terms.map((term) => term(fields)) })
+		return (fields) => {
+			let terms = groups.map((group) => group(fields))
+
+			return resolve(members, fields, terms, operation === 'delete', negated)
+		}
 	}
 
 	return visit(filter, 0, false)

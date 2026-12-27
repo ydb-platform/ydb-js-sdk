@@ -20,8 +20,8 @@ test('translates all predicates, preserving nested groups and string contents', 
 	values[0] = 'de'
 
 	expect(apply(fields)).toEqual({
+		meta_source: source,
 		$and: [
-			{ meta_source: source },
 			{
 				$or: [
 					{ meta_language: { in: ['en', 'fr'] } },
@@ -42,16 +42,26 @@ test('filters on multiple JSON keys preserve every term alongside required colum
 	})
 
 	expect(apply(fields)).toEqual({
+		meta_source: 'docs',
+		metadata: { thread_id: 'a', skillScope: { exists: false } },
+		$or: [{ metadata: { resource_id: 'r1' } }, { metadata: { resource_id: 'r2' } }],
+	})
+})
+
+test('multiple JSON alternatives and exclusions keep their own groups', () => {
+	let apply = bindFilter({
+		thread_id: { $in: ['a', 'b'] },
+		message_id: { $in: ['c', 'd'] },
+		sourceFile: { $ne: 'ignore' },
+		kind: { $ne: 'private' },
+	})
+
+	expect(apply(fields)).toEqual({
 		$and: [
-			{ meta_source: 'docs' },
-			{ metadata: { jsonPath: 'thread_id', stringEquals: 'a' } },
-			{
-				$or: [
-					{ metadata: { jsonPath: 'resource_id', stringEquals: 'r1' } },
-					{ metadata: { jsonPath: 'resource_id', stringEquals: 'r2' } },
-				],
-			},
-			{ metadata: { jsonPath: 'skillScope', exists: false } },
+			{ $or: [{ metadata: { thread_id: 'a' } }, { metadata: { thread_id: 'b' } }] },
+			{ $or: [{ metadata: { message_id: 'c' } }, { metadata: { message_id: 'd' } }] },
+			{ $not: { metadata: { sourceFile: 'ignore' } } },
+			{ $not: { metadata: { kind: 'private' } } },
 		],
 	})
 })

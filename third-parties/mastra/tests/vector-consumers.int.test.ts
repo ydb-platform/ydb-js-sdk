@@ -185,8 +185,8 @@ test('JSON string comparison is exact for queries and bounded message deletion',
 				{ message_id: ['1'] },
 				{ message_id: undefined },
 				{ message_id: null },
-				{ message_id: '3', thread_id: 'thread' },
-				{ message_id: '3', thread_id: 'thread' },
+				{ message_id: '3', thread_id: 'thread', jsonPath: 'a', eq: 'b' },
+				{ message_id: '3', thread_id: 'thread', skillScope: null },
 			],
 			signal,
 		})
@@ -198,6 +198,15 @@ test('JSON string comparison is exact for queries and bounded message deletion',
 
 		let missing = await store.query({ ...query, filter: { message_id: { $exists: false } } })
 		expect(missing.map((hit) => hit.id)).toEqual(['missing'])
+
+		let visible = await store.query({
+			...query,
+			filter: { thread_id: 'thread', skillScope: { $exists: false } },
+		})
+		expect(visible.map((hit) => hit.id)).toEqual(['chunk-a'])
+
+		let literal = await store.query({ ...query, filter: { jsonPath: 'a', eq: 'b' } })
+		expect(literal.map((hit) => hit.id)).toEqual(['chunk-a'])
 
 		let overBudget = { message_id: { $in: ['1', '3'] } }
 		await expect(
