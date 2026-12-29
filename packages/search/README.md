@@ -1,9 +1,11 @@
 # @ydbjs/search
 
-Use the same SQL tag for application queries and search over a YDB row table.
+Search YDB row tables by vector similarity, full-text relevance or a combination of both.
 The alpha targets the [YDB main build exercised in CI](../../.github/workflows/search.yml).
 Search sends typed parameters through Query v7 and requires YDB to support implicit parameter types.
-The [catalog](../../examples/search/src/catalog.ts) and [knowledge base](../../examples/search/src/knowledge.ts) examples create temporary tables and remove them on exit.
+The [catalog](../../examples/search/src/catalog.ts) builds a vector index with `createIndex`, selects candidates with `ann` and reranks them with `knn`.
+The [knowledge base](../../examples/search/src/knowledge.ts) shows BM25 and hybrid search.
+The TypeScript examples create uniquely named tables and remove them on exit.
 
 Install compatible versions of `@ydbjs/core`, `@ydbjs/query`, `@ydbjs/value` and `@ydbjs/search` together. The first three are peer dependencies. An adapter that accepts the application's SQL tag and Value classes must share those package instances. If a valid tag or type is rejected, check for duplicate installations with `npm ls @ydbjs/core @ydbjs/query @ydbjs/value`.
 
@@ -187,8 +189,6 @@ The import waits for each batch acknowledgement before continuing. Disposing the
 
 Pass the transaction tag from `sql.begin()` to `docs.withTransaction(tx)` for `get`, `delete` and `upsert`.
 The [catalog example](../../examples/search/src/catalog.ts) updates a price and adds a product in the same transaction.
-The migration builds a vector index under a staging name, renames it with SQL and validates the resulting schema.
-A query using `VIEW` selects candidates by cosine similarity, then `knn` reranks those IDs by Euclidean distance.
 The outer callback owns commit and may run again, so prepare external inputs before entering it.
 
 ```ts

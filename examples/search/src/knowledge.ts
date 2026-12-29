@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
@@ -7,18 +6,20 @@ import { SearchCollection } from '@ydbjs/search'
 import { Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
+import { temporaryTable } from './temporary-table.js'
+
 let connectionString = process.env['YDB_CONNECTION_STRING']
 assert(connectionString, 'Set YDB_CONNECTION_STRING to a YDB database with schema write access.')
 
 using driver = new Driver(connectionString)
 await using sql = query(driver)
+await using table = temporaryTable(sql, 'knowledge')
 
-let table = `knowledge_${randomUUID().replaceAll('-', '')}`
 let signal = AbortSignal.timeout(120_000)
 
 // Requires HybridRank and full-text indexes with prefix columns.
 await using articles = new SearchCollection(sql, {
-	table,
+	table: table.name,
 	id: new Uint64Type(),
 
 	fields: {
@@ -48,68 +49,64 @@ await using articles = new SearchCollection(sql, {
 
 await articles.create(signal)
 
-try {
-	let imported = await articles.import(
-		[
-			{ id: 1n, title: 'Сбой питания', language: 'ru', year: 2025, embedding: [1, 0, 0] },
-			{ id: 2n, title: 'Сбой сети', language: 'ru', year: 2022, embedding: [9, 1, 0] },
-			{ id: 3n, title: 'Перезапуск', language: 'ru', year: 2026, embedding: [4, 1, 0] },
-			{ id: 4n, title: 'Power outage', language: 'en', year: 2025, embedding: [1, 0, 0] },
-			{ id: 5n, title: 'Monitoring', language: 'en', year: 2026, embedding: [0, 0, 1] },
-		],
-		{ batchSize: 2 },
-		signal
-	)
+let imported = await articles.import(
+	[
+		{ id: 1n, title: 'Сбой питания', language: 'ru', year: 2025, embedding: [1, 0, 0] },
+		{ id: 2n, title: 'Сбой сети', language: 'ru', year: 2022, embedding: [9, 1, 0] },
+		{ id: 3n, title: 'Перезапуск', language: 'ru', year: 2026, embedding: [4, 1, 0] },
+		{ id: 4n, title: 'Power outage', language: 'en', year: 2025, embedding: [1, 0, 0] },
+		{ id: 5n, title: 'Monitoring', language: 'en', year: 2026, embedding: [0, 0, 1] },
+	],
+	{ batchSize: 2 },
+	signal
+)
 
-	assert.equal(imported, 5)
+assert.equal(imported, 5)
 
-	await articles.createIndex('lexical', signal)
-	await articles.validate({ indexes: ['lexical'] }, signal)
+await articles.createIndex('lexical', signal)
+await articles.validate({ indexes: ['lexical'] }, signal)
 
-	await articles.createIndex('semantic', signal)
-	await articles.validate(signal)
+await articles.createIndex('semantic', signal)
+await articles.validate(signal)
 
-	let text = 'сбой'
-	let prefix = { language: 'ru' }
-	let recent = { year: { gte: 2024 } }
+let text = 'сбой'
+let prefix = { language: 'ru' }
+let recent = { year: { gte: 2024 } }
 
-	let lexical = await articles.fulltext(
-		{
-			text,
-			prefix,
-			filter: recent,
-			fields: ['title'],
-			limit: 5,
-		},
-		signal
-	)
+let lexical = await articles.fulltext(
+	{
+		text,
+		prefix,
+		filter: recent,
+		fields: ['title'],
+		limit: 5,
+	},
+	signal
+)
 
-	assert.equal(lexical.length, 1)
-	assert.equal(lexical[0]?.id, 1n)
+assert.equal(lexical.length, 1)
+assert.equal(lexical[0]?.id, 1n)
 
-	console.log('BM25 matches', lexical)
+console.log('BM25 matches', lexical)
 
-	// Both branches search Russian documents. The year constraint applies after fusion.
-	let hybrid = await articles.hybrid(
-		{
-			text,
-			vector: [1, 0, 0],
-			prefix,
-			candidateFilter: recent,
-			fields: ['title', 'year', 'language'],
-			limit: 5,
-		},
-		signal
-	)
+// Both branches search Russian documents. The year constraint applies after fusion.
+let hybrid = await articles.hybrid(
+	{
+		text,
+		vector: [1, 0, 0],
+		prefix,
+		candidateFilter: recent,
+		fields: ['title', 'year', 'language'],
+		limit: 5,
+	},
+	signal
+)
 
-	assert(hybrid.length > 0)
+assert(hybrid.length > 0)
 
-	for (let hit of hybrid) {
-		assert.equal(hit.fields.language, 'ru')
-		assert(hit.fields.year >= 2024)
-	}
-
-	console.log('Hybrid ranking', hybrid)
-} finally {
-	await sql`DROP TABLE ${sql.identifier(table)}`.signal(AbortSignal.timeout(15_000))
+for (let hit of hybrid) {
+	assert.equal(hit.fields.language, 'ru')
+	assert(hit.fields.year >= 2024)
 }
+
+console.log('Hybrid ranking', hybrid)
