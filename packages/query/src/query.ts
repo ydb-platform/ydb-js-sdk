@@ -24,7 +24,7 @@ import {
 	executePrepared,
 	prepareQuery,
 } from './client.js'
-import { ctx } from './ctx.js'
+import { scopedExecutor } from './ctx.js'
 import { cancellationError } from './cancellation.js'
 import { SessionPoolClosedError } from './session-pool.js'
 
@@ -110,9 +110,7 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 
 		this.#client.signal.throwIfAborted()
 
-		let store = ctx.getStore()
-		let executor =
-			this.#executor ?? (store?.client === this.#client ? store.executor : undefined)
+		let executor = this.#executor ?? scopedExecutor(this.#client)
 
 		if (!executor && this.#client.closed) {
 			throw new SessionPoolClosedError()

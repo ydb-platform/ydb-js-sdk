@@ -1,8 +1,9 @@
 import { runInNewContext } from 'node:vm'
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
 import * as Ydb from '@ydbjs/api/value'
-import { test } from 'vitest'
+import { expectTypeOf, test } from 'vitest'
 import { fromYdb } from './decode.js'
+import { Optional, OptionalType } from './optional.js'
 import {
 	Bool,
 	Bytes,
@@ -20,12 +21,29 @@ import {
 	Uint16,
 	Uint32,
 	Uint64,
+	Uint64Type,
 	Uint8,
 	Utf8,
 	Uuid,
 	UuidType,
 	Yson,
 } from './primitive.js'
+
+test('preserves primitive IDs in schemas, values and optional items', () => {
+	let id = new Uint64Type()
+	let value = new Uint64(42n)
+	let optional = new Optional(value)
+	let absent = new Optional(null, id)
+
+	expectTypeOf(id.id).toEqualTypeOf<Ydb.Type_PrimitiveTypeId.UINT64>()
+	expectTypeOf(value.type).toEqualTypeOf<Uint64Type>()
+	expectTypeOf(new OptionalType(id).itemType).toEqualTypeOf<Uint64Type>()
+	expectTypeOf(optional.type.itemType).toEqualTypeOf<Uint64Type>()
+	expectTypeOf(absent.type.itemType).toEqualTypeOf<Uint64Type>()
+	expectTypeOf<Uint64>().not.toExtend<Int64>()
+	expectTypeOf<Json>().not.toExtend<Utf8>()
+	expectTypeOf<Text>().toExtend<Utf8>()
+})
 
 test('preserves both UUID halves in primitive state and binary encoding', (t) => {
 	let original = new Uuid('00112233-4455-6677-8899-aabbccddeeff')

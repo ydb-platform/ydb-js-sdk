@@ -76,6 +76,7 @@ test('retryTransaction returns the result and timestamp of the committed attempt
 	expect(op).toBeInstanceOf(Promise)
 	expect(op.commitTimestamp?.()).toBeUndefined()
 	expect(await op).toBe(server.commits[1]?.txId)
+	expect(attempts.map((tx) => tx.isolation)).toEqual([isolation, isolation])
 	expect(op.commitTimestamp?.()).toMatchObject(position)
 	expect(attempts[0]?.commitTimestamp).toBeUndefined()
 	expect(attempts[1]?.commitTimestamp).toBe(op.commitTimestamp?.())

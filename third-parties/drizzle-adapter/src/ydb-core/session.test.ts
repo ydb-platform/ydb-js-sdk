@@ -10,12 +10,12 @@ import {
 	YdbTimeoutQueryError,
 	YdbUnavailableQueryError,
 	YdbUniqueConstraintViolationError,
-	drizzle,
 } from '../index.ts'
 import { customType, integer, text, ydbTable } from '../schema.ts'
 import { YdbDialect } from '../ydb/dialect.ts'
 import { YdbSession } from '../ydb-core/session.ts'
 import { orderSelectedFields } from '../ydb-core/result-mapping.ts'
+import { createDatabase } from '../ydb/createDrizzle.ts'
 
 let dialect = new YdbDialect()
 let users = ydbTable('users', {
@@ -481,7 +481,7 @@ test('wires session helpers around prepareQuery', async () => {
 })
 
 test('routes session helpers through runnable builders', async () => {
-	let db = drizzle({
+	let db = createDatabase({
 		async execute(query, _params, _method, options) {
 			if (query.startsWith('insert into `users`')) {
 				return { rows: [] }
@@ -527,7 +527,7 @@ test('runs transaction callbacks through session.transaction', async () => {
 	)
 
 	await expect(sessionWithoutTransactions.transaction(async () => 'nope')).rejects.toThrow(
-		/Transactions are not supported/
+		/Nested YDB transactions are not supported/
 	)
 
 	let session = new YdbSession(
@@ -538,15 +538,11 @@ test('runs transaction callbacks through session.transaction', async () => {
 			async transaction(callback, config) {
 				transactionConfigs.push(config)
 
-				try {
-					return await callback({
-						async execute() {
-							return { rows: [] }
-						},
-					})
-				} catch (error) {
-					throw new Error('wrapped', { cause: error })
-				}
+				return callback({
+					async execute() {
+						return { rows: [] }
+					},
+				})
 			},
 		},
 		dialect

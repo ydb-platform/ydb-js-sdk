@@ -1,8 +1,8 @@
 import { addAbortListener } from 'node:events'
-import { afterAll, beforeAll, expect, inject, test } from 'vitest'
+import { afterAll, beforeAll, expect, inject, test, vi } from 'vitest'
 import { Driver } from '@ydbjs/core'
 import { channel } from 'node:diagnostics_channel'
-import { QueryClient } from '@ydbjs/query'
+import { QueryClient, query } from '@ydbjs/query'
 import { Document } from '@langchain/core/documents'
 import { type RecordManagerInterface, index } from '@langchain/core/indexing'
 import { FakeEmbeddings, SyntheticEmbeddings } from '@langchain/core/utils/testing'
@@ -805,4 +805,36 @@ test('uses the application query pool and leaves it usable after disposal', asyn
 		closed.unsubscribe(onClose)
 	}
 	expect(poolCloses).toBe(1)
+})
+
+test('a SQL tag lends its pool without lending a session or transaction', async ({ signal }) => {
+	await using sql = query(driver)
+	let table = TABLE + '_sql'
+	let name = sql.identifier(table)
+	let embedDocuments = vi.fn(embeddings.embedDocuments.bind(embeddings))
+	let embedQuery = vi.fn(embeddings.embedQuery.bind(embeddings))
+	try {
+		{
+			await using store = new YDBVectorStore({ embedDocuments, embedQuery }, { sql, table })
+			await sql.begin({ signal }, async () => {
+				await expect(
+					store.addDocuments([{ pageContent: 'outside', metadata: {} }], { signal })
+				).rejects.toThrow(/outside SQL callbacks/)
+			})
+			await sql.do({ signal }, async () => {
+				await expect(store.similaritySearch('outside', 1)).rejects.toThrow(
+					/outside SQL callbacks/
+				)
+			})
+			expect(embedDocuments).not.toHaveBeenCalled()
+			expect(embedQuery).not.toHaveBeenCalled()
+			await store.addDocuments([{ pageContent: 'shared', metadata: {} }], {
+				ids: ['one'],
+				signal,
+			})
+		}
+		expect(await sql`SELECT id FROM ${name}`.signal(signal)).toEqual([[{ id: 'one' }]])
+	} finally {
+		await sql`DROP TABLE IF EXISTS ${name}`.signal(AbortSignal.timeout(15_000))
+	}
 })

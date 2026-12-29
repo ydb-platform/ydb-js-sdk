@@ -10,7 +10,7 @@ The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.tea
 - SELECT builders with joins, CTEs, set operators, `WITHOUT`, `FLATTEN`, `SAMPLE`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, windows, and YDB optimizer hints
 - Mutation builders for `insert`, `upsert`, `replace`, `update`, `batchUpdate`, `delete`, `batchDelete`
 - `db.query.*` relational queries through Drizzle relation metadata
-- Direct YQL via `db.execute(sql\`...\`)`and`db.values(...)`
+- Direct YQL through `db.execute()` and `db.values()`
 - `migrate()` with bookkeeping table, optional lock table, and recovery strategy
 - Typed YQL helpers: `numericHash` / `xxHash` / `crc32c` / `crc64`, `currentUtc*`, `random` / `randomNumber` / `randomUuid` with required per-row cache keys, `unwrap`, `maxOf` / `minOf`, `knnCosineDistance` and the rest of the `Knn::*` family
 - YDB-typed errors (`YdbUniqueConstraintViolationError`, `YdbAuthenticationError`, etc.) wrapping Drizzle's `DrizzleQueryError`
@@ -19,7 +19,7 @@ The `@ydbjs/drizzle-adapter` package wires [Drizzle ORM](https://orm.drizzle.tea
 ## Installation
 
 ```sh
-npm install @ydbjs/drizzle-adapter drizzle-orm
+npm install @ydbjs/drizzle-adapter@alpha @ydbjs/core@alpha @ydbjs/query@alpha drizzle-orm@^0.45.2
 ```
 
 Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1` and `drizzle-orm@^0.45.2`.
@@ -35,14 +35,20 @@ Requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1` and `drizzle-orm@^0.45.2`.
   | `@ydbjs/drizzle-adapter/sql`      | YQL expression helpers (hash UDFs, `currentUtc*`, `random*`, `unwrap`, `maxOf`/`minOf`, `Knn::*`, set operators, pragmas, scripts) |
   | `@ydbjs/drizzle-adapter/migrator` | `migrate()` plus `build*Sql` DDL builders and migration types                                                                      |
 
-- **Driver ownership**: `createDrizzle({ connectionString })` owns the driver and closes it with `db.$client.close?.()`. Pass `{ driver }` to share an existing `YdbDriver` with other YDB clients.
-- **Query execution**: all builders go through `YdbSession`, which uses the same driver/pool as `@ydbjs/query` under the hood.
-- **Result records**: mapped rows and nested selection groups use `Object.create(null)`. Selected names such as `__proto__` and `constructor` are ordinary own properties. Use `Object.hasOwn(row, name)` to check field presence; records do not inherit object methods. Custom executor input rows still accept ordinary objects.
+- `drizzle(connectionString, { schema })` or `drizzle({ connectionString, schema })` creates a driver and a session pool. Call `await db.$client.close()` to release both.
+- `drizzle(driver, { schema })` borrows the SDK `Driver`. Call `await db.$client.close()` to release the adapter's pool before closing your driver.
+- `drizzle(client, { schema })` borrows a `QueryClient` from `@ydbjs/query`. Its owner closes the pool and driver. To share the same pool with tagged queries, pass the client to `query(client)` too.
+- The native Drizzle driver reads parameter types and values on each attempt. Changes to a buffer, a typed value, or the parameter array between attempts affect the retried request. To repeat identical inputs, keep those inputs unchanged until the operation finishes. If you call `QueryClient.retrySession()` directly, each attempt uses the parameters your callback supplies to `session.execute()`.
+- `db.transaction(async (tx) => ...)` retries the whole callback when the SDK can replay it. The callback constructs its statements and parameter values again on each attempt. Statements on `tx` and on the same `db` inside the callback use that transaction. To group Drizzle statements in a transaction, use this callback. Starting an independent Drizzle operation inside `sql.do()` or `sql.begin()` on the same pool fails before acquiring a second session.
+- Generated YQL uses the `NULL` literal for JavaScript `null` and binds other parameter values separately from the query text. For a prebuilt query with positional parameters, declare a bare null explicitly, for example `db.execute({ sql: 'DECLARE $p0 AS Null; SELECT $p0 AS value', params: [null] })`.
+- **Result records**: mapped rows and nested selection groups use `Object.create(null)`. Selected names such as `__proto__` and `constructor` are ordinary own properties. Use `Object.hasOwn(row, name)` to check field presence; records do not inherit object methods.
 - **Migrations**: `migrate()` records every applied migration in a YDB table; with `migrationLock` enabled, parallel deploy jobs coordinate through a lock table instead of racing.
 
 ## Usage
 
 ### Quick Start
+
+Schema declarations do not create database tables. Apply migrations before running these queries. See [Migrations](#migrations) below.
 
 ```ts
 import { eq } from 'drizzle-orm'
@@ -65,7 +71,9 @@ let users = ydbTable(
     email: text('email').notNull(),
     createdAt: timestamp('created_at').notNull(),
   },
-  (t) => [primaryKey(t.hash, t.id)]
+  (t) => {
+    return [primaryKey(t.hash, t.id)]
+  }
 )
 
 let db = createDrizzle({
@@ -73,24 +81,26 @@ let db = createDrizzle({
   schema: { users },
 })
 
-await db
-  .insert(users)
-  .values({
-    hash: numericHash(1),
-    id: 1,
-    email: 'ada@example.com',
-    createdAt: currentUtcTimestamp(),
-  })
-  .execute()
+try {
+  await db
+    .insert(users)
+    .values({
+      hash: numericHash(1),
+      id: 1,
+      email: 'ada@example.com',
+      createdAt: currentUtcTimestamp(),
+    })
+    .execute()
 
-let row = await db
-  .select({ id: users.id, email: users.email })
-  .from(users)
-  .where(eq(users.id, 1))
-  .prepare()
-  .get()
-
-await db.$client.close?.()
+  let row = await db
+    .select({ id: users.id, email: users.email })
+    .from(users)
+    .where(eq(users.id, 1))
+    .prepare()
+    .get()
+} finally {
+  await db.$client.close()
+}
 ```
 
 The leading `hash` column is YDB's recommended way to spread writes across tablets. `numericHash(id)` emits `Unwrap(Digest::NumericHash(CAST(id AS Uint64)))` so the cluster computes the shard prefix at insert time; `xxHash(value)` does the same for string keys.
@@ -108,7 +118,9 @@ let articles = ydbTable(
     slug: text('slug').notNull(),
     title: text('title').notNull(),
   },
-  (t) => [primaryKey(t.hash, t.slug)]
+  (t) => {
+    return [primaryKey(t.hash, t.slug)]
+  }
 )
 
 await db.insert(articles).values({
@@ -130,34 +142,13 @@ await db.transaction(
 )
 ```
 
-Transactions are not nestable through the adapter — open one boundary at the top of the unit of work and pass `tx` down. Supported isolations are `serializableReadWrite` and `snapshotReadOnly` (`snapshotReadOnly` is read-only by definition; the adapter rejects mutations under it).
+Start the transaction at the top of the unit of work and pass `tx` to helpers. The native adapter supports `serializableReadWrite` and `snapshotReadOnly`.
 
-#### When to use `idempotent: true`
+#### Transaction retries
 
-`idempotent: true` opts the transaction into the `@ydbjs/retry` policy: on a retryable YDB failure the **entire callback re-runs from scratch**, not just the failed statement. Set it only when re-running the whole callback is safe.
+On a conflict such as `ABORTED`, the SDK can replay the entire callback with a fresh transaction. Keep external side effects such as charging a payment outside that callback.
 
-```ts
-// Safe — only YDB mutations inside the callback
-await db.transaction(
-  async (tx) => {
-    await tx.insert(events).values({/* ... */}).execute()
-  },
-  { isolationLevel: 'serializableReadWrite', idempotent: true }
-)
-```
-
-```ts
-// UNSAFE — the Stripe charge will fire twice on retry
-await db.transaction(
-  async (tx) => {
-    await stripe.charges.create({/* ... */}) // external side effect!
-    await tx.insert(payments).values({/* ... */}).execute()
-  },
-  { idempotent: true } // ← don't do this
-)
-```
-
-When in doubt, leave `idempotent` unset and handle the retryable error in your own code.
+`idempotent` defaults to `false`, including for read-only transactions. Set it to `true` only if replaying the whole callback is safe even when the outcome of the previous attempt is unknown. For example, an upsert of fixed values at a stable primary key can be repeated.
 
 ### YQL Helpers
 
@@ -231,7 +222,7 @@ await migrate(db, {
 
 Use `bytes()` for binary `String`, `text()` for `Utf8`.
 
-Date and time columns and `currentUtc*` helpers return JavaScript `Date` values, including when the underlying Query client returns Temporal objects. Date-only columns use UTC midnight; timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`, and `interval64()` reads SDK results as a `bigint`. A remote executor can also return an `interval64()` as a `number`, which is passed through. When writing `Interval64` microseconds outside the safe integer range, pass a `bigint`.
+Date and time columns and `currentUtc*` helpers return JavaScript `Date` values, including when the underlying Query client returns Temporal objects. Date-only columns use UTC midnight; timestamps truncate fractional milliseconds toward zero. `interval()` returns microseconds as a `number`, and `interval64()` reads SDK results as a `bigint`. When writing `Interval64` microseconds outside the safe integer range, pass a `bigint`.
 
 ## Error Handling
 

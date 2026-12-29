@@ -1,8 +1,8 @@
 import { test } from 'vitest'
 import * as assert from 'node:assert/strict'
 import { sql as yql } from 'drizzle-orm'
-import { drizzle } from '../index.ts'
 import { integer, text, ydbTable } from '../schema.ts'
+import { createDatabase } from './createDrizzle.ts'
 
 let users = ydbTable('users', {
 	id: integer('id').notNull(),
@@ -12,7 +12,7 @@ let users = ydbTable('users', {
 test('forwards executed queries and bound params to the configured logger', async () => {
 	let logs: Array<{ query: string; params: unknown[] }> = []
 
-	let db = drizzle(
+	let db = createDatabase(
 		{
 			async execute(query, params) {
 				return {

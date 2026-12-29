@@ -7,12 +7,12 @@ import { type Type, TypeKind } from './type.js'
 import type { Value } from './value.js'
 import { assertType } from './type-check.js'
 
-export class OptionalType implements Type {
-	readonly itemType: Type
+export class OptionalType<T extends Type = Type> implements Type {
+	readonly itemType: T
 	#type: MessageInitShape<GenMessage<Ydb.Type>>
 	#typeInstance?: Ydb.Type
 
-	constructor(itemType: Type) {
+	constructor(itemType: T) {
 		this.itemType = itemType
 		this.#type = {
 			type: { case: 'optionalType', value: { item: itemType.encode() } },
@@ -32,8 +32,8 @@ export class OptionalType implements Type {
 	}
 }
 
-export class Optional<T extends Type> implements Value<OptionalType> {
-	readonly type: OptionalType
+export class Optional<T extends Type> implements Value<OptionalType<T>> {
+	readonly type: OptionalType<T>
 	readonly item: Value<T> | null
 	#valueInstance?: Ydb.Value
 
@@ -46,7 +46,7 @@ export class Optional<T extends Type> implements Value<OptionalType> {
 
 		this.item = item
 		if (item && itemType) assertType(item.type, itemType, 'Optional item')
-		this.type = new OptionalType((itemType ?? item!.type) as Type)
+		this.type = new OptionalType(itemType ?? item!.type)
 	}
 
 	encode(): Ydb.Value {

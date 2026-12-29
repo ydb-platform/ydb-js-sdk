@@ -1,7 +1,7 @@
-import { expect, test, vi } from 'vitest'
+import { afterAll, expect, onTestFinished, test, vi } from 'vitest'
 import { Float32Vector } from '@ydbjs/value/vector'
 import { abortable } from '@ydbjs/abortable'
-import { Driver, kRegisterLibrary } from '@ydbjs/core'
+import { Driver, DriverCSProtocolError, kRegisterLibrary } from '@ydbjs/core'
 import { YDBDebugLogger } from '@ydbjs/debug'
 import {
 	type OperationOptions,
@@ -15,10 +15,9 @@ import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 import { YDBVectorStoreConfigError, YDBVectorStoreError } from './errors.ts'
 import { YDBSearchStrategy, YDBVectorStore, type YDBVectorStoreConfig } from './vectorstore.ts'
 
-// SessionPool only stashes `driver` in its constructor — it never calls
-// driver methods until a session is acquired. We also need a no-op
-// `kRegisterLibrary` since the store calls it during construction.
-let stubDriver = { [kRegisterLibrary]() {} } as unknown as Driver
+let driver = new Driver('grpc://localhost:1/local', { 'ydb.sdk.enable_discovery': false })
+afterAll(() => driver.close())
+
 let embeddings: EmbeddingsInterface = {
 	embedDocuments: async (docs) => docs.map(() => [0, 0, 0, 0]),
 	embedQuery: async () => [0, 0, 0, 0],
@@ -32,16 +31,22 @@ test('throws YDBVectorStoreConfigError for an empty connectionString', () => {
 	)
 })
 
+test('a malformed endpoint preserves the driver error type', () => {
+	expect(
+		() => new YDBVectorStore(embeddings, { connectionString: 'ftp://localhost/db' })
+	).toThrow(DriverCSProtocolError)
+})
+
 test('requires a connection source', () => {
 	expect(() => {
 		// @ts-expect-error — exercising the runtime guard for the union shape.
 		return new YDBVectorStore(embeddings, {})
-	}).toThrow(/exactly one of queryClient, driver, or connectionString/)
+	}).toThrow(/exactly one.*sql/)
 })
 
-test('treats { driver, connectionString: undefined } as the driver branch', () => {
+test('treats { driver, connectionString: undefined } as the driver branch', async () => {
 	// @ts-expect-error — partial union shape that the runtime should handle.
-	let store = new YDBVectorStore(embeddings, { driver: stubDriver, connectionString: undefined })
+	await using store = new YDBVectorStore(embeddings, { driver, connectionString: undefined })
 
 	expect(store).toBeInstanceOf(YDBVectorStore)
 })
@@ -49,7 +54,7 @@ test('treats { driver, connectionString: undefined } as the driver branch', () =
 test.each(['BogusStrategy', 'constructor', '__proto__'])('rejects strategy %s', (strategy) => {
 	expect(() => {
 		return new YDBVectorStore(embeddings, {
-			driver: stubDriver,
+			driver,
 			// @ts-expect-error — exercising the runtime guard against TS-bypass.
 			strategy,
 		})
@@ -61,7 +66,7 @@ test.each([
 	['batchSize', -1],
 	['batchSize', 1.5],
 ])('throws YDBVectorStoreConfigError for non-positive-integer %s = %s', (field, value) => {
-	let make = () => new YDBVectorStore(embeddings, { driver: stubDriver, [field]: value })
+	let make = () => new YDBVectorStore(embeddings, { driver, [field]: value })
 
 	expect(make).toThrow(YDBVectorStoreConfigError)
 	expect(make).toThrow(new RegExp(`${field} must be a positive integer`))
@@ -84,7 +89,7 @@ test.each([
 	'throws YDBVectorStoreConfigError when indexEnabled with non-positive-integer %s = %s',
 	(field, value) => {
 		let config = {
-			driver: stubDriver,
+			driver,
 			indexEnabled: true,
 			indexVectorDimension: 1536,
 			[field]: value,
@@ -100,9 +105,9 @@ test('YDBVectorStoreConfigError extends YDBVectorStoreError', () => {
 	expect(new YDBVectorStoreConfigError('x')).toBeInstanceOf(YDBVectorStoreError)
 })
 
-test('accepts a valid index-enabled config', () => {
-	let store = new YDBVectorStore(embeddings, {
-		driver: stubDriver,
+test('accepts a valid index-enabled config', async () => {
+	await using store = new YDBVectorStore(embeddings, {
+		driver,
 		indexEnabled: true,
 		indexVectorDimension: 1536,
 		indexConfigLevels: 3,
@@ -114,17 +119,17 @@ test('accepts a valid index-enabled config', () => {
 	expect(store).toBeInstanceOf(YDBVectorStore)
 })
 
-test('accepts a minimal config without index', () => {
-	let store = new YDBVectorStore(embeddings, { driver: stubDriver })
+test('accepts a minimal config without index', async () => {
+	await using store = new YDBVectorStore(embeddings, { driver })
 
 	expect(store).toBeInstanceOf(YDBVectorStore)
 })
 
 // ── static helpers ────────────────────────────────────────────────────────
 
-test('fromExistingTable accepts a config with table name', () => {
-	let store = YDBVectorStore.fromExistingTable(embeddings, {
-		driver: stubDriver,
+test('fromExistingTable accepts a config with table name', async () => {
+	await using store = YDBVectorStore.fromExistingTable(embeddings, {
+		driver,
 		table: 'existing_table',
 	})
 
@@ -132,17 +137,16 @@ test('fromExistingTable accepts a config with table name', () => {
 })
 
 test('rejects conflicting connection sources', async () => {
-	await using queryClient = new QueryClient(stubDriver)
+	await using queryClient = new QueryClient(driver)
 
 	expect(() => {
 		// @ts-expect-error — JavaScript callers can supply both sources.
-		return new YDBVectorStore(embeddings, { queryClient, driver: stubDriver })
+		return new YDBVectorStore(embeddings, { queryClient, driver })
 	}).toThrow(/exactly one/)
 })
 
 test('invalid options fail before the store registers with the driver', () => {
-	let register = vi.fn()
-	let driver = { [kRegisterLibrary]: register } as unknown as Driver
+	using register = vi.spyOn(driver, kRegisterLibrary)
 
 	expect(() => {
 		return new YDBVectorStore(embeddings, { driver, batchSize: 0 })
@@ -270,11 +274,9 @@ test('a cleanup failure does not replace the original population error', async (
 	expect(closeDriver).toHaveBeenCalledTimes(1)
 })
 
-test('every declared strategy is constructable', () => {
-	for (let strategy of Object.values(YDBSearchStrategy)) {
-		let store = new YDBVectorStore(embeddings, { driver: stubDriver, strategy })
-		expect(store).toBeInstanceOf(YDBVectorStore)
-	}
+test.each(Object.values(YDBSearchStrategy))('constructs the %s strategy', async (strategy) => {
+	await using store = new YDBVectorStore(embeddings, { driver, strategy })
+	expect(store).toBeInstanceOf(YDBVectorStore)
 })
 
 function fakeClient(rows: Record<string, unknown>[] = []) {
@@ -289,8 +291,9 @@ function fakeClient(rows: Record<string, unknown>[] = []) {
 			return callback({ execute } as unknown as QueryExecutor)
 		}
 	)
-	let close = vi.fn(async () => {})
-	let client = { driver: stubDriver, retrySession, close } as unknown as QueryClient
+	let client = Object.assign(new QueryClient(driver), { retrySession })
+	onTestFinished(() => client.destroy())
+	let close = vi.spyOn(client, 'close')
 	return { client, execute, retrySession, close }
 }
 
@@ -753,7 +756,7 @@ test('malformed JavaScript vectors fail before schema setup', async () => {
 })
 
 test('a closed query client rejects operations before embedding', async () => {
-	await using client = new QueryClient(stubDriver)
+	await using client = new QueryClient(driver)
 	let embedDocuments = vi.fn(embeddings.embedDocuments)
 	let embedQuery = vi.fn(embeddings.embedQuery)
 	await using store = new YDBVectorStore({ embedDocuments, embedQuery }, { queryClient: client })
@@ -768,7 +771,7 @@ test('a closed query client rejects operations before embedding', async () => {
 })
 
 test('destroying the query client cancels pending embeddings without later writes', async () => {
-	using client = new QueryClient(stubDriver)
+	using client = new QueryClient(driver)
 	using retrySession = vi.spyOn(client, 'retrySession')
 	let embedding = Promise.withResolvers<number[][]>()
 	let started = Promise.withResolvers<void>()
@@ -845,7 +848,7 @@ test('empty embeddings fail before schema setup', async () => {
 })
 
 test('failed factory with a borrowed QueryClient leaves cleanup to its owner', async () => {
-	await using client = new QueryClient(stubDriver)
+	await using client = new QueryClient(driver)
 	using close = vi.spyOn(client, 'close')
 	let failure = new Error('embedding not available')
 	await expect(
@@ -874,7 +877,7 @@ test('a borrowed query client can come from a different installed copy of core',
 })
 
 test('concurrent close calls observe the same pool cleanup failure', async () => {
-	let store = new YDBVectorStore(embeddings, { driver: stubDriver })
+	let store = new YDBVectorStore(embeddings, { driver })
 	let gate = Promise.withResolvers<void>()
 	let failure = new Error('pool cleanup failed')
 	let original = QueryClient.prototype.close

@@ -2,8 +2,11 @@ import { test } from 'vitest'
 import * as assert from 'node:assert/strict'
 import { relations } from 'drizzle-orm'
 import { TransactionRollbackError } from 'drizzle-orm/errors'
+import { QueryClient } from '@ydbjs/query'
+import { startClientServer } from '../../../../packages/query/src/client.fixtures.ts'
 import { type YdbExecuteOptions, drizzle } from '../index.ts'
 import { integer, text, ydbTable } from '../schema.ts'
+import { createDatabase } from './createDrizzle.ts'
 
 let users = ydbTable('users', {
 	id: integer('id').notNull(),
@@ -30,7 +33,7 @@ let schema = {
 	})),
 }
 
-test('commits transactional work through createDrizzle', async () => {
+test('commits transactional work through the session', async () => {
 	let transactionConfigs: unknown[] = []
 	let logs: Array<{ query: string; params: unknown[] }> = []
 	let buildObjectRows = (query: string, values: unknown[]) => {
@@ -49,7 +52,7 @@ test('commits transactional work through createDrizzle', async () => {
 		return { rows: [] }
 	}
 
-	let db = drizzle(
+	let db = createDatabase(
 		{
 			async execute(query, params, _method, options) {
 				return executeInStore(query, params, options)
@@ -104,37 +107,20 @@ test('commits transactional work through createDrizzle', async () => {
 	)
 })
 
-test('rolls back when the transaction callback throws', async () => {
-	let rolledBack = false
-
-	let db = drizzle(
-		{
-			async execute() {
-				return { rows: [] }
-			},
-			async transaction(callback) {
-				try {
-					return await callback({
-						async execute() {
-							return { rows: [] }
-						},
-					})
-				} catch (error) {
-					rolledBack = true
-					throw new Error('Transaction failed.', { cause: error })
-				}
-			},
-		},
-		{ schema }
-	)
+test('propagates an explicit rollback through the native transaction', async (tc) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	let db = drizzle(client, { schema })
 
 	await assert.rejects(
-		async () =>
-			db.transaction(async (tx) => {
+		db.transaction(
+			async (tx) => {
 				tx.rollback()
-			}),
+			},
+			{ signal: tc.signal }
+		),
 		TransactionRollbackError
 	)
-
-	assert.equal(rolledBack, true)
+	assert.equal(server.rollbacks.length, 1)
+	assert.equal(server.commits.length, 0)
 })

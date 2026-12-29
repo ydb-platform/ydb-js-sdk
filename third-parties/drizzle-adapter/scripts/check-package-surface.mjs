@@ -71,7 +71,10 @@ for (let [specifier, expected] of Object.entries(entryExpectations)) {
 }
 
 // Implementation details must not leak from the root entrypoint.
+assert.equal('fromCallback' in publicApi.YdbDriver, false)
+
 let rootInternalLeaks = [
+	'createDatabase',
 	'YdbColumn',
 	'YdbColumnBuilder',
 	'YdbCountBuilder',

@@ -2,16 +2,15 @@ import { Driver } from '@ydbjs/core'
 import { eq, sql } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 
-import { YdbDriver, drizzle } from '../src/index.ts'
+import { QueryClient } from '@ydbjs/query'
+import { drizzle } from '../src/index.ts'
 import { integer, text, ydbTable } from '../src/schema.ts'
 
 test('keeps a matched outer-join row whose first selected field is null', async ({ signal }) => {
 	using driver = new Driver(inject('connectionString'))
 	await driver.ready(signal)
-	let adapter = new YdbDriver(driver)
-	await using client = adapter.client
-	void client
-	let db = drizzle(adapter)
+	await using client = new QueryClient(driver)
+	let db = drizzle(client)
 	let suffix = crypto.randomUUID().replaceAll('-', '')
 	let left = ydbTable('audit_left_' + suffix, { id: integer('id').primaryKey() })
 	let right = ydbTable('audit_right_' + suffix, {

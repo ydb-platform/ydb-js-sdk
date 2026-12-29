@@ -11,9 +11,9 @@ title: Drizzle Adapter — Публичный API
 Корневые runtime-имена:
 
 - `createDrizzle(input, config?)` и `drizzle(input, config?)` создают объект базы данных.
-- `YdbDriver` — исполнитель по умолчанию, использующий `@ydbjs/core` и `@ydbjs/query`.
+- `YdbDriver` — адаптер для `@ydbjs/core` и `@ydbjs/query`.
 - Классы ошибок: `YdbQueryExecutionError` (базовый класс для всех ошибок запросов), `YdbUniqueConstraintViolationError`, `YdbAuthenticationError`, `YdbCancelledQueryError`, `YdbTimeoutQueryError`, `YdbUnavailableQueryError`, `YdbOverloadedQueryError`, `YdbRetryableQueryError`.
-- Экспортируемые типы: `YdbDrizzleDatabase`, `YdbDrizzleOptions`, `YdbExecutor`, `YdbTransactionalExecutor` и конфигурация транзакций.
+- Экспортируемые типы: `YdbDrizzleDatabase`, `YdbDrizzleOptions`, `YdbDrizzleConfig` и конфигурация транзакций.
 
 Внутренние классы — диалект, сессия, транзакция и конкретные builder'ы — намеренно не экспортируются из корня. Стабильная runtime-поверхность — объект базы данных, возвращаемый `createDrizzle()`.
 

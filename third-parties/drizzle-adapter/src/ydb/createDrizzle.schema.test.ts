@@ -1,8 +1,8 @@
 import { test } from 'vitest'
 import * as assert from 'node:assert/strict'
 import { relations } from 'drizzle-orm'
-import { drizzle } from '../index.ts'
 import { integer, text, ydbTable } from '../schema.ts'
+import { createDatabase } from './createDrizzle.ts'
 
 let users = ydbTable('users', {
 	id: integer('id').notNull(),
@@ -29,14 +29,14 @@ let schema = {
 	})),
 }
 
-test('extracts relational schema config from createDrizzle', async () => {
+test('extracts relational schema config from the database configuration', async () => {
 	let executedQueries: string[] = []
 	let buildObjectRows = (query: string, values: unknown[]) => {
 		let aliases = Array.from(query.matchAll(/ as `([^`]+)`/g), (match) => match[1]!)
 		return [Object.fromEntries(aliases.map((alias, index) => [alias, values[index]]))]
 	}
 
-	let db = drizzle(
+	let db = createDatabase(
 		{
 			async execute(query, _params, _method, options) {
 				executedQueries.push(query)
@@ -103,15 +103,19 @@ test('extracts relational schema config from createDrizzle', async () => {
 })
 
 test('findMany and findFirst return null-prototype rows through nested relations', async () => {
-	let db = drizzle(
-		async (query) => {
-			let aliases = Array.from(query.matchAll(/ as `([^`]+)`/g), (match) => match[1]!)
-			let values = query.includes('from `posts`')
-				? [10, 1, 'Friendship lesson']
-				: [1, 'Twilight Sparkle']
-			return {
-				rows: [Object.fromEntries(aliases.map((alias, index) => [alias, values[index]]))],
-			}
+	let db = createDatabase(
+		{
+			execute: async (query) => {
+				let aliases = Array.from(query.matchAll(/ as `([^`]+)`/g), (match) => match[1]!)
+				let values = query.includes('from `posts`')
+					? [10, 1, 'Friendship lesson']
+					: [1, 'Twilight Sparkle']
+				return {
+					rows: [
+						Object.fromEntries(aliases.map((alias, index) => [alias, values[index]])),
+					],
+				}
+			},
 		},
 		{ schema }
 	)

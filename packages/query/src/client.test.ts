@@ -307,6 +307,24 @@ test('a partially consumed callback stream is cancelled before its session can b
 	expect(server.executions[1]!.sessionId).not.toBe(server.executions[0]!.sessionId)
 })
 
+test('only the issuing client recognizes the original transaction even with a shared driver', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using owner = new QueryClient(server.driver)
+	await using other = new QueryClient(server.driver)
+
+	let finished = await owner.retryTransaction({ signal }, async (tx) => {
+		expect(owner.ownsTransaction(tx)).toBe(true)
+		expect(other.ownsTransaction(tx)).toBe(false)
+		expect(owner.ownsTransaction({ ...tx })).toBe(false)
+		return tx
+	})
+
+	expect(owner.ownsTransaction(finished)).toBe(true)
+	await expect(finished.execute('SELECT 1')).rejects.toThrow('attempt has ended')
+})
+
 test('concurrent transactions keep distinct identities and lifecycle hooks', async (tc) => {
 	using server = await startClientServer()
 	await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 2 } })

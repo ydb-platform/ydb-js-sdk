@@ -60,12 +60,12 @@ await migrate(db, {
 import { createDrizzle } from '@ydbjs/drizzle-adapter'
 import { migrate } from '@ydbjs/drizzle-adapter/migrator'
 
-const db = createDrizzle({
+let db = createDrizzle({
   connectionString: process.env['YDB_CONNECTION_STRING']!,
 })
 
 try {
-  await db.$client.ready?.()
+  await db.$client.ready()
   await migrate(db, {
     migrationsFolder: './drizzle',
     migrationLock: {
@@ -80,7 +80,7 @@ try {
     },
   })
 } finally {
-  await db.$client.close?.()
+  await db.$client.close()
 }
 ```
 

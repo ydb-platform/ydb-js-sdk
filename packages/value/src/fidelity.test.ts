@@ -57,6 +57,7 @@ test('retains both UUID halves through binary decode and typed encode', () => {
 
 test('encodes the validated scalar fields independently of their public projections', () => {
 	let int = new Int32(7)
+	// @ts-expect-error JavaScript callers can overwrite a value's public type.
 	int.type = new TextType()
 	int.value = 'seven'
 	int.high128 = 123n
@@ -105,15 +106,19 @@ test('decodes typed empty and nullable containers without inferring their schema
 })
 
 test('rejects incompatible container schemas before encoding', () => {
+	// @ts-expect-error List items must share a type.
 	expect(() => new List(new Int32(1), new Text('two'))).toThrow(/type/i)
+	// @ts-expect-error Dictionary keys must share a type.
 	expect(() => new Dict([new Int32(1), new Text('a')], [new Text('key'), new Text('b')])).toThrow(
 		/type/i
 	)
+	// @ts-expect-error Dictionary values must share a type.
 	expect(() => new Dict([new Int32(1), new Int32(2)], [new Int32(3), new Text('b')])).toThrow(
 		/type/i
 	)
 	let type = new StructType(['x'], [new Int32Type()])
 	expect(() => new Struct({ x: new Text('abc') }, type)).toThrow(/type/i)
+	// @ts-expect-error An explicit Optional type must match its item.
 	expect(() => new Optional(new Text('abc'), new Int32Type())).toThrow(/type/i)
 	expect(() => fromJs([{ x: { a: 1 } }, { x: { b: 2 } }])).toThrow(/type/i)
 	expect(() => fromJs([{ x: null }, { x: 1 }])).toThrow(/type/i)

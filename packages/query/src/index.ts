@@ -13,7 +13,7 @@ import {
 } from './client.js'
 import { Query } from './query.js'
 import type { ResultTypes } from './result.js'
-import { ctx } from './ctx.js'
+import { clients, runInScope, transactions } from './ctx.js'
 import { Fragment, UnsafeString, fragment, identifier, join, unsafe, yql } from './yql.js'
 
 export type QueryOptions = QueryClientOptions
@@ -29,6 +29,7 @@ export type TX = SQL & {
 	nodeId: bigint
 	sessionId: string
 	transactionId: string
+	readonly isolation: Transaction['isolation']
 	onRollback: (fn: (error: unknown, signal?: AbortSignal) => Promise<void> | void) => void
 	onCommit: (fn: (signal?: AbortSignal) => Promise<void> | void) => void
 	onClose: (fn: (committed: boolean, signal?: AbortSignal) => Promise<void> | void) => void
@@ -126,14 +127,20 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 	}
 
 	function transactionSQL(transaction: Transaction): TX {
-		return Object.assign(executorSQL(transaction), {
+		let tx = Object.assign(executorSQL(transaction), {
 			nodeId: transaction.nodeId,
 			sessionId: transaction.sessionId,
 			transactionId: transaction.transactionId,
+			isolation: transaction.isolation,
 			onCommit: transaction.beforeCommit.bind(transaction),
 			onRollback: transaction.onRollback.bind(transaction),
 			onClose: transaction.onClose.bind(transaction),
 		})
+
+		Object.defineProperty(tx, 'isolation', { writable: false, configurable: false })
+		transactions.set(tx, transaction)
+
+		return tx
 	}
 
 	function transact<T>(callback: TransactionContextCallback<T>): TransactionPromise<T>
@@ -156,7 +163,7 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 			let callbackError: unknown
 			let lastTransaction: Transaction | undefined
 			let operation = client.retryTransaction(options, (transaction, signal) =>
-				ctx.run({ client, executor: transaction, signal }, async () => {
+				runInScope(client, transaction, async () => {
 					lastTransaction = transaction
 					callbackFailed = false
 					try {
@@ -196,11 +203,11 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 		let caller = typeof optionsOrCallback === 'function' ? optionsOrCallback : callback
 		if (typeof caller !== 'function') throw new TypeError('do() requires an async callback.')
 		return client.retrySession(options, (executor, signal) =>
-			ctx.run({ client, executor, signal }, () => caller(signal))
+			runInScope(client, executor, () => caller(signal))
 		)
 	}
 
-	return Object.assign(executorSQL(), {
+	let sql = Object.assign(executorSQL(), {
 		close: () => client.close(),
 		destroy: () => client.destroy(),
 		[Symbol.dispose]: () => client.destroy(),
@@ -213,6 +220,8 @@ export function query(source: Driver | QueryClient, clientOptions?: QueryOptions
 		fragment,
 		join,
 	})
+	clients.set(sql, client)
+	return sql
 }
 
 export type { VirtualTimestamp } from './virtual-timestamp.js'

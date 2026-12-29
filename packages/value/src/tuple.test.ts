@@ -1,4 +1,4 @@
-import { test } from 'vitest'
+import { expectTypeOf, test } from 'vitest'
 
 import { Bool, Int32, Text } from './primitive.js'
 import { Tuple } from './tuple.js'
@@ -18,6 +18,7 @@ test('creates empty tuple', async (t) => {
 
 test('creates tuple of heterogeneous items', async (t) => {
 	let tuple = new Tuple(new Int32(1), new Text('a'), new Bool(true))
+	expectTypeOf(tuple.items).items.toEqualTypeOf<Int32 | Text | Bool>()
 
 	t.expect(tuple).toMatchInlineSnapshot(`
 		Tuple {

@@ -29,6 +29,7 @@ import {
 
 import { type QueryParameters, encodeParameters } from './parameters.js'
 import { cancellationError } from './cancellation.js'
+import { AttemptScope } from './ctx.js'
 
 import { type Session, SessionAbortedError } from './session.js'
 import {
@@ -76,8 +77,10 @@ export interface StatementOptions extends Pick<OperationOptions, 'signal' | 'tim
 	onMetadata?: ((metadata: Metadata) => void) | undefined
 }
 
+type TransactionIsolation = (typeof transactionModes)[number]
+
 export interface TransactionOptions extends OperationOptions {
-	isolation?: (typeof transactionModes)[number] | undefined
+	isolation?: TransactionIsolation | undefined
 }
 
 // An async override of QueryClient.retryTransaction returns a plain Promise.
@@ -127,6 +130,8 @@ export interface QueryExecutor {
 
 export interface Transaction extends QueryExecutor {
 	readonly transactionId: string
+	/** The mode selected for BeginTransaction, including the default. */
+	readonly isolation: TransactionIsolation
 	/** Available in onClose if the server confirmed a write in this attempt. */
 	readonly commitTimestamp?: VirtualTimestamp | undefined
 	execute<T extends ResultTypes = ResultTypes>(
@@ -343,7 +348,7 @@ function timeoutSignal(options: OperationOptions): AbortSignal | undefined {
 }
 
 /** Owns one session lease and all query streams started within one callback attempt. */
-class Attempt implements Transaction {
+class Attempt implements QueryExecutor {
 	readonly signal: AbortSignal
 	readonly cancellationSignal: AbortSignal
 	readonly sessionId: string
@@ -402,9 +407,7 @@ class Attempt implements Transaction {
 		this.#commitHooks = undefined
 		return hooks
 	}
-	onCommit(fn: (signal?: AbortSignal) => void | Promise<void>): void {
-		this.beforeCommit(fn)
-	}
+
 	onRollback(fn: (error: unknown, signal?: AbortSignal) => void | Promise<void>): void {
 		this.check()
 		if (typeof fn !== 'function') throw new TypeError('onRollback() requires a callback.')
@@ -554,11 +557,16 @@ function executorScope(attempt: Attempt): QueryExecutor {
 	return executor
 }
 
-function transactionScope(attempt: Attempt, summary: TransactionSummary): Transaction {
+function transactionScope(
+	attempt: Attempt,
+	summary: TransactionSummary,
+	isolation: TransactionIsolation
+): Transaction {
 	let beforeCommit = attempt.beforeCommit.bind(attempt)
 	return Object.freeze({
 		...executorScope(attempt),
 		transactionId: attempt.transactionId,
+		isolation,
 		get commitTimestamp() {
 			return attempt.committed ? summary.commitTimestamp : undefined
 		},
@@ -573,6 +581,7 @@ export class QueryClient implements AsyncDisposable, Disposable {
 	#driver: Driver
 	#pool: SessionPool
 	#destroyed = new AbortController()
+	#transactions = new WeakSet<Transaction>()
 
 	constructor(driver: Driver, options: QueryClientOptions = {}) {
 		if (options === null || typeof options !== 'object' || Array.isArray(options))
@@ -632,6 +641,11 @@ export class QueryClient implements AsyncDisposable, Disposable {
 				Promise.resolve(caller(executorScope(attempt), attempt.signal))
 			)
 		)
+	}
+
+	/** Checks which client issued the transaction, even after its attempt ends. */
+	ownsTransaction(transaction: Transaction): boolean {
+		return this.#transactions.has(transaction)
 	}
 
 	retryTransaction<T>(
@@ -716,9 +730,11 @@ export class QueryClient implements AsyncDisposable, Disposable {
 					let result: T | undefined
 					try {
 						attempt.check()
+						let transaction = transactionScope(attempt, summary, isolation)
+						this.#transactions.add(transaction)
 						result = await abortable(
 							attempt.cancellationSignal,
-							Promise.resolve(caller(transactionScope(attempt, summary), signal))
+							Promise.resolve(caller(transaction, signal))
 						)
 						attempt.assertConsumed()
 						attempt.check()
@@ -885,13 +901,16 @@ export class QueryClient implements AsyncDisposable, Disposable {
 							options.idempotent ?? false
 						)
 						currentAttempt = attempt
+
+						using scope = new AttemptScope(this)
 						try {
 							try {
 								attempt.check()
 								let result = await abortable(
 									this.signal,
-									Promise.resolve(callback(attempt))
+									scope.run(callback, attempt)
 								)
+
 								if (!attempt.committed) attempt.assertConsumed()
 								return result
 							} finally {

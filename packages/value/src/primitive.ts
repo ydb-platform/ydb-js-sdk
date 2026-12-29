@@ -27,13 +27,13 @@ export enum ExtendedPrimitiveTypeId {
 
 export type PrimitiveTypeId = Ydb.Type_PrimitiveTypeId | ExtendedPrimitiveTypeId
 
-export class PrimitiveType implements Type {
-	declare id: PrimitiveTypeId
+export class PrimitiveType<Id extends PrimitiveTypeId = PrimitiveTypeId> implements Type {
+	declare readonly id: Id
 
 	#type: MessageInitShape<GenMessage<Ydb.Type>>
 	#typeInstance?: Ydb.Type
 
-	constructor(typeId: PrimitiveTypeId) {
+	constructor(typeId: Id) {
 		this.#type = { type: { case: 'typeId', value: typeId as Ydb.Type_PrimitiveTypeId } }
 
 		Object.defineProperty(this, 'id', {
@@ -131,8 +131,8 @@ let integerRanges: Partial<Record<PrimitiveTypeId, [number, number] | [bigint, b
 	],
 }
 
-export class Primitive implements Value<PrimitiveType> {
-	type: PrimitiveType
+export class Primitive<T extends PrimitiveType = PrimitiveType> implements Value<T> {
+	type: T
 	value: unknown
 	declare high128?: bigint
 
@@ -142,7 +142,7 @@ export class Primitive implements Value<PrimitiveType> {
 	#wireHigh128?: bigint
 	#valueInstance?: Ydb.Value
 
-	constructor(value: MessageInitShape<GenMessage<Ydb.Value>>, type: PrimitiveType) {
+	constructor(value: MessageInitShape<GenMessage<Ydb.Value>>, type: T) {
 		let field = primitiveFields[type.id]
 		if (!field || value.value?.case !== field) {
 			throw new TypeError(
@@ -202,13 +202,13 @@ export class Primitive implements Value<PrimitiveType> {
 	}
 }
 
-export class BoolType extends PrimitiveType {
+export class BoolType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.BOOL> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.BOOL)
 	}
 }
 
-export class Bool extends Primitive implements Value<BoolType> {
+export class Bool extends Primitive<BoolType> {
 	constructor(value: boolean) {
 		super({ value: { case: 'boolValue', value: value } }, new BoolType())
 	}
@@ -218,193 +218,193 @@ export class Bool extends Primitive implements Value<BoolType> {
 	}
 }
 
-export class Int8Type extends PrimitiveType {
+export class Int8Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.INT8> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.INT8)
 	}
 }
 
-export class Int8 extends Primitive implements Value<Int8Type> {
+export class Int8 extends Primitive<Int8Type> {
 	constructor(value: number) {
 		super({ value: { case: 'int32Value', value: value } }, new Int8Type())
 	}
 }
 
-export class Uint8Type extends PrimitiveType {
+export class Uint8Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.UINT8> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.UINT8)
 	}
 }
 
-export class Uint8 extends Primitive implements Value<Uint8Type> {
+export class Uint8 extends Primitive<Uint8Type> {
 	constructor(value: number) {
 		super({ value: { case: 'uint32Value', value: value } }, new Uint8Type())
 	}
 }
 
-export class Int16Type extends PrimitiveType {
+export class Int16Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.INT16> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.INT16)
 	}
 }
 
-export class Int16 extends Primitive implements Value<Int16Type> {
+export class Int16 extends Primitive<Int16Type> {
 	constructor(value: number) {
 		super({ value: { case: 'int32Value', value: value } }, new Int16Type())
 	}
 }
 
-export class Uint16Type extends PrimitiveType {
+export class Uint16Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.UINT16> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.UINT16)
 	}
 }
 
-export class Uint16 extends Primitive implements Value<Uint16Type> {
+export class Uint16 extends Primitive<Uint16Type> {
 	constructor(value: number) {
 		super({ value: { case: 'uint32Value', value: value } }, new Uint16Type())
 	}
 }
 
-export class Int32Type extends PrimitiveType {
+export class Int32Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.INT32> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.INT32)
 	}
 }
 
-export class Int32 extends Primitive implements Value<Int32Type> {
+export class Int32 extends Primitive<Int32Type> {
 	constructor(value: number) {
 		super({ value: { case: 'int32Value', value: value } }, new Int32Type())
 	}
 }
 
-export class Uint32Type extends PrimitiveType {
+export class Uint32Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.UINT32> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.UINT32)
 	}
 }
 
-export class Uint32 extends Primitive implements Value<Uint32Type> {
+export class Uint32 extends Primitive<Uint32Type> {
 	constructor(value: number) {
 		super({ value: { case: 'uint32Value', value: value } }, new Uint32Type())
 	}
 }
 
-export class Int64Type extends PrimitiveType {
+export class Int64Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.INT64> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.INT64)
 	}
 }
 
-export class Int64 extends Primitive implements Value<Int64Type> {
+export class Int64 extends Primitive<Int64Type> {
 	constructor(value: bigint) {
 		super({ value: { case: 'int64Value', value: value } }, new Int64Type())
 	}
 }
 
-export class Uint64Type extends PrimitiveType {
+export class Uint64Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.UINT64> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.UINT64)
 	}
 }
 
-export class Uint64 extends Primitive implements Value<Uint64Type> {
+export class Uint64 extends Primitive<Uint64Type> {
 	constructor(value: bigint) {
 		super({ value: { case: 'uint64Value', value: value } }, new Uint64Type())
 	}
 }
 
-export class FloatType extends PrimitiveType {
+export class FloatType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.FLOAT> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.FLOAT)
 	}
 }
 
-export class Float extends Primitive implements Value<FloatType> {
+export class Float extends Primitive<FloatType> {
 	constructor(value: number) {
 		super({ value: { case: 'floatValue', value: value } }, new FloatType())
 	}
 }
 
-export class DoubleType extends PrimitiveType {
+export class DoubleType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.DOUBLE> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.DOUBLE)
 	}
 }
 
-export class Double extends Primitive implements Value<DoubleType> {
+export class Double extends Primitive<DoubleType> {
 	constructor(value: number) {
 		super({ value: { case: 'doubleValue', value: value } }, new DoubleType())
 	}
 }
 
-export class BytesType extends PrimitiveType {
+export class BytesType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.STRING> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.STRING)
 	}
 }
 
-export class Bytes extends Primitive implements Value<BytesType> {
+export class Bytes extends Primitive<BytesType> {
 	constructor(value: Uint8Array) {
 		super({ value: { case: 'bytesValue', value: value } }, new BytesType())
 	}
 }
 
-export class TextType extends PrimitiveType {
+export class TextType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.UTF8> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.UTF8)
 	}
 }
 
-export class Text extends Primitive implements Value<TextType> {
+export class Text extends Primitive<TextType> {
 	constructor(value: string) {
 		super({ value: { case: 'textValue', value: value } }, new TextType())
 	}
 }
 
-export class Utf8Type extends PrimitiveType {
+export class Utf8Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.UTF8> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.UTF8)
 	}
 }
 
-export class Utf8 extends Primitive implements Value<Utf8Type> {
+export class Utf8 extends Primitive<Utf8Type> {
 	constructor(value: string) {
 		super({ value: { case: 'textValue', value: value } }, new Utf8Type())
 	}
 }
 
-export class JsonType extends PrimitiveType {
+export class JsonType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.JSON> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.JSON)
 	}
 }
 
-export class Json extends Primitive implements Value<JsonType> {
+export class Json extends Primitive<JsonType> {
 	constructor(value: string) {
 		super({ value: { case: 'textValue', value: value } }, new JsonType())
 	}
 }
 
-export class YsonType extends PrimitiveType {
+export class YsonType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.YSON> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.YSON)
 	}
 }
 
-export class Yson extends Primitive implements Value<YsonType> {
+export class Yson extends Primitive<YsonType> {
 	constructor(value: Uint8Array) {
 		super({ value: { case: 'bytesValue', value: value } }, new YsonType())
 	}
 }
 
-export class UuidType extends PrimitiveType {
+export class UuidType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.UUID> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.UUID)
 	}
 }
 
-export class Uuid extends Primitive implements Value<UuidType> {
+export class Uuid extends Primitive<UuidType> {
 	low128: bigint = 0n
 	override high128: bigint = 0n
 
@@ -422,13 +422,13 @@ export class Uuid extends Primitive implements Value<UuidType> {
 	}
 }
 
-export class DateType extends PrimitiveType {
+export class DateType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.DATE> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.DATE)
 	}
 }
 
-export class Date extends Primitive implements Value<DateType> {
+export class Date extends Primitive<DateType> {
 	constructor(value: DateInput | Temporal.PlainDate | number) {
 		let datesFromEpoch =
 			typeof value === 'number'
@@ -441,13 +441,13 @@ export class Date extends Primitive implements Value<DateType> {
 	}
 }
 
-export class TzDateType extends PrimitiveType {
+export class TzDateType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.TZ_DATE> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.TZ_DATE)
 	}
 }
 
-export class TzDate extends Primitive implements Value<TzDateType> {
+export class TzDate extends Primitive<TzDateType> {
 	constructor(value: Temporal.ZonedDateTime | string) {
 		super(
 			{ value: { case: 'textValue', value: timezoneText(value, 'date', false) } },
@@ -456,13 +456,13 @@ export class TzDate extends Primitive implements Value<TzDateType> {
 	}
 }
 
-export class DatetimeType extends PrimitiveType {
+export class DatetimeType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.DATETIME> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.DATETIME)
 	}
 }
 
-export class Datetime extends Primitive implements Value<DatetimeType> {
+export class Datetime extends Primitive<DatetimeType> {
 	constructor(value: DateInput | Temporal.Instant | number) {
 		let secondsFromEpoch =
 			typeof value === 'number'
@@ -475,13 +475,13 @@ export class Datetime extends Primitive implements Value<DatetimeType> {
 	}
 }
 
-export class TzDatetimeType extends PrimitiveType {
+export class TzDatetimeType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.TZ_DATETIME> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.TZ_DATETIME)
 	}
 }
 
-export class TzDatetime extends Primitive implements Value<TzDatetimeType> {
+export class TzDatetime extends Primitive<TzDatetimeType> {
 	constructor(value: Temporal.ZonedDateTime | string) {
 		super(
 			{ value: { case: 'textValue', value: timezoneText(value, 'datetime', false) } },
@@ -490,13 +490,13 @@ export class TzDatetime extends Primitive implements Value<TzDatetimeType> {
 	}
 }
 
-export class IntervalType extends PrimitiveType {
+export class IntervalType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.INTERVAL> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.INTERVAL)
 	}
 }
 
-export class Interval extends Primitive implements Value<IntervalType> {
+export class Interval extends Primitive<IntervalType> {
 	constructor(value: number | Temporal.Duration) {
 		let microseconds = typeof value === 'number' ? BigInt(value) : durationToMicroseconds(value)
 		super({ value: { case: 'int64Value', value: microseconds } }, new IntervalType())
@@ -504,13 +504,13 @@ export class Interval extends Primitive implements Value<IntervalType> {
 	}
 }
 
-export class TimestampType extends PrimitiveType {
+export class TimestampType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.TIMESTAMP> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.TIMESTAMP)
 	}
 }
 
-export class Timestamp extends Primitive implements Value<TimestampType> {
+export class Timestamp extends Primitive<TimestampType> {
 	constructor(value: DateInput | Temporal.Instant | bigint) {
 		let microSecondsFromEpoch =
 			typeof value === 'bigint'
@@ -523,13 +523,13 @@ export class Timestamp extends Primitive implements Value<TimestampType> {
 	}
 }
 
-export class TzTimestampType extends PrimitiveType {
+export class TzTimestampType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.TZ_TIMESTAMP> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.TZ_TIMESTAMP)
 	}
 }
 
-export class TzTimestamp extends Primitive implements Value<TzTimestampType> {
+export class TzTimestamp extends Primitive<TzTimestampType> {
 	constructor(value: Temporal.ZonedDateTime | string) {
 		super(
 			{ value: { case: 'textValue', value: timezoneText(value, 'timestamp', false) } },
@@ -538,25 +538,25 @@ export class TzTimestamp extends Primitive implements Value<TzTimestampType> {
 	}
 }
 
-export class JsonDocumentType extends PrimitiveType {
+export class JsonDocumentType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.JSON_DOCUMENT> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.JSON_DOCUMENT)
 	}
 }
 
-export class JsonDocument extends Primitive implements Value<JsonDocumentType> {
+export class JsonDocument extends Primitive<JsonDocumentType> {
 	constructor(value: string) {
 		super({ value: { case: 'textValue', value: value } }, new JsonDocumentType())
 	}
 }
 
-export class Date32Type extends PrimitiveType {
+export class Date32Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.DATE32> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.DATE32)
 	}
 }
 
-export class Date32 extends Primitive implements Value<Date32Type> {
+export class Date32 extends Primitive<Date32Type> {
 	constructor(value: DateInput | Temporal.PlainDate | number) {
 		let days =
 			typeof value === 'number'
@@ -568,13 +568,13 @@ export class Date32 extends Primitive implements Value<Date32Type> {
 	}
 }
 
-export class Datetime64Type extends PrimitiveType {
+export class Datetime64Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.DATETIME64> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.DATETIME64)
 	}
 }
 
-export class Datetime64 extends Primitive implements Value<Datetime64Type> {
+export class Datetime64 extends Primitive<Datetime64Type> {
 	constructor(value: DateInput | Temporal.Instant | bigint) {
 		let seconds =
 			typeof value === 'bigint'
@@ -586,13 +586,13 @@ export class Datetime64 extends Primitive implements Value<Datetime64Type> {
 	}
 }
 
-export class Timestamp64Type extends PrimitiveType {
+export class Timestamp64Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.TIMESTAMP64> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.TIMESTAMP64)
 	}
 }
 
-export class Timestamp64 extends Primitive implements Value<Timestamp64Type> {
+export class Timestamp64 extends Primitive<Timestamp64Type> {
 	constructor(value: DateInput | Temporal.Instant | bigint) {
 		let microseconds =
 			typeof value === 'bigint'
@@ -604,13 +604,13 @@ export class Timestamp64 extends Primitive implements Value<Timestamp64Type> {
 	}
 }
 
-export class Interval64Type extends PrimitiveType {
+export class Interval64Type extends PrimitiveType<Ydb.Type_PrimitiveTypeId.INTERVAL64> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.INTERVAL64)
 	}
 }
 
-export class Interval64 extends Primitive implements Value<Interval64Type> {
+export class Interval64 extends Primitive<Interval64Type> {
 	constructor(value: bigint | number | Temporal.Duration) {
 		if (typeof value === 'number' && !Number.isSafeInteger(value))
 			throw new RangeError('Interval64 number is outside the exact integer range; use bigint')
@@ -624,25 +624,25 @@ export class Interval64 extends Primitive implements Value<Interval64Type> {
 	}
 }
 
-export class DyNumberType extends PrimitiveType {
+export class DyNumberType extends PrimitiveType<Ydb.Type_PrimitiveTypeId.DYNUMBER> {
 	constructor() {
 		super(Ydb.Type_PrimitiveTypeId.DYNUMBER)
 	}
 }
 
-export class DyNumber extends Primitive implements Value<DyNumberType> {
+export class DyNumber extends Primitive<DyNumberType> {
 	constructor(value: string) {
 		super({ value: { case: 'textValue', value } }, new DyNumberType())
 	}
 }
 
-export class TzDate32Type extends PrimitiveType {
+export class TzDate32Type extends PrimitiveType<ExtendedPrimitiveTypeId.TZ_DATE32> {
 	constructor() {
 		super(ExtendedPrimitiveTypeId.TZ_DATE32)
 	}
 }
 
-export class TzDate32 extends Primitive implements Value<TzDate32Type> {
+export class TzDate32 extends Primitive<TzDate32Type> {
 	constructor(value: Temporal.ZonedDateTime | string) {
 		super(
 			{ value: { case: 'textValue', value: timezoneText(value, 'date', true) } },
@@ -651,13 +651,13 @@ export class TzDate32 extends Primitive implements Value<TzDate32Type> {
 	}
 }
 
-export class TzDatetime64Type extends PrimitiveType {
+export class TzDatetime64Type extends PrimitiveType<ExtendedPrimitiveTypeId.TZ_DATETIME64> {
 	constructor() {
 		super(ExtendedPrimitiveTypeId.TZ_DATETIME64)
 	}
 }
 
-export class TzDatetime64 extends Primitive implements Value<TzDatetime64Type> {
+export class TzDatetime64 extends Primitive<TzDatetime64Type> {
 	constructor(value: Temporal.ZonedDateTime | string) {
 		super(
 			{ value: { case: 'textValue', value: timezoneText(value, 'datetime', true) } },
@@ -666,13 +666,13 @@ export class TzDatetime64 extends Primitive implements Value<TzDatetime64Type> {
 	}
 }
 
-export class TzTimestamp64Type extends PrimitiveType {
+export class TzTimestamp64Type extends PrimitiveType<ExtendedPrimitiveTypeId.TZ_TIMESTAMP64> {
 	constructor() {
 		super(ExtendedPrimitiveTypeId.TZ_TIMESTAMP64)
 	}
 }
 
-export class TzTimestamp64 extends Primitive implements Value<TzTimestamp64Type> {
+export class TzTimestamp64 extends Primitive<TzTimestamp64Type> {
 	constructor(value: Temporal.ZonedDateTime | string) {
 		super(
 			{ value: { case: 'textValue', value: timezoneText(value, 'timestamp', true) } },
