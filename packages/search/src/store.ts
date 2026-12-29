@@ -259,7 +259,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 	create(signal?: AbortSignal) {
 		return this.#operations.run(signal, async (operation) => {
 			await this.#store.rows.create(operation)
-			await this.#store.rows.createIndex('lexical', operation)
+			await this.#store.rows.indexes.lexical.create(operation)
 		})
 	}
 
@@ -273,7 +273,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 				throw new TypeError('A vector index requires an embedding model')
 			}
 
-			await this.#store.rows.createIndex('semantic', operation)
+			await this.#store.rows.indexes.semantic.create(operation)
 		})
 	}
 
@@ -523,14 +523,14 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 
 			if (mode === 'fulltext') {
 				let query = { text, limit, fields }
-				let reader: {
-					fulltext(
+				let lexical: {
+					search(
 						input: typeof query,
 						signal: AbortSignal
 					): Promise<Parameters<typeof passage>[0][]>
-				} = store.rows
+				} = store.rows.indexes.lexical
 
-				let hits = await reader.fulltext(query, operation)
+				let hits = await lexical.search(query, operation)
 
 				return hits.map(passage)
 			}
@@ -547,7 +547,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 			}
 
 			if (mode === 'ann') {
-				return (await rows.ann(query, operation)).map(passage)
+				return (await rows.indexes.semantic.search(query, operation)).map(passage)
 			}
 
 			return (

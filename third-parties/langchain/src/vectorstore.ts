@@ -889,7 +889,7 @@ export class YDBVectorStore extends VectorStore {
 			await this.#ensureTable(operation)
 			let rows = this.#search.vectors(this.#dimension)
 			await this.#search.validate(rows, operation.signal)
-			await rows.createIndex('semantic', operation.signal)
+			await rows.indexes.semantic.create(operation.signal)
 		})
 	}
 
@@ -897,7 +897,7 @@ export class YDBVectorStore extends VectorStore {
 	async createFullTextIndex(options: Abortable = {}): Promise<void> {
 		return this.#run(options, async (operation) => {
 			await this.#ensureTable(operation)
-			await this.#search.text.createIndex('lexical', operation.signal)
+			await this.#search.text.indexes.lexical.create(operation.signal)
 		})
 	}
 
