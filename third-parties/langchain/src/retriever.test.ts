@@ -22,6 +22,7 @@ test('a read-only retriever binds its fixed filter outside LangChain constructor
 		},
 	})
 
+	mockTables(server)
 	let events: string[] = []
 	let filter = { tenant: 'viewer' }
 
@@ -95,6 +96,7 @@ test('one malformed stored document rejects the entire retrieval', async ({ sign
 		},
 	})
 
+	mockTables(server)
 	await using reader = new YDBRetriever({ driver: server.driver, table, mode: 'fulltext' })
 	await expect(reader.invoke('backup', { signal })).rejects.toThrow(/invalid LangChain document/i)
 })

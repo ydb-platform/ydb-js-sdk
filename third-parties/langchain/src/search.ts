@@ -244,7 +244,7 @@ function vectorRows(client: QueryClient, config: Layout, dimensions: number) {
 export class DocumentSearch implements AsyncDisposable {
 	#client: QueryClient
 	#layout: Layout
-	#text?: ReturnType<typeof textRows>
+	#text: ReturnType<typeof textRows> | undefined
 	#vectors: ReturnType<typeof vectorRows> | undefined
 
 	constructor(client: QueryClient, config: Layout) {
@@ -253,6 +253,9 @@ export class DocumentSearch implements AsyncDisposable {
 	}
 
 	reset() {
+		this.#text?.[Symbol.dispose]()
+		this.#text = undefined
+
 		this.#vectors?.[Symbol.dispose]()
 		this.#vectors = undefined
 	}

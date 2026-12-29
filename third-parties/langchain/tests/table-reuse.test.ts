@@ -33,6 +33,41 @@ test.for(['before first use', 'after first use'] as const)(
 	}
 )
 
+test('delete rechecks the mapped key after dropping and reopening a table', async ({ signal }) => {
+	using driver = new Driver(inject('connectionString'))
+	await using sql = query(driver)
+
+	let table = 'lc_key_' + randomUUID().replaceAll('-', '')
+	let name = sql.identifier(table)
+	await using store = new YDBVectorStore(new FakeEmbeddings(), {
+		sql,
+		table,
+		columnMap: { id: 'documentId' },
+	})
+
+	try {
+		let doc = { id: '42', pageContent: 'example', metadata: {} }
+		await store.addVectors([[1, 0]], [doc], { signal })
+		await store.delete({ ids: ['42'], signal })
+		await store.drop({ signal })
+
+		await sql`CREATE TABLE ${name} (
+			tenant Utf8 NOT NULL,
+			documentId Utf8 NOT NULL,
+			PRIMARY KEY (tenant, documentId)
+		)`.signal(signal)
+		await sql`UPSERT INTO ${name} (tenant, documentId)
+			VALUES ('A', '42'), ('B', '42')`.signal(signal)
+
+		await expect(store.delete({ ids: ['42'], signal })).rejects.toThrow(/primary key/i)
+
+		let [rows] = await sql`SELECT tenant FROM ${name} ORDER BY tenant`.signal(signal)
+		expect(rows).toEqual([{ tenant: 'A' }, { tenant: 'B' }])
+	} finally {
+		await sql`DROP TABLE IF EXISTS ${name}`.signal(AbortSignal.timeout(15_000))
+	}
+})
+
 test('a failed CREATE after an explicit drop does not remove another writer’s table', async ({
 	signal,
 }) => {

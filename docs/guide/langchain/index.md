@@ -217,7 +217,7 @@ With an index, ingestion and query vectors must match `indexVectorDimension`.
 
 New tables store the vector format and dimension from the first batch in YDB table attributes.
 To distinguish models of equal dimension, set `embeddingModel` to a stable model ID including its revision when creating the table. Supply the same ID when reopening the store or using a vector mode in `YDBRetriever`.
-The first vector operation checks the layout using `DescribeTable` and requires permission to read the schema.
+Search, writes and deletion by ID require permission to read the schema. The adapter checks the mapped single-column primary key with `DescribeTable` and verifies the vector layout for vector operations.
 For an external table without the vector attribute, omit `embeddingModel`. The adapter can verify dimensions from a vector index, but only a matching attribute can verify the model ID.
 Reopen the adapter if another process replaces the table.
 

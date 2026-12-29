@@ -255,7 +255,7 @@ test('LangChain incremental indexing can clean up more than 4096 old chunks from
 	} as const
 	let previous = Array.from(
 		{ length: 4097 },
-		(unused, i) => new Document({ pageContent: 'chunk ' + i, metadata: { source: 'manual' } })
+		(_unused, i) => new Document({ pageContent: 'chunk ' + i, metadata: { source: 'manual' } })
 	)
 	previous.push(new Document({ pageContent: 'unchanged', metadata: { source: 'other' } }))
 

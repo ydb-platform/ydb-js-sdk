@@ -17,7 +17,7 @@ import {
 import { RunnableLambda, RunnableSequence } from '@langchain/core/runnables'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
 
-import { VectorLayout } from '../../../packages/search/src/storage.ts'
+import { TableLayout } from '../../../packages/search/src/storage.ts'
 import { mockTables } from '../../../packages/search/src/table.fixtures.ts'
 import { startClientServer, statusPart } from '../../../packages/query/src/client.fixtures.ts'
 import { YDBVectorStoreConfigError, YDBVectorStoreError } from './errors.ts'
@@ -364,10 +364,12 @@ function fakeClient(rows: unknown[][] = []) {
 
 	// Hold the schema operation independently of the DML sent to the fake session.
 	let create = vi.spyOn(SearchCollection.prototype, 'create').mockResolvedValue()
-	let validate = vi.spyOn(VectorLayout.prototype, 'check').mockResolvedValue(true)
+	let validate = vi.spyOn(TableLayout.prototype, 'check').mockResolvedValue(true)
+	let key = vi.spyOn(TableLayout.prototype, 'checkKey').mockResolvedValue()
 	onTestFinished(() => {
 		create.mockRestore()
 		validate.mockRestore()
+		key.mockRestore()
 	})
 
 	return { client, execute, retrySession, close, session, create, validate }
@@ -1192,6 +1194,7 @@ test('a failed delete batch rolls back all previous chunks in that cleanup call'
 			yield statusPart(ids.length === 1 ? Status.BAD_REQUEST : Status.SUCCESS)
 		},
 	})
+	mockTables(server)
 	await using store = YDBVectorStore.fromExistingTable(embeddings, {
 		driver: server.driver,
 		table: 'docs',

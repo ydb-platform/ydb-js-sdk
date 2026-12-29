@@ -7,7 +7,7 @@ import { SearchCollection } from '@ydbjs/search'
 import { QueryClient } from '@ydbjs/query'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
-import { VectorLayout } from '../../../packages/search/src/storage.ts'
+import { TableLayout } from '../../../packages/search/src/storage.ts'
 import { YDBVectorStore } from './index.ts'
 
 type Statement = 'DROP' | 'CREATE' | 'UPSERT'
@@ -35,7 +35,7 @@ function fixture(execute: (statement: Statement) => void | Promise<void>) {
 		calls.push('CREATE')
 		await execute('CREATE')
 	})
-	let validate = vi.spyOn(VectorLayout.prototype, 'check').mockResolvedValue(true)
+	let validate = vi.spyOn(TableLayout.prototype, 'check').mockResolvedValue(true)
 	onTestFinished(() => {
 		create.mockRestore()
 		validate.mockRestore()
