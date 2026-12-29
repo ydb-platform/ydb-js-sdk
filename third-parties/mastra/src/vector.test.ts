@@ -319,6 +319,22 @@ test('incomplete or foreign ownership prevents destructive operations', async ({
 	expect(f.dropped).toBe(0)
 })
 
+test('a managed table with a changed primary key rejects ID-only mutations', async ({ signal }) => {
+	using f = await fixture()
+	await using store = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	await store.createIndex({ ...layout, signal })
+
+	f.table.primaryKey = ['meta_language', 'id']
+	let target = { indexName: 'docs', id: 'a', signal }
+
+	await expect(
+		store.updateVector({ ...target, update: { metadata: { language: 'en' } } })
+	).rejects.toThrow(/primary key/i)
+	await expect(store.deleteVector(target)).rejects.toThrow(/primary key/i)
+
+	expect(f.server.executions).toHaveLength(0)
+})
+
 test('input, dimensions, filter budgets and IDs are checked before DML', async ({ signal }) => {
 	using f = await fixture()
 	await using sql = query(f.server.driver)
