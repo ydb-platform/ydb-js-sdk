@@ -4,5 +4,5 @@
 		"emitDeclarationOnly": true,
 		"outDir": "../dist/type-tests"
 	},
-	"include": ["contracts.ts", "ranking.ts"]
+	"include": ["contracts.ts", "keys.ts", "ranking.ts"]
 }

@@ -1,4 +1,4 @@
-import { type Fragment, fragment, join } from '@ydbjs/query'
+import { type Fragment, fragment, identifier, join } from '@ydbjs/query'
 import { Double, Uint64 } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -31,7 +31,12 @@ export function diversify(schema: Schema, selection: Selection) {
 
 	let poolSize = new Uint64(BigInt(fetchK))
 	let weight = new Double(lambda)
-	let key = schema.column('id')
+
+	// YQL compares tuples in declaration order, including for MMR ties.
+	let columns = schema.columnList(schema.primaryKey)
+	let composite = schema.primaryKey.length > 1
+	let key = composite ? fragment`AsTuple(${columns})` : columns
+
 	let embedding = schema.column(field)
 	let norm = fragment`Knn::InnerProductSimilarity($hit.v, $hit.v)`
 	let valid =
@@ -39,7 +44,20 @@ export function diversify(schema: Schema, selection: Selection) {
 			? fragment`${norm} BETWEEN ${new Double(minCosineSquaredNorm)} AND ${new Double(maxCosineSquaredNorm)}`
 			: fragment`${norm} > 0`
 
-	let projection = [fragment`m.hit.k AS ${key}`]
+	let projection: Fragment[] = []
+	let matches: Fragment[] = []
+
+	for (let [i, name] of schema.primaryKey.entries()) {
+		let column = schema.column(name)
+		let member = composite ? fragment`m.hit.k.${identifier(String(i))}` : fragment`m.hit.k`
+
+		projection.push(fragment`${member} AS ${column}`)
+
+		if (names.length) {
+			matches.push(fragment`t.${column} = ${member}`)
+		}
+	}
+
 	if (score) {
 		projection.push(fragment`m.hit.s AS ${schema.scoreAlias}`)
 	}
@@ -48,8 +66,8 @@ export function diversify(schema: Schema, selection: Selection) {
 		projection.push(fragment`t.${schema.column(name)}`)
 	}
 
-	let lookup = names.length
-		? fragment` INNER JOIN ${schema.tableId} AS t ON t.${key} = m.hit.k`
+	let lookup = matches.length
+		? fragment` INNER JOIN ${schema.tableId} AS t ON ${join(matches, ' AND ')}`
 		: fragment``
 
 	// Keep the index-specific ORDER BY and LIMIT together. Only the winners need the
@@ -57,7 +75,7 @@ export function diversify(schema: Schema, selection: Selection) {
 	return fragment`$weight = ${weight};
 $limit = ${limit};
 $top = (
-    SELECT ${key}, ${embedding}${score ? fragment`, ${score} AS ${schema.scoreAlias}` : fragment``}
+    SELECT ${columns}, ${embedding}${score ? fragment`, ${score} AS ${schema.scoreAlias}` : fragment``}
     ${source} LIMIT ${poolSize}
 );
 

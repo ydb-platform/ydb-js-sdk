@@ -9,9 +9,7 @@ import { expect, inject, test } from 'vitest'
 
 import { createYDBSearchTool } from '../src/index.ts'
 
-test('the tool searches only the authorized rows and returns selected fields', async ({
-	signal,
-}) => {
+test('the tool scopes a composite key to the authorized workspace', async ({ signal }) => {
 	using driver = new Driver(inject('connectionString'))
 	await driver.ready(signal)
 	await using sql = query(driver)
@@ -19,10 +17,11 @@ test('the tool searches only the authorized rows and returns selected fields', a
 	let table = 'mastra_guides_' + crypto.randomUUID().replaceAll('-', '')
 	await using guides = new SearchCollection(sql, {
 		table,
-		id: new Utf8Type(),
+		primaryKey: ['workspace', 'guideId'],
 		fields: {
-			body: new Utf8Type(),
 			workspace: new Utf8Type(),
+			guideId: new Utf8Type(),
+			body: new Utf8Type(),
 			embedding: { vector: Float32Vector, dimensions: 2 },
 		},
 	})
@@ -32,8 +31,8 @@ test('the tool searches only the authorized rows and returns selected fields', a
 	try {
 		await guides.upsert(
 			[
-				{ id: 'other', workspace: 'private', body: 'Internal', embedding: [1, 0] },
-				{ id: 'a', workspace: 'public', body: 'Guide', embedding: [0, 1] },
+				{ guideId: 'a', workspace: 'private', body: 'Internal', embedding: [1, 0] },
+				{ guideId: 'a', workspace: 'public', body: 'Guide', embedding: [0, 1] },
 			],
 			signal
 		)
@@ -56,7 +55,7 @@ test('the tool searches only the authorized rows and returns selected fields', a
 					operation
 				)
 			},
-			passage: ({ id, fields }) => ({ id, text: fields.body }),
+			passage: ({ id, fields }) => ({ id: id.guideId, text: fields.body }),
 		})
 
 		let execute = tool.execute!
@@ -64,7 +63,11 @@ test('the tool searches only the authorized rows and returns selected fields', a
 			{ id: 'a', text: 'Guide' },
 		])
 
-		await guides.patch('a', { body: 'New guide' }, signal)
+		await guides.patch({ workspace: 'public', guideId: 'a' }, { body: 'New guide' }, signal)
+
+		let [other] = await guides.get([{ workspace: 'private', guideId: 'a' }], signal)
+		expect(other?.body).toBe('Internal')
+
 		expect(await execute({ text: 'guide' }, { abortSignal: signal })).toEqual([
 			{ id: 'a', text: 'New guide' },
 		])

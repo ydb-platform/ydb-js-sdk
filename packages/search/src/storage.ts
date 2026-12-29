@@ -62,10 +62,15 @@ export function describeTable(
 }
 
 export function checkPrimaryKey(schema: Schema, table: DescribeTableResult) {
-	let key = schema.columnName('id')
+	let primaryKey = schema.primaryKey.map((field) => schema.columnName(field))
 
-	if (table.primaryKey.length !== 1 || table.primaryKey[0] !== key) {
-		throw new Error(`Table "${schema.table}" must have ${key} as its only primary key column.`)
+	if (
+		table.primaryKey.length !== primaryKey.length ||
+		primaryKey.some((name, i) => table.primaryKey[i] !== name)
+	) {
+		throw new Error(
+			`Table "${schema.table}" requires primary key (${primaryKey.join(', ')}), found (${table.primaryKey.join(', ')}).`
+		)
 	}
 }
 
@@ -229,7 +234,7 @@ export async function createVectorTable(
 				path,
 				columns,
 				sessionId: session.sessionId,
-				primaryKey: [schema.columnName('id')],
+				primaryKey: schema.primaryKey.map((field) => schema.columnName(field)),
 				attributes: { [marker]: value },
 				operationParams,
 			},

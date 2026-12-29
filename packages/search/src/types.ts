@@ -14,6 +14,7 @@ import type {
 import type { BitVector, Float32Vector, Int8Vector, Uint8Vector } from '@ydbjs/value/vector'
 
 export type Key = Utf8Type | Uint64Type | Int64Type | Uint32Type | Int32Type
+export type KeySpec = Key | readonly string[]
 export type Scalar = Key | BoolType | DoubleType | JsonType
 
 type Codec = typeof Float32Vector | typeof Int8Vector | typeof Uint8Vector | typeof BitVector
@@ -54,14 +55,26 @@ type Filterable = Exclude<Scalar, JsonType>
 type FilterKey<F> = Names<F, Filterable | OptionalType<Filterable>>
 type IndexKeys<F> = Names<F, Key | BoolType>
 
-type ColumnNames<F> = Partial<Record<'id' | (keyof F & string), string>>
+type ColumnNames<K, F> = Partial<Record<keyof Columns<K, F> & string, string>>
 
-export type Definition<K extends Key, F extends Fields, I extends Indexes> = {
+type Distinct<K extends readonly string[]> = K extends readonly [
+	infer First,
+	...infer Rest extends string[],
+]
+	? First extends Rest[number]
+		? never
+		: Distinct<Rest>
+	: unknown
+
+type KeyDeclaration<K> = K extends Key
+	? { id: K; primaryKey?: never }
+	: { primaryKey: K; id?: never }
+
+export type Definition<K extends KeySpec, F extends Fields, I extends Indexes> = {
 	table: string
-	id: K
-	fields: F & { id?: never }
+	fields: F
 	/** Physical column names for the logical key and fields. Unmapped names stay unchanged. */
-	columns?: ColumnNames<NoInfer<F>>
+	columns?: ColumnNames<NoInfer<K>, NoInfer<F>>
 	indexes?: I & {
 		[N in keyof I]: {
 			field: I[N] extends { kind: 'vector' }
@@ -70,19 +83,23 @@ export type Definition<K extends Key, F extends Fields, I extends Indexes> = {
 			prefix?: readonly Exclude<IndexKeys<F>, I[N]['field']>[]
 		}
 	}
-} & ([keyof I] extends [never] ? {} : { indexes: NoInfer<I> })
+} & (
+	| { id: K & Key; primaryKey?: never; fields: { id?: never } }
+	| { primaryKey: K & readonly [Names<F, Key>, ...Names<F, Key>[]]; id?: never }
+) &
+	(K extends readonly string[] ? Distinct<K> : unknown) &
+	([keyof I] extends [never] ? {} : { indexes: NoInfer<I> })
 
 type FrozenIndex<T> = {
 	readonly [P in keyof T]: T[P] extends readonly string[] ? Readonly<T[P]> : T[P]
 }
 
-export type CollectionDefinition<K extends Key, F extends Fields, I extends Indexes = {}> = {
+export type CollectionDefinition<K extends KeySpec, F extends Fields, I extends Indexes = {}> = {
 	readonly table: string
-	readonly id: K
-	readonly columns?: Readonly<ColumnNames<F>>
+	readonly columns?: Readonly<ColumnNames<K, F>>
 	readonly fields: { readonly [P in keyof F]: F[P] extends VectorField ? Readonly<F[P]> : F[P] }
 	readonly indexes: { readonly [P in keyof I]: FrozenIndex<I[P]> }
-}
+} & Readonly<KeyDeclaration<K>>
 
 export type JsonData =
 	| null
@@ -120,8 +137,24 @@ export type Input<T> = T extends VectorField
 			? Native<T> | Primitive<T>
 			: never
 
-export type RecordInput<K, F> = { id: Input<K> } & { [P in keyof F]: Input<F[P]> }
-export type Row<K, F> = { id: Native<K> } & { [P in keyof F]: Native<F[P]> }
+export type Columns<K, F> = K extends readonly string[] ? F : F & { id: K }
+export type KeyNames<K> = K extends readonly string[] ? K[number] : 'id'
+export type ResultFields<K, F> = K extends readonly string[] ? Omit<F, K[number]> : F
+
+export type Row<K, F> = { [P in keyof Columns<K, F>]: Native<Columns<K, F>[P]> }
+export type RecordInput<K, F> = { [P in keyof Columns<K, F>]: Input<Columns<K, F>[P]> }
+
+export type KeyFields<K, F> = Pick<Row<K, F>, KeyNames<K> & keyof Row<K, F>>
+export type KeyInput<K, F> = K extends readonly [infer P extends keyof F]
+	? Input<F[P]>
+	: K extends readonly string[]
+		? { [P in K[number] & keyof F]: Input<F[P]> }
+		: Input<K>
+export type KeyValue<K, F> = K extends readonly [infer P extends keyof F]
+	? Native<F[P]>
+	: K extends readonly string[]
+		? KeyFields<K, F>
+		: Native<K>
 
 type Predicate<T> =
 	| T
@@ -155,7 +188,9 @@ export type Filter<F> = {
 }
 
 export type NonEmpty<T> = { [P in keyof T]-?: Required<Pick<T, P>> & Partial<Omit<T, P>> }[keyof T]
-export type Patch<F> = NonEmpty<{ [P in keyof F]: Input<F[P]> }> & { id?: never }
+export type Patch<F, K = Key> = NonEmpty<{
+	[P in Exclude<keyof F, KeyNames<K>>]: Input<F[P]>
+}> & { [P in KeyNames<K>]?: never }
 export type Group<F> = NonEmpty<{ [P in IndexKeys<F>]: Input<F[P]> }> & {
 	[P in Exclude<keyof F, IndexKeys<F>>]?: never
 }
@@ -181,8 +216,8 @@ export type SelectedFields<F, S> = S extends readonly string[]
 	: { [P in Exclude<keyof F, Names<F, VectorField>>]: Native<F[P]> }
 
 export type Hit<K, F, S> = {
-	id: Native<K>
-	fields: SelectedFields<F, S>
+	id: KeyValue<K, F>
+	fields: SelectedFields<ResultFields<K, F>, S>
 }
 
 export type ScoredHit<K, F, S> = Hit<K, F, S> & { score: number }
@@ -199,7 +234,7 @@ export type Knn<K, F, S> = {
 		field: P
 		vector: Input<F[P]>
 		mmr?: Mmr
-		filter?: Filter<F & { id: K }>
+		filter?: Filter<Columns<K, F>>
 	} & Metric &
 		Options<S>
 }[Names<F, VectorField>]

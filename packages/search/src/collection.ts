@@ -11,16 +11,25 @@ import {
 	fragment,
 } from '@ydbjs/query'
 import { compileFragment, inQueryScope, queryClientOf, transactionOf } from '@ydbjs/query/interop'
-import { List, ListType } from '@ydbjs/value/list'
 
 import pkg from '../package.json' with { type: 'json' }
 import { filter } from './filter.js'
+import {
+	type EncodedKey,
+	deleteStatement,
+	encodeKey,
+	keyCondition,
+	keyToken,
+	resultKey,
+	resultToken,
+} from './keys.js'
 import { groupWrite, patchStatement } from './records.js'
 import { Schema, options, positive } from './schema.js'
 import { ann, fulltext, hybrid, knn } from './search.js'
 import type {
 	Ann,
 	CollectionDefinition,
+	Columns,
 	Definition,
 	Fields,
 	Filter,
@@ -29,13 +38,15 @@ import type {
 	Hit,
 	Hybrid,
 	Indexes,
-	Input,
-	Key,
+	KeyFields,
+	KeyInput,
+	KeySpec,
 	Knn,
 	NonEmpty,
 	Patch,
 	Projection,
 	RecordInput,
+	ResultFields,
 	Row,
 	ScoredHit,
 	SelectedFields,
@@ -48,7 +59,7 @@ import {
 	describeTable,
 } from './storage.js'
 import { describeCollection, validateDescription } from './validate.js'
-import { Batch, batch, decode, decodePart, encodeRow, scalar } from './values.js'
+import { Batch, batch, decode, decodePart, encodeRow } from './values.js'
 
 /** completed counts only records in acknowledged batches. A failed write may have committed. */
 export class SearchImportError extends Error {
@@ -66,20 +77,23 @@ type Run = <T>(
 	action: (signal: AbortSignal) => Promise<T>
 ) => Promise<T>
 
-export type SearchRecords<K extends Key, F extends Fields> = Pick<
+export type SearchRecords<K extends KeySpec, F extends Fields> = Pick<
 	Documents<K, F>,
-	'get' | 'upsert' | 'delete' | 'count' | 'patch' | 'deleteWhere' | 'replaceWhere'
+	'primaryKey' | 'get' | 'upsert' | 'delete' | 'count' | 'patch' | 'deleteWhere' | 'replaceWhere'
 >
 
-type RecordReader = Pick<SearchRecords<Key, Fields>, 'get'>
+type RecordReader = { get(...args: never[]): Promise<unknown[]> }
 
 export type InferRow<C extends RecordReader> = Awaited<ReturnType<C['get']>>[number]
-export type InferInput<C extends Pick<SearchRecords<Key, Fields>, 'upsert'>> = Parameters<
+export type InferInput<C extends { upsert(records: never): unknown }> = Parameters<
 	C['upsert']
 >[0][number]
-export type InferId<C extends RecordReader> = InferRow<C>['id']
+export type InferId<C extends RecordReader & { readonly primaryKey: readonly string[] }> =
+	C['primaryKey'] extends readonly [infer Name extends keyof InferRow<C>]
+		? InferRow<C>[Name]
+		: Pick<InferRow<C>, C['primaryKey'][number] & keyof InferRow<C>>
 
-class Documents<K extends Key, F extends Fields> {
+class Documents<K extends KeySpec, F extends Fields> {
 	#schema: Schema
 	#run: Run
 	#client: QueryClient
@@ -98,6 +112,12 @@ class Documents<K extends Key, F extends Fields> {
 		this.#layout = layout
 		this.#run = run
 		this.#tx = tx
+	}
+
+	get primaryKey() {
+		return this.#schema.primaryKey as K extends readonly string[]
+			? Readonly<K>
+			: readonly ['id']
 	}
 
 	#execute<T>(
@@ -151,7 +171,7 @@ class Documents<K extends Key, F extends Fields> {
 		})
 	}
 
-	delete(ids: readonly Input<K>[], signal?: AbortSignal): Promise<void> {
+	delete(ids: readonly KeyInput<K, F>[], signal?: AbortSignal): Promise<void> {
 		return this.#run(signal, async (operation) => {
 			if (!Array.isArray(ids)) {
 				throw new TypeError('Expected an array of IDs')
@@ -164,18 +184,8 @@ class Documents<K extends Key, F extends Fields> {
 			positive(ids.length, 'Number of IDs', 4096)
 
 			let schema = this.#schema
-			let keys = new List(
-				Array.from(ids, (id) => {
-					return scalar(schema.id, id)
-				}),
-				new ListType(schema.id)
-			)
-
-			let { text, params } = compileFragment(
-				fragment`DELETE FROM ${schema.tableId} ON SELECT * FROM AS_TABLE(
-					ListMap(${keys}, ($key) -> (AsStruct($key AS ${schema.column('id')})))
-				)`
-			)
+			let keys = Array.from(ids, (id) => encodeKey(schema, id))
+			let { text, params } = compileFragment(deleteStatement(schema, keys))
 
 			await this.#layout.checkKey(operation, this.#tx)
 
@@ -190,7 +200,7 @@ class Documents<K extends Key, F extends Fields> {
 	}
 
 	count(signal?: AbortSignal): Promise<bigint>
-	count(settings: { filter: Filter<F & { id: K }> }, signal?: AbortSignal): Promise<bigint>
+	count(settings: { filter: Filter<Columns<K, F>> }, signal?: AbortSignal): Promise<bigint>
 	count(settings?: { filter: unknown } | AbortSignal, signal?: AbortSignal): Promise<bigint> {
 		return this.#run(settings instanceof AbortSignal ? settings : signal, async (operation) => {
 			let where = fragment``
@@ -234,7 +244,7 @@ class Documents<K extends Key, F extends Fields> {
 	}
 
 	/** Update only the supplied fields. Missing IDs stay absent. */
-	patch(id: Input<K>, changes: Patch<F>, signal?: AbortSignal): Promise<void> {
+	patch(id: KeyInput<K, F>, changes: Patch<F, K>, signal?: AbortSignal): Promise<void> {
 		return this.#run(signal, async (operation) => {
 			let { text, params } = compileFragment(patchStatement(this.#schema, id, changes))
 
@@ -256,7 +266,7 @@ class Documents<K extends Key, F extends Fields> {
 
 	/** Reject the entire operation when more than maxRows match. */
 	deleteWhere(
-		request: { filter: NonEmpty<Filter<F & { id: K }>>; maxRows: number },
+		request: { filter: NonEmpty<Filter<Columns<K, F>>>; maxRows: number },
 		signal?: AbortSignal
 	): Promise<number> {
 		return this.#run(signal, (operation) => {
@@ -270,7 +280,11 @@ class Documents<K extends Key, F extends Fields> {
 
 	/** Replace one equality group without claiming IDs that belong to other groups. */
 	replaceWhere(
-		request: { filter: Group<F>; records: readonly RecordInput<K, F>[]; maxRows: number },
+		request: {
+			filter: Group<K extends readonly [string] ? ResultFields<K, F> : F>
+			records: readonly RecordInput<K, F>[]
+			maxRows: number
+		},
 		signal?: AbortSignal
 	): Promise<number> {
 		return this.#run(signal, (operation) => {
@@ -283,14 +297,14 @@ class Documents<K extends Key, F extends Fields> {
 	}
 
 	/** Return found records in first-requested order, skipping duplicate and missing IDs. */
-	get<const S extends readonly (keyof F & string)[]>(
-		ids: readonly Input<K>[],
+	get<const S extends readonly (keyof ResultFields<K, F> & string)[]>(
+		ids: readonly KeyInput<K, F>[],
 		settings: { fields: S },
 		signal?: AbortSignal
-	): Promise<({ id: Row<K, F>['id'] } & SelectedFields<F, S>)[]>
-	get(ids: readonly Input<K>[], signal?: AbortSignal): Promise<Row<K, F>[]>
+	): Promise<(KeyFields<K, F> & SelectedFields<ResultFields<K, F>, S>)[]>
+	get(ids: readonly KeyInput<K, F>[], signal?: AbortSignal): Promise<Row<K, F>[]>
 	get(
-		ids: readonly Input<K>[],
+		ids: readonly KeyInput<K, F>[],
 		settings?: { fields: readonly string[] } | AbortSignal,
 		signal?: AbortSignal
 	): Promise<unknown[]> {
@@ -301,12 +315,12 @@ class Documents<K extends Key, F extends Fields> {
 				throw new TypeError('Provide only one lookup signal')
 			}
 
-			let names: string[]
+			let names: readonly string[]
 			if (settings !== undefined && !(settings instanceof AbortSignal)) {
 				options(settings, ['fields'], 'get')
-				names = ['id', ...schema.projection(settings.fields)]
+				names = [...schema.primaryKey, ...schema.projection(settings.fields)]
 			} else {
-				names = [...schema.columns.keys()]
+				names = schema.lookup
 			}
 
 			if (!Array.isArray(ids)) {
@@ -319,16 +333,16 @@ class Documents<K extends Key, F extends Fields> {
 
 			positive(ids.length, 'Number of IDs', 4096)
 
-			let unique = new Map<unknown, ReturnType<typeof scalar>>()
+			let unique = new Map<unknown, EncodedKey>()
 
 			for (let id of ids) {
-				let key = scalar(schema.id, id)
-				unique.set(key.value, key)
+				let key = encodeKey(schema, id)
+				unique.set(keyToken(key), key)
 			}
 
-			let keys = new List([...unique.values()], new ListType(schema.id))
+			let condition = keyCondition(schema, [...unique.values()])
 			let { text, params } = compileFragment(
-				fragment`SELECT ${schema.columnList(names)} FROM ${schema.tableId} WHERE ${schema.column('id')} IN ${keys}`
+				fragment`SELECT ${schema.columnList(names)} FROM ${schema.tableId} WHERE ${condition}`
 			)
 
 			await this.#layout.checkKey(operation, this.#tx)
@@ -357,11 +371,12 @@ class Documents<K extends Key, F extends Fields> {
 					}
 
 					for (let row of part.rows) {
-						if (!unique.has(row[0]) || rows.has(row[0])) {
+						let token = resultToken(schema, row)
+						if (!unique.has(token) || rows.has(token)) {
 							throw new Error('Lookup result does not match the declared primary key')
 						}
 
-						rows.set(row[0], decode(schema, names, row, 0) as Row<K, F>)
+						rows.set(token, decode(schema, names, row, 0) as Row<K, F>)
 					}
 				}
 
@@ -458,7 +473,11 @@ export class Operations {
 	}
 }
 
-export class SearchCollection<K extends Key, const F extends Fields, const I extends Indexes = {}>
+export class SearchCollection<
+	const K extends KeySpec,
+	const F extends Fields,
+	const I extends Indexes = {},
+>
 	extends Documents<K, F>
 	implements Disposable, AsyncDisposable
 {
@@ -683,7 +702,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Build a parenthesized predicate without WHERE, using logical field names. */
-	where(expression: Filter<F & { id: K }>, settings?: { alias: string }): Fragment {
+	where(expression: Filter<Columns<K, F>>, settings?: { alias: string }): Fragment {
 		if (settings === undefined) {
 			return filter(this.#schema, expression)
 		}
@@ -757,6 +776,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 
 		return this.#client.retrySession({ signal, idempotent: true }, async (session) => {
 			let result: T[] = []
+			let size = this.#schema.primaryKey.length
 			let raw =
 				this.#schema.nullableJson.size > 0 &&
 				plan.names.some((name) => {
@@ -779,19 +799,25 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				}
 
 				for (let row of part.rows) {
-					let fields = decode(this.#schema, plan.names, row, plan.scored ? 2 : 1)
+					let id = resultKey(this.#schema, row)
+					let fields = decode(
+						this.#schema,
+						plan.names,
+						row,
+						plan.scored ? size + 1 : size
+					)
 
 					if (plan.scored) {
-						let score = row[1]
+						let score = row[size]
 						if (typeof score !== 'number' || !Number.isFinite(score)) {
 							throw new Error(
 								'YDB returned an invalid score. Check stored vectors and index settings.'
 							)
 						}
 
-						result.push({ id: row[0], fields, score } as T)
+						result.push({ id, fields, score } as T)
 					} else {
-						result.push({ id: row[0], fields } as T)
+						result.push({ id, fields } as T)
 					}
 				}
 			}
@@ -801,7 +827,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Rank all matching rows. Cosine queries exclude stored vectors with unsafe norms. */
-	knn<const S extends Projection<F> = undefined>(
+	knn<const S extends Projection<ResultFields<K, F>> = undefined>(
 		query: Knn<K, F, S>,
 		signal?: AbortSignal
 	): Promise<ScoredHit<K, F, S>[]> {
@@ -811,7 +837,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Approximate search within the index prefix. The result may contain fewer than limit hits. */
-	ann<const S extends Projection<F> = undefined>(
+	ann<const S extends Projection<ResultFields<K, F>> = undefined>(
 		query: Ann<F, I, S>,
 		signal?: AbortSignal
 	): Promise<ScoredHit<K, F, S>[]> {
@@ -821,7 +847,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Rank by BM25 with the selected index's analyzer and corpus statistics. */
-	fulltext<const S extends Projection<F> = undefined>(
+	fulltext<const S extends Projection<ResultFields<K, F>> = undefined>(
 		query: Fulltext<F, I, S>,
 		signal?: AbortSignal
 	): Promise<ScoredHit<K, F, S>[]> {
@@ -831,7 +857,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Rank the union of both candidate pools. candidateFilter applies after fusion. */
-	hybrid<const S extends Projection<F> = undefined>(
+	hybrid<const S extends Projection<ResultFields<K, F>> = undefined>(
 		query: Hybrid<F, I, S>,
 		signal?: AbortSignal
 	): Promise<Hit<K, F, S>[]> {

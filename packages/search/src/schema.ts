@@ -165,13 +165,17 @@ function checkedIndex(schema: Schema, name: string, input: Index): Index {
 			throw new TypeError(`Invalid prefix for ${name}`)
 		}
 
+		if (index.kind === 'fulltext' && schema.primaryKey.every((part) => prefix.includes(part))) {
+			throw new TypeError('A full-text prefix cannot contain the entire primary key')
+		}
+
 		index.prefix = prefix
 
 		for (let key of prefix) {
 			let type = schema.columns.get(key)
 
 			if (
-				key === 'id' ||
+				(key === 'id' && schema.shorthand) ||
 				key === index.field ||
 				!(keyType(type) || type instanceof BoolType)
 			) {
@@ -232,7 +236,8 @@ function checkedIndex(schema: Schema, name: string, input: Index): Index {
 
 type Layout = {
 	table: string
-	id: Key
+	id?: Key
+	primaryKey?: readonly string[]
 	fields: Fields
 	columns?: Readonly<Partial<Record<string, string>>>
 	indexes?: Indexes
@@ -251,27 +256,48 @@ export class Schema {
 	readonly cosine = new Set<string>()
 
 	readonly row: StructType
-	readonly idPosition: number
+	readonly primaryKey: readonly string[]
+	readonly keyPositions: readonly number[]
+	readonly shorthand: boolean
 	readonly #upsert: Fragment
 	readonly scoreAlias: UnsafeString
 
-	readonly id: Key
 	readonly defaults: string[] = []
+	readonly lookup: readonly string[]
 
 	constructor(definition: Layout) {
-		options(definition, ['id', 'table', 'fields', 'indexes', 'columns'], 'collection')
+		options(
+			definition,
+			['id', 'primaryKey', 'table', 'fields', 'indexes', 'columns'],
+			'collection'
+		)
 		this.table = definition.table
 		this.tableId = Object.freeze(quote(this.table))
 
-		let id = definition.id
-		if (!keyType(id)) {
-			throw new TypeError(
-				'id must be a Utf8 or integer key type from the shared @ydbjs/value installation'
-			)
+		let { id, primaryKey } = definition
+		this.shorthand = Object.hasOwn(definition, 'id')
+
+		if (this.shorthand === Object.hasOwn(definition, 'primaryKey')) {
+			throw new TypeError('Specify either id or primaryKey')
 		}
 
-		this.id = id
-		this.columns.set('id', this.id)
+		if (this.shorthand) {
+			if (!keyType(id)) {
+				throw new TypeError('id must be a Utf8 or integer key type from @ydbjs/value')
+			}
+
+			this.columns.set('id', id)
+			primaryKey = ['id']
+		}
+
+		if (!Array.isArray(primaryKey) || primaryKey.length === 0) {
+			throw new TypeError('primaryKey must be a non-empty array of field names')
+		}
+
+		this.primaryKey = Object.freeze(primaryKey.slice())
+		if (new Set(this.primaryKey).size !== this.primaryKey.length) {
+			throw new TypeError('primaryKey fields must be unique')
+		}
 
 		let fields: Fields = Object.create(null)
 		let input = definition.fields
@@ -279,7 +305,11 @@ export class Schema {
 
 		for (let [name, field] of Object.entries(input)) {
 			quote(name)
-			if (name === 'id' || name.startsWith('$') || name.startsWith('__ydb_')) {
+			if (
+				(name === 'id' && this.shorthand) ||
+				name.startsWith('$') ||
+				name.startsWith('__ydb_')
+			) {
 				throw new TypeError(`Reserved field "${name}"`)
 			}
 
@@ -325,11 +355,22 @@ export class Schema {
 
 				fields[name] = column
 				this.columns.set(name, column)
-				this.defaults.push(name)
+
+				if (!this.primaryKey.includes(name)) {
+					this.defaults.push(name)
+				}
 			}
 		}
 
-		if (this.columns.size === 1) {
+		for (let name of this.primaryKey) {
+			if (!keyType(this.columns.get(name))) {
+				throw new TypeError(
+					`Primary key field "${name}" must be a required Utf8 or integer column`
+				)
+			}
+		}
+
+		if (this.shorthand && this.columns.size === 1) {
 			throw new TypeError('A collection requires at least one field')
 		}
 
@@ -375,14 +416,15 @@ export class Schema {
 
 		this.definition = Object.freeze({
 			table: this.table,
-			id: this.id,
+			...(this.shorthand ? { id: id! } : { primaryKey: this.primaryKey }),
 			fields: Object.freeze(fields),
 			...(columns && { columns }),
 			indexes: Object.freeze(Object.fromEntries(this.indexes)),
 		})
 
 		this.row = new StructType([...this.columns.keys()], [...this.columns.values()])
-		this.idPosition = this.row.names.indexOf('id')
+		this.keyPositions = this.primaryKey.map((name) => this.row.names.indexOf(name))
+		this.lookup = [...this.primaryKey, ...this.defaults, ...this.vectors.keys()]
 
 		let physical = columns
 			? new Set(this.row.names.map((field) => this.columnName(field)))
@@ -435,8 +477,10 @@ export class Schema {
 		let names = [...fields] as string[]
 
 		for (let name of names) {
-			if (!this.columns.has(name) || name === 'id') {
-				throw new TypeError(`Unknown projection field "${name}" (id is always returned)`)
+			if (!this.columns.has(name) || this.primaryKey.includes(name)) {
+				throw new TypeError(
+					`Unknown projection field "${name}" (primary keys are always returned)`
+				)
 			}
 		}
 
@@ -465,7 +509,7 @@ export class Schema {
 		let clause = ifNotExists ? fragment` IF NOT EXISTS` : fragment``
 
 		return compileFragment(
-			fragment`CREATE TABLE${clause} ${this.tableId} (${join(columns, ', ')}, PRIMARY KEY (${this.column('id')}))`
+			fragment`CREATE TABLE${clause} ${this.tableId} (${join(columns, ', ')}, PRIMARY KEY (${this.columnList(this.primaryKey)}))`
 		).text
 	}
 

@@ -159,11 +159,12 @@ function open(client: QueryClient, table: string, spec: Layout) {
 	}
 
 	let fields = Object.assign(extra, {
+		id: new Utf8Type(),
 		metadata: new JsonType(),
 		embedding: { vector: Float32Vector, dimensions: spec.dimension },
 	})
 
-	return new SearchCollection(client, { table, id: new Utf8Type(), fields })
+	return new SearchCollection(client, { table, primaryKey: ['id'], fields })
 }
 
 /** Each logical index is a persistent row table with its own dimension, metric and metadata columns. */

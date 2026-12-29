@@ -70,7 +70,10 @@ export function scalar(type: Type, input: unknown): Primitive {
 
 	switch (typeToString(type)) {
 		case 'Utf8':
-			return new Utf8(input as string)
+			if (typeof input !== 'string' || !input.isWellFormed()) {
+				throw new TypeError('Expected a well-formed Utf8 string')
+			}
+			return new Utf8(input)
 		case 'Uint64':
 			return new Uint64(input as bigint)
 		case 'Int64':
@@ -202,6 +205,23 @@ export function encodeRow(schema: Schema, input: unknown) {
 export let fieldOverheadBytes = 16
 export let maxBatchBytes = 8 * 1024 * 1024
 
+// Each position has a fixed scalar type. Length framing preserves arbitrary strings and 64-bit integers.
+export function compositeToken(
+	items: readonly unknown[],
+	size: number,
+	positions?: readonly number[]
+) {
+	let token = ''
+
+	for (let i = 0; i < size; i++) {
+		let item = items[positions ? positions[i]! : i]
+		let value = String(item instanceof Primitive ? item.value : item)
+		token += value.length + ':' + value
+	}
+
+	return token
+}
+
 export class Batch {
 	#schema: Schema
 	#ids = new Set<unknown>()
@@ -237,7 +257,12 @@ export class Batch {
 			return false
 		}
 
-		let id = (row.items[this.#schema.idPosition] as Primitive).value
+		let positions = this.#schema.keyPositions
+		let id =
+			positions.length === 1
+				? (row.items[positions[0]!] as Primitive).value
+				: compositeToken(row.items, positions.length, positions)
+
 		if (this.#ids.has(id)) {
 			throw new TypeError('Duplicate id in record batch')
 		}
