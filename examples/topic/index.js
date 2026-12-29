@@ -27,6 +27,7 @@ console.log('Connected to', cs)
 	await writer.flush(signal)
 
 	for await (let batch of reader.read({ limit: 1, signal })) {
+		if (!batch.length) continue
 		console.log('read batch size:', batch.length)
 		await reader.commit(batch)
 		break
@@ -45,6 +46,7 @@ console.log('Connected to', cs)
 		})
 
 		for await (let batch of reader.read({ limit: 1, signal: attemptSignal })) {
+			if (!batch.length) continue
 			console.log('transactional batch size:', batch.length)
 			break
 		}
@@ -54,7 +56,7 @@ console.log('Connected to', cs)
 			producer: 'tx-producer',
 		})
 		writer.write(new TextEncoder().encode('in tx'))
-		// writer will flush on tx.onCommit
+		// The transaction hook drains the writer before commit.
 	})
 }
 

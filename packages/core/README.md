@@ -16,7 +16,7 @@ The `@ydbjs/core` package provides the core driver and connection management for
 ## Installation
 
 ```sh
-npm install @ydbjs/core
+npm install @ydbjs/core@alpha
 ```
 
 ## How It Works
@@ -95,7 +95,7 @@ await driver.ready()
 // ...
 ```
 
-You can also use `AccessTokenCredentialsProvider`, `AnonymousCredentialsProvider`, or `MetadataCredentialsProvider` from `@ydbjs/auth`.
+You can also use `AccessTokenCredentialsProvider`, `AnonymousCredentialsProvider`, or `MetadataCredentialsProvider` from their respective `@ydbjs/auth/access-token`, `@ydbjs/auth/anonymous`, and `@ydbjs/auth/metadata` entries.
 
 ### Token acquisition timeout
 
@@ -125,7 +125,7 @@ the primary pile — falling back to the synchronized pile only when the primary
 available node — enable `ydb.sdk.prefer_primary_pile`:
 
 ```ts
-const driver = new Driver('grpc://localhost:2136/local', {
+using driver = new Driver('grpc://localhost:2136/local', {
   'ydb.sdk.prefer_primary_pile': true,
 })
 ```
@@ -220,20 +220,18 @@ Additional channels surface bridge (2DC) topology and an aggregate routing snaps
 ```ts
 import { channel, tracingChannel } from 'node:diagnostics_channel'
 
-channel('ydb:driver.ready').subscribe((msg) => {
-  console.log('driver ready', msg)
+channel('ydb:driver.ready').subscribe((message) => {
+  let { driver } = message as { driver: { database: string } }
+  console.log('Driver ready', driver.database)
 })
 
-tracingChannel('tracing:ydb:driver.discovery').subscribe({
-  start(ctx) {
-    // ctx.driver.database === '/local'
-  },
-  asyncEnd(ctx) {
-    // discovery round succeeded
-  },
-  error(ctx) {
-    // ctx.error is the failure
-  },
+let discovery = tracingChannel('tracing:ydb:driver.discovery')
+discovery.asyncEnd.subscribe((message) => {
+  let ctx = message as { driver: { database: string } }
+  console.log('Discovery completed', {
+    database: ctx.driver.database,
+    failed: Object.hasOwn(ctx, 'error'),
+  })
 })
 ```
 
@@ -242,9 +240,10 @@ tracingChannel('tracing:ydb:driver.discovery').subscribe({
 Node.js runs diagnostics subscribers synchronously. An exception thrown by a subscriber triggers an `uncaughtException` and can terminate the process. Catch errors inside the subscriber. [Node.js diagnostics_channel](https://nodejs.org/api/diagnostics_channel.html#channelsubscribeonmessage)
 
 ```ts
-channel('ydb:driver.ready').subscribe((msg) => {
+channel('ydb:driver.ready').subscribe((message) => {
   try {
-    metrics.driverReady.add(1, { database: msg.driver.database })
+    let { driver } = message as { driver: { database: string } }
+    metrics.driverReady.add(1, { database: driver.database })
   } catch (err) {
     // Never let a metrics failure escape — log it locally and move on.
     console.error('telemetry subscriber failed', err)

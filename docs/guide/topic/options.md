@@ -7,10 +7,10 @@ title: Topic — Options
 ## Reader
 
 - `topic`: `string | TopicReaderSource | TopicReaderSource[]`
-  - `TopicReaderSource`: `{ path: string; partitionIds?: bigint[]; maxLag?: number | string | Duration; readFrom?: Date | Timestamp }`
+  - `TopicReaderSource`: `{ path: string; partitionIds?: bigint[]; maxLag?: number | string | Duration; readFrom?: number | Date | Timestamp }`
 - `consumer`: `string`
-- `codecMap?`: `Map<Codec | number, CompressionCodec>` — additional decompression codecs (built-in ZSTD needs Node.js 22.15+ / 23.8+)
-- `maxBufferBytes?`: `bigint` — internal buffer limit (default 8 MiB)
+- `codecMap?`: `Map<Codec | number, CompressionCodec>` — additional decompression codecs (built-ins: RAW, GZIP, ZSTD)
+- `maxBufferBytes?`: `bigint` — server read-credit budget (default 8 MiB), not a limit on decompressed memory; an oversized message may exceed it
 - `updateTokenIntervalMs?`: `number` — token refresh interval (default 60000)
 - `gracefulShutdownTimeoutMs?`: `number` — force-close deadline for graceful `close()` before pending commits are dropped (default 30000)
 - `recoveryWindowMs?`: `number` — terminal reconnect window; unbounded by default (reconnect forever), pass a finite ms value to bound it
@@ -53,10 +53,10 @@ Methods and behavior:
 - `write(payload: Uint8Array, extra?)`: `void`
   - Buffers a message. You may provide `seqNo` (manual mode), `createdAt`, `metadataItems`. Non‑blocking; actual sending occurs on `flush()` or by a periodic flusher. The final `seqNo` is obtained via `flush()` or `onAck`.
   - Why `seqNo`: `producer + seqNo` ensures idempotency, deterministic acks, and per‑partition order.
-- `flush()`: `Promise<bigint>`
-  - Flushes buffered messages, waits for inflight confirmations, and returns the last acknowledged `seqNo`. Use at checkpoints (e.g., service shutdown).
-- `close()`: `Promise<void>` — graceful stop (no new messages, wait for flush, free resources). Rejects if the drain fails.
-- `destroy()`: `void` — immediate stop without delivery guarantees.
+- `flush(signal?)`: `Promise<bigint>`
+  - Waits for writes accepted before this call and returns their sequence boundary. Later writes do not extend the wait. Cancelling the wait does not revoke accepted writes.
+- `close(signal?)`: `Promise<void>` — graceful stop (no new messages, wait for flush, free resources). Rejects if the drain fails.
+- `destroy(reason?)`: `void` — immediate stop without delivery guarantees.
 
 Acknowledgements:
 
@@ -72,6 +72,6 @@ Retries and resilience:
 Transactional variants:
 
 - `createTopicTxReader(tx, ...)` and `createTopicTxWriter(tx, ...)` are bound to a Query transaction.
-  - TxReader tracks read offsets and sends `updateOffsetsInTransaction` on `tx.onCommit`.
-  - TxWriter triggers `flush` on `tx.onCommit` and shuts down correctly on `tx.onRollback/onClose`.
-  - Both implement `AsyncDisposable`/`Disposable`, but `using` is optional — the transaction controls their lifecycle.
+  - TxReader tracks delivered offsets and sends `updateOffsetsInTransaction` on `tx.onCommit`.
+  - TxWriter drains accepted writes through `close(signal)` in `tx.onCommit`; rollback or uncommitted close destroys pending work.
+  - Let transaction hooks own their lifecycle. Do not close or dispose them inside the transaction callback: cleanup before commit can prevent delivery or offset updates.
