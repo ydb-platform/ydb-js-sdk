@@ -5,6 +5,7 @@ import { Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import { resultPart, startClientServer } from '../../../packages/query/src/client.fixtures.ts'
+import { mockTables } from '../../../packages/search/src/table.fixtures.ts'
 import { createYDBSearchTool } from './index.ts'
 
 let toolInfo = { id: 'guides', description: 'Search product guides' }
@@ -136,6 +137,7 @@ test('Mastra delegates full-text and hybrid requests without owning the SQL pool
 		},
 	})
 
+	mockTables(server)
 	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
 	await using manuals = new DocumentStore(sql, { table: 'manuals' })
 
