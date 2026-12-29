@@ -166,6 +166,7 @@ test('a failed replacement rolls back the tail deletion in the same transaction'
 		},
 	})
 
+	mockTables(server)
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'docs' })
 

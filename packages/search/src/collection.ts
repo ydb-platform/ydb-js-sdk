@@ -32,7 +32,7 @@ import type {
 	ScoredHit,
 } from './types.js'
 import {
-	VectorLayout,
+	TableLayout,
 	checkPrimaryKey,
 	checkVectors,
 	createVectorTable,
@@ -71,13 +71,13 @@ class Documents<K extends Key, F extends Fields> {
 	#run: Run
 	#client: QueryClient
 	#tx?: Transaction | undefined
-	#layout: VectorLayout
+	#layout: TableLayout
 
 	constructor(
 		client: QueryClient,
 		schema: Schema,
 		run: Run,
-		layout: VectorLayout,
+		layout: TableLayout,
 		tx?: Transaction
 	) {
 		this.#client = client
@@ -156,7 +156,12 @@ class Documents<K extends Key, F extends Fields> {
 				new ListType(schema.id)
 			)
 
-			let sql = `DELETE FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+			let key = quote(schema.columnName('id'))
+			let sql = `DELETE FROM ${quote(schema.table)} ON SELECT * FROM AS_TABLE(
+				ListMap($ids, ($key) -> (AsStruct($key AS ${key})))
+			)`
+
+			await this.#layout.checkKey(operation, this.#tx)
 
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
@@ -193,6 +198,8 @@ class Documents<K extends Key, F extends Fields> {
 			let names = [...schema.columns.keys()]
 			let sql = `SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
 
+			await this.#layout.checkKey(operation, this.#tx)
+
 			let found = await this.#execute(operation, true, async (executor) => {
 				let rows = new Map<unknown, Row<K, F>>()
 				let raw = schema.nullableJson.size > 0
@@ -213,6 +220,10 @@ class Documents<K extends Key, F extends Fields> {
 					}
 
 					for (let row of part.rows) {
+						if (!unique.has(row[0]) || rows.has(row[0])) {
+							throw new Error('Lookup result does not match the declared primary key')
+						}
+
 						rows.set(row[0], decode(schema, names, row, 0) as Row<K, F>)
 					}
 				}
@@ -317,17 +328,17 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	#client: QueryClient
 	#schema: Schema
 	#operations: Operations
-	#vectors: VectorLayout
+	#tableLayout: TableLayout
 
 	constructor(source: SQLClient | QueryClient, definition: Definition<K, F, I>) {
 		let operations = new Operations(source)
 		let { client } = operations
 		let schema = new Schema(definition)
-		let vectors = new VectorLayout(client, schema)
+		let layout = new TableLayout(client, schema)
 
-		super(client, schema, operations.run.bind(operations), vectors)
+		super(client, schema, operations.run.bind(operations), layout)
 
-		this.#vectors = vectors
+		this.#tableLayout = layout
 		this.#operations = operations
 		this.#schema = schema
 		this.#client = client
@@ -379,7 +390,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				let flush = async () => {
 					let rows = current.value()
 
-					await this.#vectors.check(operation)
+					await this.#tableLayout.check(operation)
 
 					await this.#client.retrySession({ signal: operation }, (session) => {
 						return session.execute(
@@ -471,7 +482,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 			(signal, action) => {
 				return this.#operations.run(signal, action, true)
 			},
-			this.#vectors,
+			this.#tableLayout,
 			tx
 		)
 	}
@@ -485,6 +496,8 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	/** Create the table only. Load representative vectors before building an ANN index. */
 	create(signal?: AbortSignal): Promise<void> {
 		return this.#operations.run(signal, (operation) => {
+			this.#tableLayout.remember(undefined)
+
 			if (!this.#schema.vectors.size) {
 				return this.#ddl(this.#schema.create(), operation)
 			}
@@ -494,11 +507,10 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	async #createVectors(ifNotExists: boolean, signal: AbortSignal) {
-		this.#vectors.remember(undefined)
 		let table = await createVectorTable(this.#client, this.#schema, ifNotExists, signal)
 
 		checkPrimaryKey(this.#schema, table)
-		this.#vectors.remember(checkVectors(this.#schema, table))
+		this.#tableLayout.remember(checkVectors(this.#schema, table))
 	}
 
 	/** Wait for ADD INDEX. Cancellation stops waiting and does not establish whether the server finished. */
@@ -506,7 +518,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 		return this.#operations.run(signal, async (operation) => {
 			let index = this.#schema.index(name)
 			if (index.kind === 'vector') {
-				await this.#vectors.check(operation)
+				await this.#tableLayout.check(operation)
 			}
 
 			await this.#ddl(this.#schema.createIndex(name), operation)
@@ -520,7 +532,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 
 	/** Check stored vector settings. An index alone cannot verify a declared model ID. */
 	validateVectors(signal?: AbortSignal): Promise<boolean> {
-		return this.#operations.run(signal, (operation) => this.#vectors.check(operation))
+		return this.#operations.run(signal, (operation) => this.#tableLayout.check(operation))
 	}
 
 	/** Inspect the actual table even when its schema differs from the declaration. */
@@ -560,14 +572,17 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 					}
 				}
 
+				this.#tableLayout.remember(undefined)
 				let table = await describeTable(this.#client, this.#schema, operation)
-				this.#vectors.remember(undefined)
-				this.#vectors.remember(validateDescription(this.#schema, table, names))
+
+				this.#tableLayout.remember(validateDescription(this.#schema, table, names))
 			}
 		)
 	}
 
-	#search<T>(plan: ReturnType<typeof knn>, signal: AbortSignal): Promise<T[]> {
+	async #search<T>(plan: ReturnType<typeof knn>, signal: AbortSignal): Promise<T[]> {
+		await this.#tableLayout.checkKey(signal)
+
 		return this.#client.retrySession({ signal, idempotent: true }, async (session) => {
 			let result: T[] = []
 			let raw =

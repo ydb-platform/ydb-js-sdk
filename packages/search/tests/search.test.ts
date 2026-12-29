@@ -1,30 +1,15 @@
-import { randomUUID } from 'node:crypto'
-import { test as base, expect, inject } from 'vitest'
-import { Driver } from '@ydbjs/core'
-import { type SQLClient, query } from '@ydbjs/query'
+import { test as base, expect } from 'vitest'
+
 import { abortable } from '@ydbjs/abortable'
+import { query } from '@ydbjs/query'
 import { DocumentConflictError, DocumentStore, SearchCollection } from '@ydbjs/search'
 import { OptionalType } from '@ydbjs/value/optional'
 import { Json, JsonType, Uint32Type, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector, Int8Vector } from '@ydbjs/value/vector'
 
-let test = base.extend<{ db: { sql: SQLClient; driver: Driver; table: string } }>({
-	db: async ({ signal }, use) => {
-		using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
-		await driver.ready(signal)
+import { type Database, db } from './search.fixtures.ts'
 
-		await using sql = query(driver, { poolOptions: { maxSize: 1 } })
-		let table = 'search_' + randomUUID().replaceAll('-', '')
-
-		try {
-			await use({ sql, driver, table })
-		} finally {
-			await sql`DROP TABLE IF EXISTS ${sql.identifier(table)}`.signal(
-				AbortSignal.timeout(10_000)
-			)
-		}
-	},
-})
+let test = base.extend<{ db: Database }>({ db })
 
 let fields = {
 	title: new Utf8Type(),

@@ -127,6 +127,7 @@ test('nullable JSON survives a get followed by an upsert', async ({ signal }) =>
 		},
 	})
 
+	mockTables(server)
 	await using sql = query(server.driver)
 	await using docs = new SearchCollection(sql, {
 		table: 'docs',
@@ -274,6 +275,7 @@ test('a failed attempt cannot leak hits into a later result or return truncated 
 		},
 	})
 
+	mockTables(server)
 	await using client = new QueryClient(server.driver)
 	await using db = new SearchCollection(client, { ...definition, id: new Int32Type() })
 
@@ -437,6 +439,7 @@ test('import carries the first row over the byte limit into the next batch exact
 	signal,
 }) => {
 	using server = await startClientServer()
+	mockTables(server)
 	await using client = new QueryClient(server.driver)
 	await using docs = new SearchCollection(client, {
 		table: 'docs',

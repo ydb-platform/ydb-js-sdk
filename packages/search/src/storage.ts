@@ -163,30 +163,46 @@ export function checkVectors(schema: Schema, table: DescribeTableResult) {
 
 // The declaration belongs to one collection instance. A caller replacing the table
 // must reopen the collection or call validate() before using the new schema.
-export class VectorLayout {
+export class TableLayout {
 	#schema: Schema
 	#client: QueryClient
-	#verified: boolean | undefined
+	#verified: 'key' | boolean | undefined
 
 	constructor(client: QueryClient, schema: Schema) {
-		this.#schema = schema
 		this.#client = client
+		this.#schema = schema
 	}
 
 	remember(verified: boolean | undefined) {
 		this.#verified = verified
 	}
 
-	async check(signal: AbortSignal, tx?: Transaction) {
-		if (!this.#schema.vectors.size) {
-			return true
+	async #describe(signal: AbortSignal, tx?: Transaction) {
+		let table = await describeTable(this.#client, this.#schema, signal, tx)
+		this.#verified = undefined
+		checkPrimaryKey(this.#schema, table)
+		this.#verified = 'key'
+
+		return table
+	}
+
+	async checkKey(signal: AbortSignal, tx?: Transaction) {
+		if (this.#verified === undefined) {
+			await this.#describe(signal, tx)
 		}
-		if (this.#verified !== undefined) {
+	}
+
+	async check(signal: AbortSignal, tx?: Transaction) {
+		if (typeof this.#verified === 'boolean') {
 			return this.#verified
 		}
 
-		let table = await describeTable(this.#client, this.#schema, signal, tx)
-		checkPrimaryKey(this.#schema, table)
+		if (!this.#schema.vectors.size) {
+			await this.checkKey(signal, tx)
+			return true
+		}
+
+		let table = await this.#describe(signal, tx)
 		this.#verified = checkVectors(this.#schema, table)
 
 		return this.#verified

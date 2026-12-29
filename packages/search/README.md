@@ -164,6 +164,7 @@ No data is sampled. A successful check does not establish vector quality, concur
 When creating a vector table, Search records each physical vector column's codec, dimensions and optional `model` ID in a versioned table attribute. The serialized layout must fit in 4,096 bytes.
 The first vector write, vector index build or `DocumentStore.add()` with embeddings checks this layout via `DescribeTable` unless creation or validation has already checked it. This requires permission to describe the table.
 `await docs.validateVectors(signal)` checks the vector layout without requiring an index or checking the nullability of unrelated columns. A mismatch throws. For application tables created outside Search, a vector index can confirm format and dimensions. Without either source of information, the method returns `false`. A declared `model` always requires a matching table attribute.
+The first point lookup, write or search checks the physical primary key with `DescribeTable` unless creation or validation has already confirmed it. Grant schema read permission. The collection caches a successful check and uses the caller's session inside a transaction.
 Reopen the collection or run `validate()` after replacing the table or changing its schema. Coordinate DDL with writers. A schema check cannot protect against a concurrent table replacement.
 
 ## Write records

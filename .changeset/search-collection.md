@@ -9,3 +9,4 @@ Share the application's core, query and value installations through peer depende
 Pass the application SQL tag to `new SearchCollection(sql, definition)` and share a `sql.begin()` transaction with `collection.withTransaction(tx)`.
 Persist vector codecs, dimensions and optional model IDs in YDB table attributes. Use createOnly or expectedVersion for conditional document writes.
 A declared embedding model requires a matching table attribute. A vector index alone cannot identify the model.
+Point operations, searches and writes verify the physical primary key with DescribeTable before relying on it. Grant schema read permission.
