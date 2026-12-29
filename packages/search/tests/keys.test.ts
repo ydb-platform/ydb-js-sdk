@@ -3,6 +3,7 @@ import { test as base, expect } from 'vitest'
 import type { SQLClient } from '@ydbjs/query'
 import { SearchCollection } from '@ydbjs/search'
 import { Utf8Type } from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
 
 import { type Database, db } from './search.fixtures.ts'
 
@@ -73,4 +74,46 @@ test('point writes cannot use a cached partial key after an external table repla
 
 	await expect(docs.validate(signal)).rejects.toThrow(/primary key/i)
 	await expect(docs.get(['42'], signal)).rejects.toThrow(/primary key/i)
+})
+
+test('MMR rejects a partial key before a lookup can cross tenant boundaries', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	await using docs = new SearchCollection(sql, {
+		table,
+		id: new Utf8Type(),
+		fields: {
+			tenantId: new Utf8Type(),
+			title: new Utf8Type(),
+			embedding: { vector: Float32Vector, dimensions: 2 },
+		},
+	})
+
+	await sql`CREATE TABLE ${sql.identifier(table)} (
+		tenantId Utf8 NOT NULL,
+		id Utf8 NOT NULL,
+		title Utf8 NOT NULL,
+		embedding String NOT NULL,
+		PRIMARY KEY (tenantId, id)
+	)`.signal(signal)
+
+	let vector = new Float32Vector([1, 0])
+	await sql`UPSERT INTO ${sql.identifier(table)} (tenantId, id, title, embedding)
+		VALUES ('A', '42', 'public', ${vector}), ('B', '42', 'private', ${vector})`.signal(signal)
+
+	await expect(
+		docs.knn(
+			{
+				field: 'embedding',
+				vector,
+				similarity: 'cosine',
+				filter: { tenantId: 'A' },
+				fields: ['title'],
+				mmr: { fetchK: 1, lambda: 0.5 },
+				limit: 1,
+			},
+			signal
+		)
+	).rejects.toThrow(/primary key/i)
 })
