@@ -1,6 +1,6 @@
 {
 	"name": "@ydbjs/langchain",
-	"version": "0.3.0-alpha.0",
+	"version": "0.3.0-alpha.1",
 	"description": "YDB integration for LangChain.js — VectorStore backed by YDB.",
 	"keywords": [
 		"database",
@@ -47,19 +47,19 @@
 		"test:int": "vitest --run --project int"
 	},
 	"dependencies": {
-		"@ydbjs/abortable": "^7.0.0-alpha.0",
+		"@ydbjs/abortable": "^7.0.0-alpha.1",
 		"@ydbjs/debug": "^7.0.0-alpha.0",
-		"@ydbjs/value": "^7.0.0-alpha.0"
+		"@ydbjs/value": "^7.0.0-alpha.1"
 	},
 	"peerDependencies": {
 		"@langchain/core": ">=1.1.29 <2.0.0",
-		"@ydbjs/core": "~7.0.0-alpha.0",
-		"@ydbjs/query": "^7.0.0-alpha.0"
+		"@ydbjs/core": "~7.0.0-alpha.1",
+		"@ydbjs/query": "^7.0.0-alpha.1"
 	},
 	"devDependencies": {
 		"@langchain/core": "^1.5.1",
-		"@ydbjs/core": "~7.0.0-alpha.0",
-		"@ydbjs/query": "^7.0.0-alpha.0"
+		"@ydbjs/core": "~7.0.0-alpha.1",
+		"@ydbjs/query": "^7.0.0-alpha.1"
 	},
 	"engines": {
 		"node": "^22.23.5 || ^24.22.3 || >=26.13.1",
