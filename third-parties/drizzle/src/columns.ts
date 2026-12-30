@@ -63,7 +63,7 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 	}
 
 	/** A literal DEFAULT in the table definition. Omitted values are filled by YDB. */
-	default(input: T['data']) {
+	default(input: T extends { isAutoincrement: true } ? never : T['data']) {
 		if (input == null || typeof input === 'function' || isSQLWrapper(input)) {
 			throw new TypeError('Expected a non-null literal DEFAULT')
 		}
@@ -122,6 +122,30 @@ export function column<Type extends ColumnType, Data, Param extends value.Primit
 			decode
 		)
 }
+
+function sequence<Type extends ColumnType, Data, Param extends value.Primitive>(
+	dataType: Type,
+	columnType: string,
+	encode: (v: Data) => Param
+) {
+	return (name?: string) => {
+		if (name !== undefined && typeof name !== 'string')
+			throw new TypeError('Expected a serial column name')
+		return new YdbColumnBuilder<{
+			dataType: Type
+			data: Data
+			driverParam: Param
+			notNull: true
+			hasDefault: true
+			isAutoincrement: true
+		}>({ ...columnConfig(dataType, columnType, name), notNull: true, hasDefault: true }, encode)
+	}
+}
+
+// Explicit IDs do not advance a YDB sequence. Synchronize it after importing existing rows.
+export let smallserial = sequence('number int16', 'SmallSerial', (v: number) => new value.Int16(v))
+export let serial = sequence('number int32', 'Serial', (v: number) => new value.Int32(v))
+export let bigserial = sequence('bigint int64', 'BigSerial', (v: bigint) => new value.Int64(v))
 
 export let uint8 = column('number uint8', 'Uint8', (v: number) => new value.Uint8(v))
 export let uint16 = column('number uint16', 'Uint16', (v: number) => new value.Uint16(v))
