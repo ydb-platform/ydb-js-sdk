@@ -51,6 +51,23 @@ Pass `createOnly: true` to insert a new document or `expectedVersion: previous.v
 Use `expectedVersion` when a document was read earlier, for example when saving an edit made in a form. The write transaction compares that version with the current document before changing any passages.
 Embedding runs outside the transaction. The store checks for edits made during embedding even when the caller supplied no version.
 
+### Read context around a search hit
+
+```ts
+let [hit] = await manuals.search({ text: 'restore', limit: 1 }, signal)
+if (hit) {
+  let passages = await manuals.getChunks(
+    { id: hit.id, around: hit.chunkIndex, before: 2, after: 2, version: hit.version },
+    signal
+  )
+  let context = passages.map(({ text }) => text).join('\n')
+}
+```
+
+The result contains `{ chunkIndex, text }` rows in document order, including the center. Both neighbor counts default to zero. The window stops at the document boundaries.
+Pass the version to reject a replaced or deleted document with `DocumentConflictError`. Without it the method reads the current version. Missing documents or out-of-range centers return an empty array.
+The read uses a single snapshot, without requesting embeddings or loading metadata.
+
 ### Supply embeddings
 
 ```ts

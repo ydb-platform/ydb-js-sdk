@@ -38,10 +38,22 @@ assert.deepEqual(original?.chunks, [
 
 let matches = await manuals.search({ text: 'restore backup', limit: 5 }, signal)
 
-assert.equal(matches[0]?.id, id)
-assert.equal(matches[0]?.chunkIndex, 1)
+let [hit] = matches
+assert(hit)
+assert.equal(hit.id, id)
+assert.equal(hit.chunkIndex, 1)
 
+let context = await manuals.getChunks(
+	{ id: hit.id, around: hit.chunkIndex, before: 1, after: 1, version: hit.version },
+	signal
+)
+
+assert.deepEqual(
+	context.map((chunk) => chunk.text),
+	original?.chunks
+)
 console.log('Matching passages', matches)
+console.log('Passage context', context)
 
 await manuals.add(
 	{
