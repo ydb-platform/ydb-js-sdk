@@ -9,6 +9,7 @@ import {
 	type ColumnBuilderRuntimeConfig,
 	type ColumnType,
 	entityKind,
+	isSQLWrapper,
 } from 'drizzle-orm'
 import type { YdbVectorConfig } from './vector.js'
 import type { YdbTable } from './core.js'
@@ -47,19 +48,28 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 		this.#decode = decode
 	}
 
+	#options(patch: Partial<ColumnConfig<T['data']>>) {
+		return [{ ...this.#config, ...patch }, this.#encode, this.#decode] as const
+	}
+
 	notNull() {
-		return new YdbColumnBuilder<T & { notNull: true }>(
-			{ ...this.#config, notNull: true },
-			this.#encode,
-			this.#decode
-		)
+		return new YdbColumnBuilder<T & { notNull: true }>(...this.#options({ notNull: true }))
 	}
 
 	primaryKey() {
 		return new YdbColumnBuilder<T & { notNull: true; isPrimaryKey: true }>(
-			{ ...this.#config, notNull: true, primaryKey: true },
-			this.#encode,
-			this.#decode
+			...this.#options({ notNull: true, primaryKey: true })
+		)
+	}
+
+	/** A literal DEFAULT in the table definition. Omitted values are filled by YDB. */
+	default(input: T['data']) {
+		if (input == null || typeof input === 'function' || isSQLWrapper(input)) {
+			throw new TypeError('Expected a non-null literal DEFAULT')
+		}
+		if (this.#config.hasDefault) throw new Error('Column already has a default')
+		return new YdbColumnBuilder<T & { hasDefault: true }>(
+			...this.#options({ default: input, hasDefault: true })
 		)
 	}
 

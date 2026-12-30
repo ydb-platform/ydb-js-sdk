@@ -20,8 +20,19 @@ let commands = {
 }
 type InsertMode = keyof typeof commands
 type Values<Model> = { [K in keyof Model]: Model[K] | SQL }
+type UpsertModel<T extends YdbTable> = T['$inferInsert'] & {
+	[
+		K in keyof T['_']['columns'] as T['_']['columns'][K]['_']['isPrimaryKey'] extends true
+			? K
+			: never
+	]: GetColumnData<T['_']['columns'][K]>
+}
 type InsertRow<T extends YdbTable, M extends InsertMode> = Values<
-	M extends 'replace' ? T['$inferSelect'] : T['$inferInsert']
+	M extends 'replace'
+		? T['$inferSelect']
+		: M extends 'upsert'
+			? UpsertModel<T>
+			: T['$inferInsert']
 >
 
 export interface InsertBuilder<T extends YdbTable, M extends InsertMode> {
@@ -148,7 +159,8 @@ function collect(
 				// REPLACE resets omitted columns even when the row already exists.
 				if (
 					mode === 'replace' ||
-					(mode !== 'update' && (column.notNull || column.primary))
+					(mode === 'upsert' && column.primary) ||
+					(mode !== 'update' && !column.hasDefault && (column.notNull || column.primary))
 				) {
 					throw new Error(`Missing value for column "${key}" in ${mode}`)
 				}
@@ -165,7 +177,8 @@ function collect(
 		}
 		if (position !== columns.length) throw new Error('All rows must specify the same columns')
 	}
-	if (!columns.length) throw new Error(`No values provided for ${mode}`)
+	if (!columns.length && (mode !== 'insert' || !fields.some(([, field]) => field.hasDefault)))
+		throw new Error(`No values provided for ${mode}`)
 	return { columns, cells }
 }
 
@@ -178,6 +191,15 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 		values(input) {
 			let rows = Array.isArray(input) ? input : [input]
 			let { columns, cells } = collect(table, rows, mode)
+			if (!columns.length) {
+				// YQL does not implement DEFAULT VALUES. Each empty struct supplies one input row.
+				let inputs = sql.raw('AsStruct()' + ', AsStruct()'.repeat(rows.length - 1))
+				return new Mutation(
+					session,
+					table,
+					sql`INSERT INTO ${table} SELECT * FROM AS_TABLE([${inputs}])`
+				)
+			}
 			let names = sql.join(
 				columns.map((column) => sql.identifier(column.name)),
 				sql`, `
