@@ -200,9 +200,10 @@ await store.addVectors(vectors, docs, { ids: ['source-a', 'source-b'] })
 ```
 
 `options.ids` takes precedence over `Document.id`. If neither is supplied, the store generates a UUID.
-Supply one non-empty string per document. IDs must be unique within each batch.
+Supply one non-empty string per document. IDs must be unique across each call to `addDocuments()` or `addVectors()`, regardless of `batchSize`.
 Inserting an existing ID replaces the row, including when LangChain `index()` supplies the ID through a `RecordManager`.
 Invalid IDs fail before embedding or schema initialization.
+For `fromTexts()`, pass one metadata object for all texts or an array with one entry per text.
 
 `batchSize` limits both embedding requests and write batches. It defaults to 32 documents.
 A write batch can contain up to 4,096 rows and 8 MiB of estimated payload, including metadata and packed vectors.
@@ -218,10 +219,13 @@ With an index, ingestion and query vectors must match `indexVectorDimension`.
 New tables store the vector format and dimension from the first batch in YDB table attributes.
 To distinguish models of equal dimension, set `embeddingModel` to a stable model ID including its revision when creating the table. Supply the same ID when reopening the store or using a vector mode in `YDBRetriever`.
 Search, writes and deletion by ID require permission to read the schema. The adapter checks the mapped single-column primary key with `DescribeTable` and verifies the vector layout for vector operations.
+An indexed store opened with `fromExistingTable()` checks the stored layout before requesting embeddings. Without a configured dimension, the adapter needs the first vector to check the layout.
 For an external table without the vector attribute, omit `embeddingModel`. The adapter can verify dimensions from a vector index, but only a matching attribute can verify the model ID.
 Reopen the adapter if another process replaces the table.
 
 ## Similarity Search
+
+Text queries must contain at least one non-whitespace character.
 
 ```typescript
 let docs = await store.similaritySearch('restore data', 4)

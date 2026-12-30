@@ -67,6 +67,12 @@ let modeOptions = {
 	hybrid: [...indexed, 'fullTextIndexName'],
 }
 
+export function assertQuery(text: string) {
+	if (typeof text !== 'string' || !text.trim() || !text.isWellFormed()) {
+		throw new TypeError('Expected a non-empty Unicode query')
+	}
+}
+
 function validate(config: YDBRetrieverConfig) {
 	if (!config || typeof config.mode !== 'string' || !Object.hasOwn(modeOptions, config.mode)) {
 		throw new YDBVectorStoreConfigError('Expected fulltext, knn, ann or hybrid mode.')
@@ -112,9 +118,7 @@ export class SearchRetriever extends BaseRetriever {
 	}
 
 	override async invoke(text: string, options?: RunnableConfig) {
-		if (typeof text !== 'string' || !text.trim() || !text.isWellFormed()) {
-			throw new TypeError('Expected a non-empty Unicode query')
-		}
+		assertQuery(text)
 
 		let config = ensureConfig(options)
 		let signal = config.signal ?? new AbortController().signal
