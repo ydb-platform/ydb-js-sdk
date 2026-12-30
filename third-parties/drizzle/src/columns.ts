@@ -10,12 +10,15 @@ import {
 	type ColumnType,
 	entityKind,
 } from 'drizzle-orm'
+import type { YdbVectorConfig } from './vector.js'
 import type { YdbTable } from './core.js'
 
 export class YdbColumn<
 	T extends ColumnBaseConfig<ColumnType> = ColumnBaseConfig<ColumnType>,
 > extends Column<T> {
 	static override readonly [entityKind] = 'YdbColumn'
+
+	declare readonly vector?: YdbVectorConfig
 
 	override getSQLType(): string {
 		return this.columnType
@@ -24,14 +27,18 @@ export class YdbColumn<
 
 export type BuilderConfig = ColumnBuilderBaseConfig<ColumnType>
 
+type ColumnConfig<Data> = ColumnBuilderRuntimeConfig<Data> & {
+	vector?: YdbVectorConfig | undefined
+}
+
 class YdbColumnBuilder<T extends BuilderConfig> {
 	declare readonly _: T
-	#config: ColumnBuilderRuntimeConfig<T['data']>
+	#config: ColumnConfig<T['data']>
 	#encode: (value: T['data']) => T['driverParam']
 	#decode: ((value: unknown) => T['data']) | undefined
 
 	constructor(
-		config: ColumnBuilderRuntimeConfig<T['data']>,
+		config: ColumnConfig<T['data']>,
 		encode: (value: T['data']) => T['driverParam'],
 		decode?: (value: unknown) => T['data']
 	) {
@@ -61,6 +68,8 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 			...this.#config,
 			name: this.#config.name || key,
 		})
+		if (this.#config.vector)
+			Object.defineProperty(field, 'vector', { value: this.#config.vector })
 		field.mapToDriverValue = this.#encode
 		if (this.#decode) field.mapFromDriverValue = this.#decode
 		return field
@@ -69,31 +78,36 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 
 export type { YdbColumnBuilder }
 
-function column<Type extends ColumnType, Data, Param extends value.Primitive | Decimal>(
+export function columnConfig(dataType: ColumnType, columnType: string, name?: string) {
+	return {
+		name: name ?? '',
+		keyAsName: !name,
+		dataType,
+		columnType,
+		notNull: false,
+		primaryKey: false,
+		hasDefault: false,
+		isUnique: false,
+		uniqueName: undefined,
+		uniqueType: undefined,
+		default: undefined,
+		defaultFn: undefined,
+		onUpdateFn: undefined,
+		generated: undefined,
+		generatedIdentity: undefined,
+	}
+}
+
+export function column<Type extends ColumnType, Data, Param extends value.Primitive | Decimal>(
 	dataType: Type,
 	columnType: string,
 	encode: (value: Data) => Param,
-	decode?: (value: unknown) => Data
+	decode?: (value: unknown) => Data,
+	vector?: YdbVectorConfig
 ) {
 	return (name?: string) =>
 		new YdbColumnBuilder<{ dataType: Type; data: Data; driverParam: Param }>(
-			{
-				name: name ?? '',
-				keyAsName: !name,
-				dataType,
-				columnType,
-				notNull: false,
-				primaryKey: false,
-				hasDefault: false,
-				isUnique: false,
-				uniqueName: undefined,
-				uniqueType: undefined,
-				default: undefined,
-				defaultFn: undefined,
-				onUpdateFn: undefined,
-				generated: undefined,
-				generatedIdentity: undefined,
-			},
+			{ ...columnConfig(dataType, columnType, name), vector },
 			encode,
 			decode
 		)
