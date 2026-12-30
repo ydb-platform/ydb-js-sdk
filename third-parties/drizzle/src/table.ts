@@ -160,7 +160,11 @@ export function ydbTable<
 		if (indexes.length)
 			Object.defineProperty(table, YdbTable.Indexes, { value: Object.freeze(indexes) })
 	}
-	if (key) Object.defineProperty(table, YdbTable.PrimaryKey, { value: key })
+	if (key) {
+		if (key.columns.some((field) => field.onUpdateFn))
+			throw new Error('Primary key columns cannot have update functions')
+		Object.defineProperty(table, YdbTable.PrimaryKey, { value: key })
+	}
 	return table as YdbTableWithColumns<Config>
 }
 
