@@ -13,6 +13,7 @@ import {
 	isSQLWrapper,
 	sql,
 } from 'drizzle-orm'
+import { withMode } from './column-mode.js'
 import type { YdbVectorConfig } from './vector.js'
 import type { YdbTable } from './core.js'
 
@@ -204,7 +205,8 @@ export function column<Type extends ColumnType, Data, Param extends value.Primit
 function sequence<Type extends ColumnType, Data, Param extends value.Primitive>(
 	dataType: Type,
 	columnType: string,
-	encode: (v: Data) => Param
+	encode: (v: Data) => Param,
+	decode?: (value: unknown) => Data
 ) {
 	return (name?: string) => {
 		if (name !== undefined && typeof name !== 'string')
@@ -216,23 +218,82 @@ function sequence<Type extends ColumnType, Data, Param extends value.Primitive>(
 			notNull: true
 			hasDefault: true
 			isAutoincrement: true
-		}>({ ...columnConfig(dataType, columnType, name), notNull: true, hasDefault: true }, encode)
+		}>(
+			{ ...columnConfig(dataType, columnType, name), notNull: true, hasDefault: true },
+			encode,
+			decode
+		)
 	}
+}
+
+function safeInteger(input: number) {
+	if (!Number.isSafeInteger(input))
+		throw new RangeError(
+			'Expected a safe integer. Use bigint or string mode for larger values.'
+		)
+	return input
+}
+
+function readNumber(input: unknown) {
+	return safeInteger(Number(input))
+}
+
+function integerText(input: string) {
+	if (typeof input !== 'string' || !/^(?:0|-?[1-9]\d{0,19})$/u.test(input))
+		throw new TypeError('Expected a canonical decimal integer string')
+	return BigInt(input)
 }
 
 // Explicit IDs do not advance a YDB sequence. Synchronize it after importing existing rows.
 export let smallserial = sequence('number int16', 'SmallSerial', (v: number) => new value.Int16(v))
 export let serial = sequence('number int32', 'Serial', (v: number) => new value.Int32(v))
-export let bigserial = sequence('bigint int64', 'BigSerial', (v: bigint) => new value.Int64(v))
+export let bigserial = withMode('bigint', {
+	bigint: sequence('bigint int64', 'BigSerial', (v: bigint) => new value.Int64(v)),
+	number: sequence(
+		'number int53',
+		'BigSerial',
+		(v: number) => new value.Int64(BigInt(safeInteger(v))),
+		readNumber
+	),
+	string: sequence(
+		'string int64',
+		'BigSerial',
+		(v: string) => new value.Int64(integerText(v)),
+		String
+	),
+})
 
 export let uint8 = column('number uint8', 'Uint8', (v: number) => new value.Uint8(v))
 export let uint16 = column('number uint16', 'Uint16', (v: number) => new value.Uint16(v))
 export let uint32 = column('number uint32', 'Uint32', (v: number) => new value.Uint32(v))
-export let uint64 = column('bigint uint64', 'Uint64', (v: bigint) => new value.Uint64(v))
+export let uint64 = withMode('bigint', {
+	bigint: column('bigint uint64', 'Uint64', (v: bigint) => new value.Uint64(v)),
+	number: column(
+		'number uint53',
+		'Uint64',
+		(v: number) => new value.Uint64(BigInt(safeInteger(v))),
+		readNumber
+	),
+	string: column(
+		'string uint64',
+		'Uint64',
+		(v: string) => new value.Uint64(integerText(v)),
+		String
+	),
+})
 export let int8 = column('number int8', 'Int8', (v: number) => new value.Int8(v))
 export let int16 = column('number int16', 'Int16', (v: number) => new value.Int16(v))
 export let int32 = column('number int32', 'Int32', (v: number) => new value.Int32(v))
-export let int64 = column('bigint int64', 'Int64', (v: bigint) => new value.Int64(v))
+export let int64 = withMode('bigint', {
+	bigint: column('bigint int64', 'Int64', (v: bigint) => new value.Int64(v)),
+	number: column(
+		'number int53',
+		'Int64',
+		(v: number) => new value.Int64(BigInt(safeInteger(v))),
+		readNumber
+	),
+	string: column('string int64', 'Int64', (v: string) => new value.Int64(integerText(v)), String),
+})
 export let float = column('number float', 'Float', (v: number) => new value.Float(v))
 export let double = column('number double', 'Double', (v: number) => new value.Double(v))
 export let boolean = column('boolean', 'Bool', (v: boolean) => new value.Bool(v))
