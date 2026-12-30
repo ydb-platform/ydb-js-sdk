@@ -176,6 +176,11 @@ function collect(
 			cells.push(value)
 		}
 		if (position !== columns.length) throw new Error('All rows must specify the same columns')
+		if (position === 0 && mode === 'insert') {
+			let prototype = Object.getPrototypeOf(row)
+			if (prototype !== Object.prototype && prototype !== null)
+				throw new TypeError('Use a plain object for a default-only insert')
+		}
 	}
 	if (!columns.length && (mode !== 'insert' || !fields.some(([, field]) => field.hasDefault)))
 		throw new Error(`No values provided for ${mode}`)

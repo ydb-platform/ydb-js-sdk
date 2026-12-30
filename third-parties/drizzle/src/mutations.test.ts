@@ -163,3 +163,12 @@ test('awaiting returning() does not retry failed writes', async () => {
 	await expect(query.returning()).rejects.toBe(failure)
 	expect(execute).toHaveBeenCalledTimes(1)
 })
+
+test('only an empty record can request a default-only row', () => {
+	let items = ydbTable('items', { id: uint32().primaryKey().default(1) })
+	let builder = insert(session, items, 'insert')
+	expect(() => builder.values(new Date())).toThrow(/plain object/u)
+	expect(() => builder.values([{}, new Map()])).toThrow(/plain object/u)
+	expect(() => builder.values(Object.create({ id: 2 }))).toThrow(/plain object/u)
+	expect(builder.values(Object.create(null)).toSQL()).toEqual(builder.values({}).toSQL())
+})
