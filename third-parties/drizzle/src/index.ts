@@ -6,6 +6,8 @@ import {
 } from '@ydbjs/query/interop'
 import type { SQL } from 'drizzle-orm'
 import { type YdbSelection, select } from './select.js'
+import type { YdbTable } from './core.js'
+import { insert, remove, update } from './mutations.js'
 import pkg from '../package.json' with { type: 'json' }
 import { type ExecuteOptions, Session } from './session.js'
 
@@ -32,6 +34,28 @@ class YdbDatabase implements AsyncDisposable {
 
 	select<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {
 		return select(this.#session, fields)
+	}
+
+	insert<T extends YdbTable>(table: T) {
+		return insert(this.#session, table, 'insert')
+	}
+
+	/** Existing rows retain omitted nullable columns. All rows in one call must set the same columns. */
+	upsert<T extends YdbTable>(table: T) {
+		return insert(this.#session, table, 'upsert')
+	}
+
+	/** Provide every declared column. YDB also resets any columns absent from the table declaration. */
+	replace<T extends YdbTable>(table: T) {
+		return insert(this.#session, table, 'replace')
+	}
+
+	update<T extends YdbTable>(table: T) {
+		return update(this.#session, table)
+	}
+
+	delete(table: YdbTable) {
+		return remove(this.#session, table)
 	}
 
 	close() {
