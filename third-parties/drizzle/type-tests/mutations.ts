@@ -33,6 +33,8 @@ db.replace(users).values(row)
 db.replace(users).values({ ...row, group: undefined })
 // @ts-expect-error Primary keys cannot be updated.
 db.update(users).set({ id: 2n })
+// @ts-expect-error A patch variable cannot smuggle a primary key into SET.
+db.update(users).set(row)
 // @ts-expect-error The schema uses the property name, not the physical column name.
 db.update(users).set({ display_name: 'Bob' })
 // @ts-expect-error A required field cannot be nulled.

@@ -30,11 +30,9 @@ export interface InsertBuilder<T extends YdbTable, M extends InsertMode> {
 }
 
 export type UpdateSet<T extends YdbTable> = {
-	[
-		K in keyof T['_']['columns'] as T['_']['columns'][K]['_']['isPrimaryKey'] extends true
-			? never
-			: K
-	]?: GetColumnData<T['_']['columns'][K]> | SQL | undefined
+	[K in keyof T['_']['columns']]?: T['_']['columns'][K]['_']['isPrimaryKey'] extends true
+		? never
+		: GetColumnData<T['_']['columns'][K]> | SQL | undefined
 }
 
 export class Mutation extends QueryPromise<void> {
