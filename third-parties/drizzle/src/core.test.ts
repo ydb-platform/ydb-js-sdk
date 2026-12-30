@@ -10,7 +10,19 @@ import {
 import { expect, test } from 'vitest'
 
 import { compile } from './dialect.ts'
-import { boolean, double, int32, int64, text, timestamp, uint32, uint64, ydbTable } from './core.ts'
+import {
+	boolean,
+	double,
+	getTableConfig,
+	int32,
+	int64,
+	primaryKey,
+	text,
+	timestamp,
+	uint32,
+	uint64,
+	ydbTable,
+} from './core.ts'
 
 test('YDB columns bind the exact YDB parameter types', () => {
 	let events = ydbTable('events', {
@@ -75,4 +87,57 @@ test('YDB table rejects duplicate physical column names', () => {
 	expect(() => ydbTable('users', { id: uint64(), duplicate: text('id') })).toThrow(
 		/Duplicate column "id"/u
 	)
+})
+
+test('primary key order is independent of property order and physical column names', () => {
+	let users = ydbTable(
+		'users',
+		{
+			userId: uint64('user_id').notNull(),
+			managerId: uint64('manager_id').notNull(),
+			tenantId: uint64('tenant_id').notNull(),
+		},
+		(t) => [primaryKey({ columns: [t.tenantId, t.userId], name: 'users_pk' })]
+	)
+
+	let { primaryKeys } = getTableConfig(users)
+	expect(primaryKeys).toHaveLength(1)
+	expect(primaryKeys[0]!.name).toBe('users_pk')
+	expect(primaryKeys[0]!.columns.map((c) => c.name)).toEqual(['tenant_id', 'user_id'])
+	expect(primaryKeys[0]!.columns[0]).toBe(users.tenantId)
+	expect(users.tenantId.primary).toBe(true)
+	expect(users.userId.primary).toBe(true)
+	expect(users.managerId.primary).toBe(false)
+})
+
+test('inline key declarations keep their order and cannot be mixed with a table key', () => {
+	let fields = { a: uint64().primaryKey(), b: uint64().primaryKey() }
+	let table = ydbTable('items', fields)
+	expect(getTableConfig(table).primaryKeys[0]!.columns).toEqual([table.a, table.b])
+	expect(() => ydbTable('items', fields, (t) => [primaryKey({ columns: [t.b, t.a] })])).toThrow(
+		/inline/u
+	)
+})
+
+test('invalid primary keys fail while declaring the schema', () => {
+	let fields = { id: uint64() }
+	let other = ydbTable('items', fields)
+	expect(() => ydbTable('items', fields, () => [primaryKey({ columns: [] })])).toThrow(
+		/at least one/u
+	)
+	expect(() => ydbTable('items', fields, (t) => [primaryKey({ columns: [t.id, t.id] })])).toThrow(
+		/Duplicate/u
+	)
+	expect(() => ydbTable('items', fields, () => [primaryKey({ columns: [other.id] })])).toThrow(
+		/belong/u
+	)
+	expect(() =>
+		ydbTable('items', fields, (t) => [primaryKey({ columns: [t.id.as('id')] })])
+	).toThrow(/belong/u)
+	expect(() =>
+		ydbTable('items', fields, (t) => [
+			primaryKey({ columns: [t.id] }),
+			primaryKey({ columns: [t.id] }),
+		])
+	).toThrow(/one primary key/u)
 })

@@ -3,6 +3,7 @@ import {
 	double,
 	int32,
 	int64,
+	primaryKey,
 	text,
 	timestamp,
 	uint32,
@@ -56,3 +57,36 @@ eq(users.id, 1n)
 eq(users.id, 1)
 // @ts-expect-error Physical names are not TS keys.
 eq(users.display_name, 'Ada')
+
+let members = ydbTable(
+	'members',
+	{
+		userId: uint64('user_id').notNull(),
+		managerId: uint64('manager_id').notNull(),
+		tenantId: uint64('tenant_id').notNull(),
+	},
+	(t) => [primaryKey({ columns: [t.tenantId, t.userId] })]
+)
+
+expectTypeOf<typeof members.tenantId._.isPrimaryKey>().toEqualTypeOf<true>()
+expectTypeOf<typeof members.userId._.isPrimaryKey>().toEqualTypeOf<true>()
+expectTypeOf<typeof members.managerId._.isPrimaryKey>().toEqualTypeOf<false>()
+expectTypeOf<typeof members.$inferInsert>().toEqualTypeOf<{
+	userId: bigint
+	managerId: bigint
+	tenantId: bigint
+}>()
+
+let entries = ydbTable('entries', { id: uint64(), version: uint32(), note: text() }, (t) => [
+	primaryKey({ columns: [t.id, t.version] }),
+])
+expectTypeOf<typeof entries.$inferInsert>().toEqualTypeOf<{
+	id: bigint | null
+	version: number | null
+	note?: string | null | undefined
+}>()
+
+// @ts-expect-error A key needs at least one column.
+primaryKey({ columns: [] })
+// @ts-expect-error The key must reference the table being declared.
+ydbTable('other', { id: uint64() }, (t) => [primaryKey({ columns: [t.id, users.id] })])
