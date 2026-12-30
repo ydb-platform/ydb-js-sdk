@@ -3,46 +3,37 @@ import {
 	EmptyFilter,
 	One,
 	SQL,
-	aliasedTableColumn,
 	and,
 	getOriginalColumnFromAlias,
 	getTableColumns,
-	getTableName,
 	isNoop,
 	isSQLWrapper,
 	relationExtrasToSQL,
-	relationsFilterToSQL,
 	relationsOrderToSQL,
 	sql,
 } from 'drizzle-orm'
 import type {
 	AnyRelation,
-	AnyTableFilter,
+	AnyRelationsFilter,
 	BuildRelationalQueryResult,
 	Extras,
 	OrderBy,
-	RelationsBuilderColumnBase,
 	TableRelationalConfig,
 	TablesRelationalConfig,
 } from 'drizzle-orm/relations'
 import { YdbColumn } from './columns.js'
-import { checkPredicate } from './dialect.js'
+import { predicate, record } from './relations-filters.js'
+import { joinAlias, joinKeys, keyColumns, parentKeys } from './relations-keys.js'
 import { type YdbTable, checkTable } from './table.js'
 
 interface Options {
 	columns?: Record<string, boolean | undefined>
 	extras?: Extras
-	where?: AnyTableFilter | typeof EmptyFilter
+	where?: AnyRelationsFilter | typeof EmptyFilter
 	orderBy?: OrderBy
 	with?: Record<string, Options | boolean | undefined>
 	limit?: number
 	offset?: number
-}
-
-function record(value: unknown, key: string): asserts value is Record<string, unknown> {
-	if (Object.prototype.toString.call(value) !== '[object Object]' || value instanceof SQL) {
-		throw new TypeError(`Expected an object for "${key}" in a relational query`)
-	}
 }
 
 function options(config: unknown, one: boolean) {
@@ -83,36 +74,6 @@ function selection(columns: Record<string, YdbColumn>, fields: Options['columns'
 	return include.length || !exclude ? include : keys.filter((key) => fields[key] !== false)
 }
 
-// Drizzle reads objects as operator maps. An Instant or Date has no enumerable
-// operators, so shorthand equality would silently remove the predicate.
-function checkFilter(filter: unknown, field = false) {
-	if (filter === EmptyFilter) return
-	if (field && typeof filter !== 'object') return
-	record(filter, field ? 'where (use { eq: value } for object values)' : 'where')
-	for (let [key, value] of Object.entries(filter)) {
-		if (value === EmptyFilter) continue
-		if (key === 'AND' || key === 'OR') {
-			if (!Array.isArray(value)) throw new TypeError(`Expected an array for ${key}`)
-			for (let child of value) checkFilter(child, field)
-		} else if (key === 'NOT') {
-			checkFilter(value, field)
-		} else if (!field && key !== 'RAW') {
-			checkFilter(value, true)
-		}
-	}
-}
-
-function predicate(table: YdbTable, filter: Options['where']) {
-	if (filter === undefined || filter === EmptyFilter) return undefined
-	checkFilter(filter)
-	// Passing only the table excludes correlated filters, which YQL cannot resolve.
-	let chunks = relationsFilterToSQL(table, filter).sql
-	if (!chunks) return undefined
-	let condition = new SQL(chunks)
-	checkPredicate(condition)
-	return condition
-}
-
 function extraFields(table: YdbTable, extras: Extras) {
 	let fields: Extras = Object.create(null)
 	for (let [key, input] of Object.entries(extras)) {
@@ -131,33 +92,12 @@ function extraFields(table: YdbTable, extras: Extras) {
 	return relationExtrasToSQL(table, fields)
 }
 
-function keyColumns(columns: RelationsBuilderColumnBase[]) {
-	return columns.map(({ _: { column } }) => {
-		if (!(column instanceof YdbColumn)) throw new TypeError('Expected a YDB relation key')
-		return column
-	})
-}
-
-function joinAlias(table: YdbTable, name: string) {
-	return getTableName(table) === name ? name + '_' : name
-}
-
-function joinKeys(keys: (YdbColumn | SQL)[], target: string[], alias: string) {
-	return sql.join(
-		keys.map(
-			(field, i) => sql`${field} = ${sql.identifier(alias)}.${sql.identifier(target[i]!)}`
-		),
-		sql` AND `
-	)
-}
-
 interface Edge {
 	key: string
 	relation: AnyRelation
 	child: TableRelationalConfig
 	config: Options
 	source: YdbColumn[]
-	target: YdbColumn[]
 }
 
 function children(
@@ -179,7 +119,6 @@ function children(
 			child,
 			config: config === true ? {} : config,
 			source: keyColumns(relation.sourceColumns),
-			target: keyColumns(relation.targetColumns),
 		})
 	}
 	return result
@@ -198,24 +137,10 @@ function hiddenName(table: YdbTable, name: string) {
 }
 
 function joinParent(table: YdbTable, source: SQL, { rows, edge, keyNames }: Parent) {
-	let { through, throughTable } = edge.relation
-	let partition = edge.target
+	let partition = parentKeys(table, edge.relation, source)
 	let hidden: SQL[] = []
 	let keys: (YdbColumn | SQL)[] = partition
-	if (through) {
-		checkTable(throughTable)
-		let link = joinAlias(table, 'link')
-		let target = keyColumns(through.target)
-		let on = joinKeys(
-			edge.target,
-			target.map((column) => column.name),
-			link
-		)
-		source.append(sql` INNER JOIN ${throughTable} AS ${sql.identifier(link)} ON ${on}`)
-
-		// A target can belong to several parents. Rank and group by the junction's
-		// parent key, which can differ in width from the target key.
-		partition = keyColumns(through.source).map((field) => aliasedTableColumn(field, link))
+	if (edge.relation.through) {
 		keys = partition.map((field, i) => {
 			let label = sql.identifier(hiddenName(table, '__parent' + i))
 			hidden.push(sql`${field} AS ${label}`)
@@ -312,15 +237,15 @@ export function relationalSQL(
 		if (!output.length && !nested.length)
 			throw new Error(`No fields selected for "${current.name}"`)
 
+		let source = sql` FROM ${table}`
 		let relation = parent?.edge.relation
 		let where = and(
-			predicate(table, params.where),
+			predicate(table, params.where, { schema, current, source, nextAlias: 0 }),
 			relation?.isFilterReversed ? undefined : predicate(table, relation?.where)
 		)
 		let order =
 			params.orderBy === undefined ? undefined : relationsOrderToSQL(table, params.orderBy)
 		let orderBy = order ? sql` ORDER BY ${new SQL(order)}` : sql.empty()
-		let source = sql` FROM ${table}`
 		let keys: (YdbColumn | SQL)[] = []
 		let rank: SQL | undefined
 		let fields = sql`${table}.*`
@@ -334,7 +259,10 @@ export function relationalSQL(
 				let projected = extras?.sql
 					? Object.values(columns)
 					: selected.map((key) => columns[key]!)
-				let needed = new Set([...parent.edge.target, ...projected])
+				let needed = new Set(projected)
+				if (!parent.edge.relation.through) {
+					for (let key of link.partition) needed.add(key)
+				}
 				for (let edge of nested) {
 					for (let field of edge.source) needed.add(field)
 				}
