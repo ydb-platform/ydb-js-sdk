@@ -9,6 +9,7 @@ import {
 	aliasedTable,
 	aliasedTableSQL,
 	entityKind,
+	getColumnFromDecoder,
 	getTableColumns,
 	getTableName,
 	isTableAlias,
@@ -147,16 +148,18 @@ export function derived<Name extends string, Row, With extends boolean>(
 	source._.requires = requires
 	for (let { key, name, field, notNull } of fields) {
 		if (key in source) throw new Error(`Reserved subquery field "${key}"`)
+		// Drizzle's min/max carry the source column as their decoder. Predicates need its encoder too.
+		let origin = field instanceof YdbColumn ? field : getColumnFromDecoder(field)
 		let config =
-			field instanceof YdbColumn
-				? columnConfig(field.dataType, field.columnType, name)
+			origin instanceof YdbColumn
+				? columnConfig(origin.dataType, origin.columnType, name)
 				: columnConfig('custom', 'YdbExpression', name)
 		// Subquery implements the same column qualifier as Table in Drizzle's SQL renderer.
 		let column = new YdbColumn(source as unknown as Table, { ...config, notNull })
-		if (field instanceof YdbColumn) {
-			if (field.vector) Object.defineProperty(column, 'vector', { value: field.vector })
-			column.mapToDriverValue = field.mapToDriverValue
-			column.mapFromDriverValue = field.mapFromDriverValue
+		if (origin instanceof YdbColumn) {
+			if (origin.vector) Object.defineProperty(column, 'vector', { value: origin.vector })
+			column.mapToDriverValue = origin.mapToDriverValue
+			column.mapFromDriverValue = origin.mapFromDriverValue
 		} else {
 			// SQL.mapWith stores its decoder on the expression, omitted from Drizzle's declarations.
 			let expression = field instanceof SQL.Aliased ? field.sql : field
