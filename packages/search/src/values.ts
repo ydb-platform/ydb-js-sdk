@@ -234,8 +234,8 @@ export class Batch {
 		let bytes = 0
 
 		for (let item of row.items) {
-			let scalar = item instanceof Optional ? item.item : item
-			bytes += fieldBytes((scalar as Primitive | null)?.value)
+			let primitive = item instanceof Optional ? item.item : item
+			bytes += fieldBytes((primitive as Primitive | null)?.value)
 		}
 
 		if (bytes > maxBatchBytes) {
