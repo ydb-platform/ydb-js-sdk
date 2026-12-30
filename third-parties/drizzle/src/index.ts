@@ -11,6 +11,7 @@ import { insert, remove, update } from './mutations.js'
 import pkg from '../package.json' with { type: 'json' }
 import { type ExecuteOptions, Session } from './session.js'
 
+export type { InsertBuilder, Mutation, UpdateSet } from './mutations.js'
 export type { YdbSelect, YdbSelection } from './select.js'
 export type { ExecuteOptions } from './session.js'
 
