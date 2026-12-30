@@ -18,7 +18,7 @@ export type {
 	YdbRelationalQuery,
 	YdbRelationalQueryBuilder,
 } from './relations.js'
-export type { InsertBuilder, Mutation, UpdateSet } from './mutations.js'
+export type { InsertBuilder, Mutation, ReturningMutation, UpdateSet } from './mutations.js'
 export type { Derived as YdbDerived, YdbSubquery } from './sources.js'
 export type { WithBuilder, YdbCTE, YdbSelect, YdbSelectBuilder, YdbSelection } from './select.js'
 export type { ExecuteOptions } from './session.js'
@@ -70,7 +70,7 @@ class Statements<R extends TablesRelationalConfig> {
 		return update(this.#session, table)
 	}
 
-	delete(table: YdbTable) {
+	delete<T extends YdbTable>(table: T) {
 		return remove(this.#session, table)
 	}
 }
