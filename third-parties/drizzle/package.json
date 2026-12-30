@@ -36,6 +36,10 @@
 		"./core": {
 			"types": "./dist/core.d.ts",
 			"import": "./dist/core.js"
+		},
+		"./migrator": {
+			"types": "./dist/migrator.d.ts",
+			"import": "./dist/migrator.js"
 		}
 	},
 	"publishConfig": {
