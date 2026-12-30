@@ -395,6 +395,23 @@ Set `maxRows` from 1 to 4,096. For replacement the budget covers the union of ol
 `deleteWhere` requires a nonempty filter. `replaceWhere` accepts equality on one or more required string, integer or boolean fields and can scope a group by a component of a composite key. Each incoming record must match all of them. Existing IDs outside the group are rejected. Supply one nonempty complete batch. Use `deleteWhere` to remove a group entirely.
 Scope all operations in trusted code. A filter may still match the whole table. After a lost commit response inspect the group before deciding whether to retry.
 
+### Clean up in pages
+
+Use `deleteWhere` when the entire deletion must fit one transaction. For background cleanup, `deletePage` commits up to `limit` matching rows per call and returns the count.
+
+```ts
+let filter = { source: 'retired-manual' }
+let limit = 256
+let removed = 0
+
+do {
+  removed = await passages.deletePage({ filter, limit }, signal)
+} while (removed === limit)
+```
+
+A page requires a nonempty filter and a limit of 1–4,096. Previously committed pages stay deleted if a later call fails. An interrupted call can have an unknown outcome. Recheck the remaining rows before retrying.
+Use a stable filter and one deadline. Concurrent writes can introduce new matches. The operation has no cursor or ordering guarantee and is unavailable on `withTransaction(tx)`.
+
 ## Combine search records and application SQL
 
 Pass the transaction tag from `sql.begin()` to `docs.withTransaction(tx)` for `get`, `getRange`, `count`, `patch`, `delete`, `upsert`, `deleteWhere` and `replaceWhere`.
