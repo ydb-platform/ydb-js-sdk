@@ -1,7 +1,7 @@
 /// <reference lib="esnext.temporal" preserve="true" />
 
 import { isUint8Array } from 'node:util/types'
-import { Decimal, DecimalType } from '@ydbjs/value/decimal'
+import type { Decimal } from '@ydbjs/value/decimal'
 import * as value from '@ydbjs/value/primitive'
 import {
 	Column,
@@ -389,31 +389,4 @@ export function jsonDocument<T = JsonValue>(name?: string) {
 		'JsonDocument',
 		(v: T) => new value.JsonDocument(JSON.stringify(v))
 	)(name)
-}
-
-export interface YdbDecimalConfig {
-	precision: number
-	scale: number
-}
-
-type DecimalBuilder = YdbColumnBuilder<{
-	dataType: 'string numeric'
-	data: string
-	driverParam: Decimal
-}>
-
-export function decimal(config: YdbDecimalConfig): DecimalBuilder
-export function decimal(name: string, config: YdbDecimalConfig): DecimalBuilder
-export function decimal(
-	nameOrOptions: string | YdbDecimalConfig,
-	options?: YdbDecimalConfig
-): DecimalBuilder {
-	let config = typeof nameOrOptions === 'string' ? options : nameOrOptions
-	if (!config) throw new TypeError('decimal() requires precision and scale')
-	let type = new DecimalType(config.precision, config.scale)
-	return column('string numeric', `Decimal(${type.precision},${type.scale})`, (v: string) => {
-		if (typeof v !== 'string')
-			throw new TypeError('Provide a decimal string to preserve precision')
-		return new Decimal(v, type)
-	})(typeof nameOrOptions === 'string' ? nameOrOptions : undefined)
 }

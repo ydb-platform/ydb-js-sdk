@@ -27,12 +27,10 @@ export {
 export {
 	YdbColumn,
 	type YdbColumnBuilder,
-	type YdbDecimalConfig,
 	type JsonValue,
 	bigserial,
 	boolean,
 	bytes,
-	decimal,
 	double,
 	dyNumber,
 	float,
@@ -61,6 +59,7 @@ export {
 	yson,
 } from './columns.js'
 
+export { decimal, type YdbDecimalConfig } from './decimal.js'
 export { date, date32, datetime, datetime64, timestamp, timestamp64 } from './temporal-modes.js'
 export { createIndex, createTable } from './ddl.js'
 export { alias } from './sources.js'
