@@ -3,7 +3,7 @@ import { expect, test } from 'vitest'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
 import { QueryClient, query } from '@ydbjs/query'
-import { Double, Json, type Primitive, Uint32, Utf8 } from '@ydbjs/value/primitive'
+import { Double, Json, type Primitive, Uint32, Uint64, Utf8 } from '@ydbjs/value/primitive'
 
 import { resultPart, startClientServer, statusPart } from '../../query/src/client.fixtures.ts'
 import { DocumentConflictError, DocumentStore } from './index.ts'
@@ -26,6 +26,8 @@ function row(fields: Record<string, Primitive>) {
 		},
 	})
 }
+
+let primaryKey = ['documentId', 'chunkIndex']
 
 let embedding = {
 	model: 'test',
@@ -105,6 +107,35 @@ test('rejects oversized passage rows before calling the embedding provider', asy
 	expect(server.createCount).toBe(0)
 })
 
+test('the document budget counts the composite key once per passage', async ({ signal }) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([])
+		},
+	})
+
+	mockTables(server, embedding.model, primaryKey)
+	await using sql = query(server.driver)
+	let calls = 0
+	await using store = new DocumentStore(sql, {
+		table: 'docs',
+		embedding: {
+			...embedding,
+			embed: async (texts) => {
+				calls++
+				return embedding.embed(texts)
+			},
+		},
+	})
+
+	// Each row uses 8,002 text bytes and 190 bytes of other fields, exactly 8 MiB in total.
+	let chunks = Array<string>(1024).fill('x'.repeat(8002))
+	await expect(store.add({ id: 'key', chunks }, signal)).resolves.toMatchObject({
+		chunkCount: 1024,
+	})
+	expect(calls).toBe(1)
+})
+
 test('embedding survives a transaction replay and is skipped for an unchanged version', async ({
 	signal,
 }) => {
@@ -114,9 +145,15 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 
 	using server = await startClientServer({
 		async *executeQuery(request) {
-			if (request.parameters.$p0?.value?.value.case === 'textValue') {
+			let sql = request.query.value
+			if (sql && 'text' in sql && sql.text.startsWith('SELECT')) {
 				yield version
-					? row({ version: new Utf8(version), chunkCount: new Uint32(2) })
+					? row({
+							documentId: new Utf8('a'),
+							chunkIndex: new Uint32(0),
+							version: new Utf8(version),
+							chunkCount: new Uint32(2),
+						})
 					: resultPart([])
 			} else {
 				yield statusPart(++attempts === 1 ? Status.ABORTED : Status.SUCCESS)
@@ -124,7 +161,7 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 		},
 	})
 
-	mockTables(server, embedding.model)
+	mockTables(server, embedding.model, primaryKey)
 	await using client = new QueryClient(server.driver)
 	await using store = new DocumentStore(client, {
 		table: 'docs',
@@ -158,21 +195,23 @@ test('a failed replacement rolls back the tail deletion in the same transaction'
 }) => {
 	using server = await startClientServer({
 		async *executeQuery(request) {
-			if (request.parameters.$p0?.value?.value.case === 'textValue') {
-				yield row({ version: new Utf8('original'), chunkCount: new Uint32(5) })
+			let sql = request.query.value
+			if (sql && 'text' in sql && sql.text.startsWith('SELECT')) {
+				yield row({
+					documentId: new Utf8('id'),
+					chunkIndex: new Uint32(0),
+					version: new Utf8('original'),
+					chunkCount: new Uint32(5),
+				})
+			} else if (sql && 'text' in sql && sql.text.includes('DELETE FROM')) {
+				yield row({ affected: new Uint64(2n) })
 			} else {
-				yield statusPart(
-					request.query.value &&
-						'text' in request.query.value &&
-						request.query.value.text.startsWith('UPSERT')
-						? Status.BAD_REQUEST
-						: Status.SUCCESS
-				)
+				yield statusPart(Status.BAD_REQUEST)
 			}
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, primaryKey)
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'docs' })
 
@@ -180,11 +219,13 @@ test('a failed replacement rolls back the tail deletion in the same transaction'
 		store.add({ id: 'id', chunks: ['a', 'b', 'c'], expectedVersion: 'original' }, signal)
 	).rejects.toMatchObject({ code: Status.BAD_REQUEST })
 
-	expect(
-		server.executions[1]?.parameters.$p0?.value?.items.map((item) => {
-			return item.value.value
-		})
-	).toEqual(['id#3', 'id#4'])
+	let [, deletion, write] = server.executions
+	expect(deletion?.query.value).toMatchObject({ text: expect.stringContaining('DELETE FROM') })
+	expect(write?.query.value).toMatchObject({ text: expect.stringContaining('UPSERT INTO') })
+	expect(deletion?.txControl?.txSelector).toEqual(write?.txControl?.txSelector)
+	expect(Object.values(deletion!.parameters).map((p) => p.value!.value.value)).toEqual(
+		expect.arrayContaining(['id', 3, 5])
+	)
 	expect(server.commits).toHaveLength(0)
 	expect(server.rollbacks).toHaveLength(1)
 
@@ -204,25 +245,23 @@ test('search preserves passage identity, exposes only native scores and never re
 			let sql = request.query.value
 
 			if (sql && 'text' in sql && sql.text.includes('SELECT')) {
+				let key = { documentId: new Utf8('guide'), chunkIndex: new Uint32(1) }
 				let fields = {
-					documentId: new Utf8('guide'),
-					chunkIndex: new Uint32(1),
 					text: new Utf8('restore'),
 					metadata: new Json('{"lang":"en"}'),
 					version: new Utf8('v'),
 				}
-				let id = new Utf8('guide#1')
 
 				yield sql.text.includes('HybridRank')
-					? row({ id, ...fields })
-					: row({ id, score: new Double(1), ...fields })
+					? row({ ...key, ...fields })
+					: row({ ...key, score: new Double(1), ...fields })
 			} else {
 				yield statusPart(Status.SUCCESS)
 			}
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, primaryKey)
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'docs', embedding })
 
@@ -258,7 +297,7 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 		},
 	})
 
-	mockTables(server, embedding.model)
+	mockTables(server, embedding.model, primaryKey)
 	await using sql = query(server.driver)
 	let writes: string[][] = []
 	let queries: string[] = []
@@ -297,7 +336,7 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 
 test('query embeddings must pass dimension, finite and cosine checks before search', async () => {
 	using server = await startClientServer()
-	mockTables(server, embedding.model)
+	mockTables(server, embedding.model, primaryKey)
 	await using sql = query(server.driver)
 
 	let vector = [1]
@@ -322,7 +361,7 @@ test('a cancelled query stops waiting for a slow encoder without sending a query
 	signal,
 }) => {
 	using server = await startClientServer()
-	mockTables(server, embedding.model)
+	mockTables(server, embedding.model, primaryKey)
 	await using sql = query(server.driver)
 
 	let entered = Promise.withResolvers<AbortSignal>()
@@ -355,12 +394,15 @@ test('disposal aborts a pending model call before any write and leaves the pool 
 	signal,
 }) => {
 	using server = await startClientServer({
-		async *executeQuery() {
-			yield resultPart([])
+		async *executeQuery(request) {
+			let sql = request.query.value
+			yield sql && 'text' in sql && sql.text.includes('DELETE FROM')
+				? row({ affected: new Uint64(0n) })
+				: resultPart([])
 		},
 	})
 
-	mockTables(server, embedding.model)
+	mockTables(server, embedding.model, primaryKey)
 	await using client = new QueryClient(server.driver)
 
 	let entered = Promise.withResolvers<AbortSignal>()
@@ -392,26 +434,30 @@ test('get reads metadata once, skips embeddings and rejects an incomplete snapsh
 	signal,
 }) => {
 	let remaining = 1
-	let shared = { version: new Utf8('v1'), documentId: new Utf8('guide') }
+	let documentId = new Utf8('guide')
+	let version = new Utf8('v1')
 
 	using server = await startClientServer({
 		async *executeQuery(request) {
-			if (request.parameters.$p0?.value?.value.case === 'textValue') {
+			let sql = request.query.value
+			if (sql && 'text' in sql && sql.text.includes('metadata')) {
 				yield row({
-					...shared,
-					chunkCount: new Uint32(2),
+					documentId,
 					chunkIndex: new Uint32(0),
+					version,
+					chunkCount: new Uint32(2),
 					text: new Utf8('one'),
 					metadata: new Json('{"language":"en"}'),
 				})
 			} else if (remaining-- > 0) {
-				yield row({ ...shared, chunkIndex: new Uint32(1), text: new Utf8('two') })
+				yield row({ documentId, chunkIndex: new Uint32(1), version, text: new Utf8('two') })
 			} else {
 				yield resultPart([])
 			}
 		},
 	})
 
+	mockTables(server, embedding.model, primaryKey)
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'guides', embedding })
 
@@ -443,7 +489,7 @@ test('a document keeps one table and encoder even when configuration uses getter
 			yield resultPart([])
 		},
 	})
-	mockTables(server, 'first-model')
+	mockTables(server, 'first-model', primaryKey)
 	await using sql = query(server.driver)
 
 	let tables = ['first', 'second']

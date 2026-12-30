@@ -41,7 +41,10 @@ await manuals.delete(id, signal)
 ```
 
 The [document example](../../examples/search/src/documents.ts) uses BM25 without an embedding model. `create()` creates the table and the text index. A failed second statement can leave the table in place.
-Supply either one non-empty `text` or an ordered array of non-empty `chunks`. The application chooses boundaries. Each passage is one row with a copy of the metadata. A document must fit in one batch (up to 4,096 passages and 8 MiB of estimated payload including vectors).
+Supply either one non-empty `text` or an ordered array of non-empty `chunks`. The application chooses boundaries. A document must fit in one batch (up to 4,096 passages and 8 MiB of estimated payload including vectors).
+Each passage is one row keyed by `(documentId Utf8, chunkIndex Uint32)`. Passage numbers start at zero. Each row carries the document version, passage count, text and a copy of the metadata.
+The API accepts a string document ID. `get` reads the first passage and the remaining key range in one snapshot, fetching metadata once and skipping embeddings. Shortening a document removes its obsolete range in the same transaction as the write.
+Tables keyed by a synthetic `id` are incompatible. To keep documents from an experimental table, load them into a new table with `add`. Opening a table never rewrites its schema.
 `search` returns passages in rank order. Several can share the same document `id`. Each includes a zero-based `chunkIndex`, `text`, `metadata`, `version` and a score when available. `get` returns the ordered chunks or `undefined`. `delete` removes the entire current document by ID and returns whether it existed.
 `add` replaces the whole document including metadata and deletes obsolete passages in one serializable transaction. The content version includes ordered chunks, serialized metadata (including key order), model name and dimensions. Repeating identical input returns `changed: false`. Restoring identical content restores its version.
 Pass `createOnly: true` to insert a new document or `expectedVersion: previous.version` to replace the exact content you read. A conflict throws `DocumentConflictError`. Omit both options to allow replacement. Explicit `undefined` is invalid. After an uncertain commit, read the current document before retrying.

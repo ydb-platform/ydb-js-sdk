@@ -139,7 +139,7 @@ test('Mastra delegates full-text and hybrid requests without owning the SQL pool
 		},
 	})
 
-	let tables = mockTables(server)
+	let tables = mockTables(server, undefined, ['documentId', 'chunkIndex'])
 	tables.set(
 		'/local/articles',
 		create(DescribeTableResultSchema, {
