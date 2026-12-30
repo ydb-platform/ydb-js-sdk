@@ -70,3 +70,25 @@ expectTypeOf<Awaited<ReturnType<typeof page<typeof dynamic>>>>().toEqualTypeOf<
 >()
 // @ts-expect-error Helpers that can replace clauses require explicit dynamic mode.
 page(all)
+
+let results = db
+	.select()
+	.from(users)
+	.leftJoin(posts, (fields) => eq(fields.users.id, fields.posts.owner))
+	.where((fields) => eq(fields.users.id, 1n))
+	.orderBy((fields) => [fields.posts.id, fields.posts.title])
+expectTypeOf<Awaited<typeof results>>().toEqualTypeOf<Awaited<typeof joined>>()
+let summary = db
+	.select({ key: posts.owner, total: sql<number>`count(*)`.as('n') })
+	.from(posts)
+	.where(({ key }) => eq(key, 3n))
+	.groupBy(({ key }) => key)
+	.having(({ total }) => eq(total, 1))
+	.orderBy(({ total }) => desc(total))
+expectTypeOf<Awaited<typeof summary>>().toEqualTypeOf<{ key: bigint | null; total: number }[]>()
+let keys = db.select({ key: users.id }).from(users)
+// @ts-expect-error Callbacks only see the projected fields.
+keys.orderBy(({ name }) => name)
+let implicit = db.select().from(users)
+// @ts-expect-error An implicit selection retains column types.
+implicit.where(({ id }) => eq(id, '1'))

@@ -38,17 +38,24 @@ type FromSource<S extends Source> = S extends YdbIndexView<infer T> ? T : Extrac
 type Field = YdbColumn | SQL | SQL.Aliased
 export type YdbSelection = Record<string, Field | Relation | Record<string, Field>>
 
+type Selection<Fields, From extends Relation, Joined> = Fields extends undefined
+	? keyof Joined extends never
+		? SourceFields<From>
+		: Record<SourceName<From>, From> & Joined
+	: Fields
+
+type JoinedWith<Joined, T extends Source> = Joined &
+	Record<SourceName<FromSource<T>>, FromSource<T>>
+type Condition<S> = SQL | undefined | ((fields: S) => SQL | undefined)
+type Grouping<S> = Field[] | [(fields: S) => Field | Field[]]
+
 type Row<
 	Fields extends YdbSelection | undefined,
 	From extends Relation,
 	Joined extends Record<string, Relation>,
 	Nullable extends string,
 	Tables = Record<SourceName<From>, From> & Joined,
-	Projection = Fields extends undefined
-		? keyof Joined extends never
-			? SourceFields<From>
-			: Tables
-		: Fields,
+	Projection = Selection<Fields, From, Joined>,
 > = SelectResult<
 	{
 		[K in keyof Projection]: Projection[K] extends YdbSubquery
@@ -78,12 +85,65 @@ interface SelectConfig {
 	offset?: number
 }
 
+function expression(field: Field) {
+	if (field instanceof SQL.Aliased) return field.sql
+	if (field instanceof YdbColumn) {
+		while (field.isAlias) field = getOriginalColumnFromAlias(field)
+	}
+	return field
+}
+
+function implicitFields(sources: Iterable<Relation>) {
+	return Object.fromEntries(Array.from(sources, (table) => [sourceName(table), table]))
+}
+
+function callbackFields<T>(
+	{ from, joins, fields }: SelectConfig,
+	clause: 'predicate' | 'groupBy' | 'orderBy',
+	joining?: Source
+): T {
+	if (!fields) {
+		if (!joins.length && !joining) return sourceFields(relation(from)) as T
+		let sources = [relation(from), ...joins.map(({ table }) => relation(table))]
+		if (joining) sources.push(relation(joining))
+		return implicitFields(sources) as T
+	}
+	if (clause === 'orderBy') return fields as T
+	// Predicate and grouping callbacks run before SELECT aliases are visible in YQL.
+	let result: YdbSelection = Object.create(null)
+	for (let [key, field] of Object.entries(fields)) {
+		if (field instanceof YdbColumn || field instanceof SQL || field instanceof SQL.Aliased)
+			result[key] = expression(field)
+		else if (field instanceof YdbTable || field instanceof YdbSubquery) result[key] = field
+		else
+			result[key] = Object.fromEntries(
+				Object.entries(field).map(([k, v]) => [k, expression(v)])
+			)
+	}
+	return result as T
+}
+
+function clauses<T>(
+	config: SelectConfig,
+	clause: 'orderBy' | 'groupBy',
+	input: Grouping<T>
+): Field[] {
+	let [first] = input
+	if (typeof first === 'function' && input.length !== 1)
+		throw new TypeError('Expected a single selection callback')
+	let value = typeof first === 'function' ? first(callbackFields<T>(config, clause)) : input
+	let list = Array.isArray(value) ? value : [value]
+	for (let field of list) {
+		if (!(field instanceof YdbColumn || field instanceof SQL || field instanceof SQL.Aliased))
+			throw new TypeError(`Expected a column or SQL expression in ${clause}()`)
+	}
+	return list as Field[]
+}
+
 function projection({ from, fields, joins, groupBy, having }: SelectConfig, nested: boolean) {
 	let sources = new Map<Relation, 'inner' | 'left'>([[relation(from), 'inner']])
 	for (let { table, kind } of joins) sources.set(relation(table), kind)
-	fields ??= joins.length
-		? Object.fromEntries(Array.from(sources.keys(), (table) => [sourceName(table), table]))
-		: sourceFields(relation(from))
+	fields ??= joins.length ? implicitFields(sources.keys()) : sourceFields(relation(from))
 
 	let columns: Exclude<SelectedFieldsOrdered<YdbColumn>[number], { fieldType: 'Subquery' }>[] = []
 	let groups = new Map<string, Relation>()
@@ -168,7 +228,7 @@ function projection({ from, fields, joins, groupBy, having }: SelectConfig, nest
 
 	let next = 0
 	let projected: ProjectedField[] = []
-	let groupedNames = groupBy?.length ? new Map<YdbColumn, string>() : undefined
+	let groupedNames = groupBy?.length ? new Map<Field, string>() : undefined
 	let list = expressions.map((field, index) => {
 		let name: string
 		if (field instanceof SQL.Aliased) name = field.fieldAlias
@@ -189,12 +249,9 @@ function projection({ from, fields, joins, groupBy, having }: SelectConfig, nest
 			projected.push({ key: column.path[0]!, name, field: column.field, notNull })
 		}
 
-		let expression = field instanceof SQL.Aliased ? field.sql : field
-		if (expression instanceof YdbColumn) {
-			while (expression.isAlias) expression = getOriginalColumnFromAlias(expression)
-			groupedNames?.set(expression, name)
-		}
-		return sql`${expression} AS ${sql.identifier(name)}`
+		let value = expression(field)
+		groupedNames?.set(value, name)
+		return sql`${value} AS ${sql.identifier(name)}`
 	})
 	return { list, columns, markers, projected, groupedNames }
 }
@@ -223,11 +280,13 @@ function build(config: SelectConfig, nested = false) {
 		// After aggregation, YQL resolves ORDER BY against the projected names.
 		let order = groupedNames
 			? config.orderBy.map((field) => {
-					if (field instanceof YdbColumn && groupedNames.has(field))
-						return sql.identifier(groupedNames.get(field)!)
+					if (groupedNames.has(field)) return sql.identifier(groupedNames.get(field)!)
 					if (field instanceof SQL) {
 						let [first, ...rest] = field.queryChunks
-						if (first instanceof YdbColumn && groupedNames.has(first))
+						if (
+							(first instanceof YdbColumn || first instanceof SQL) &&
+							groupedNames.has(first)
+						)
 							return new SQL([sql.identifier(groupedNames.get(first)!), ...rest])
 					}
 					return field
@@ -275,7 +334,12 @@ export class YdbSelect<
 		this.#config = config
 	}
 
-	#join<T extends Source, Kind extends Join['kind']>(table: T, kind: Kind, on: SQL | undefined) {
+	#join<T extends Source, Kind extends Join['kind']>(
+		table: T,
+		kind: Kind,
+		on: Condition<Selection<Fields, From, JoinedWith<Joined, T>>>
+	) {
+		if (typeof on === 'function') on = on(callbackFields(this.#config, 'predicate', table))
 		if (!(on instanceof SQL)) throw new TypeError('Expected a SQL condition in JOIN')
 		checkPredicate(on)
 		let { joins, from } = this.#config
@@ -290,17 +354,23 @@ export class YdbSelect<
 		return this as unknown as YdbSelect<
 			Fields,
 			From,
-			Joined & Record<SourceName<FromSource<T>>, FromSource<T>>,
+			JoinedWith<Joined, T>,
 			Nullable | (Kind extends 'left' ? SourceName<FromSource<T>> : never),
 			Used
 		>
 	}
 
-	innerJoin<T extends Source>(table: T, on: SQL | undefined) {
+	innerJoin<T extends Source>(
+		table: T,
+		on: Condition<Selection<Fields, From, JoinedWith<Joined, T>>>
+	) {
 		return this.#join(table, 'inner', on)
 	}
 
-	leftJoin<T extends Source>(table: T, on: SQL | undefined) {
+	leftJoin<T extends Source>(
+		table: T,
+		on: Condition<Selection<Fields, From, JoinedWith<Joined, T>>>
+	) {
 		return this.#join(table, 'left', on)
 	}
 
@@ -320,29 +390,43 @@ export class YdbSelect<
 			: YdbSelect<Fields, From, Joined, Nullable, Used | K>
 	}
 
-	where(this: 'where' extends Used ? never : this, where: SQL | undefined) {
+	where(
+		this: 'where' extends Used ? never : this,
+		where: Condition<Selection<Fields, From, Joined>>
+	) {
 		if (!this.#dynamic && this.#config.where)
 			throw new Error('Combine multiple where() conditions with and() or or().')
+		if (typeof where === 'function') where = where(callbackFields(this.#config, 'predicate'))
 		if (where !== undefined && !(where instanceof SQL))
 			throw new TypeError('Expected a SQL condition in where()')
 		if (where) checkPredicate(where)
 		return this.#set('where', where)
 	}
 
-	groupBy(this: 'groupBy' extends Used ? never : this, ...groupBy: Field[]) {
-		return this.#set('groupBy', groupBy)
+	groupBy(
+		this: 'groupBy' extends Used ? never : this,
+		...groupBy: Grouping<Selection<Fields, From, Joined>>
+	) {
+		return this.#set('groupBy', clauses(this.#config, 'groupBy', groupBy))
 	}
 
-	having(this: 'having' extends Used ? never : this, having: SQL | undefined) {
+	having(
+		this: 'having' extends Used ? never : this,
+		having: Condition<Selection<Fields, From, Joined>>
+	) {
 		if (!this.#dynamic && this.#config.having)
 			throw new Error('Combine multiple having() conditions with and() or or().')
+		if (typeof having === 'function') having = having(callbackFields(this.#config, 'predicate'))
 		if (having !== undefined && !(having instanceof SQL))
 			throw new TypeError('Expected a SQL condition in having()')
 		return this.#set('having', having)
 	}
 
-	orderBy(this: 'orderBy' extends Used ? never : this, ...orderBy: Field[]) {
-		return this.#set('orderBy', orderBy)
+	orderBy(
+		this: 'orderBy' extends Used ? never : this,
+		...orderBy: Grouping<Selection<Fields, From, Joined>>
+	) {
+		return this.#set('orderBy', clauses(this.#config, 'orderBy', orderBy))
 	}
 
 	limit(this: 'limit' extends Used ? never : this, limit: number) {
