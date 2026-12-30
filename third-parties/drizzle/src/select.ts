@@ -5,61 +5,88 @@ import {
 	entityKind,
 	getColumnTable,
 	getOriginalColumnFromAlias,
-	getTableColumns,
-	getTableName,
 	makeDefaultQueryMapper,
 	sql,
 } from 'drizzle-orm'
 import type { SelectedFieldsOrdered } from 'drizzle-orm/operations'
-import type { SelectResult } from 'drizzle-orm/query-builders/select.types'
-import { YdbColumn, YdbTable } from './core.js'
-import { checkTable, compile } from './dialect.js'
+import type {
+	SelectResult,
+	GetSelectTableSelection as SourceFields,
+	GetSelectTableName as SourceName,
+} from 'drizzle-orm/query-builders/select.types'
+import { YdbColumn, type YdbIndexView, YdbTable } from './core.js'
+import { checkPredicate, compile } from './dialect.js'
+import {
+	type Derived,
+	type ProjectedField,
+	type Relation,
+	type Source,
+	type YdbCTE,
+	YdbSubquery,
+	bindCTEs,
+	derived,
+	relation,
+	sourceFields,
+	sourceName,
+	sourceSQL,
+} from './sources.js'
 import type { ExecuteOptions, Session } from './session.js'
 
+export type { YdbCTE } from './sources.js'
+
+type FromSource<S extends Source> = S extends YdbIndexView<infer T> ? T : Extract<S, Relation>
 type Field = YdbColumn | SQL | SQL.Aliased
-export type YdbSelection = Record<string, Field | YdbTable | Record<string, Field>>
+export type YdbSelection = Record<string, Field | Relation | Record<string, Field>>
 
 type Row<
 	Fields extends YdbSelection | undefined,
-	From extends YdbTable,
-	Joined extends Record<string, YdbTable>,
+	From extends Relation,
+	Joined extends Record<string, Relation>,
 	Nullable extends string,
-	Tables = Record<From['_']['name'], From> & Joined,
-> = SelectResult<
-	Fields extends undefined
+	Tables = Record<SourceName<From>, From> & Joined,
+	Projection = Fields extends undefined
 		? keyof Joined extends never
-			? From['_']['columns']
+			? SourceFields<From>
 			: Tables
 		: Fields,
+> = SelectResult<
+	{
+		[K in keyof Projection]: Projection[K] extends YdbSubquery
+			? SourceFields<Projection[K]>
+			: Projection[K]
+	},
 	'partial',
-	{ [K in keyof Tables & string]: K extends Nullable ? 'nullable' : 'not-null' }
+	Record<Exclude<keyof Tables & string, Nullable>, 'not-null'> & Record<Nullable, 'nullable'>
 >
 
 interface Join {
-	table: YdbTable
+	table: Source
 	kind: 'inner' | 'left'
 	on: SQL
 }
 
 interface SelectConfig {
-	from: YdbTable
+	from: Source
+	ctes: readonly YdbCTE[]
 	fields: YdbSelection | undefined
 	joins: Join[]
 	where?: SQL | undefined
-	orderBy?: (YdbColumn | SQL)[]
+	orderBy?: Field[]
+	groupBy?: Field[]
+	having?: SQL | undefined
 	limit?: number
 	offset?: number
 }
 
-function projection({ from, fields, joins }: SelectConfig) {
-	let sources = new Map<YdbTable, 'inner' | 'left'>([[from, 'inner']])
-	for (let { table, kind } of joins) sources.set(table, kind)
+function projection({ from, fields, joins, groupBy, having }: SelectConfig, nested: boolean) {
+	let sources = new Map<Relation, 'inner' | 'left'>([[relation(from), 'inner']])
+	for (let { table, kind } of joins) sources.set(relation(table), kind)
 	fields ??= joins.length
-		? Object.fromEntries(Array.from(sources.keys(), (table) => [getTableName(table), table]))
-		: getTableColumns(from)
+		? Object.fromEntries(Array.from(sources.keys(), (table) => [sourceName(table), table]))
+		: sourceFields(relation(from))
 
-	let columns: SelectedFieldsOrdered<YdbColumn> = []
-	let groups = new Map<string, YdbTable>()
+	let columns: Exclude<SelectedFieldsOrdered<YdbColumn>[number], { fieldType: 'Subquery' }>[] = []
+	let groups = new Map<string, Relation>()
 	let aliases = new Set<string>()
 	function reserveAlias(name: string) {
 		if (aliases.has(name)) throw new Error(`Duplicate SELECT alias "${name}"`)
@@ -93,10 +120,15 @@ function projection({ from, fields, joins }: SelectConfig) {
 		}
 		// Drizzle's default mapper reuses existing properties for nested objects.
 		if (name in Object.prototype) throw new Error(`Unsupported projection key "${name}"`)
-		let nested = field instanceof YdbTable ? getTableColumns(field) : field
-		let entries = Object.entries(nested)
+		if (nested)
+			throw new Error(
+				'Select individual fields before using a joined or nested result as a subquery'
+			)
+		let group =
+			field instanceof YdbTable || field instanceof YdbSubquery ? sourceFields(field) : field
+		let entries = Object.entries(group)
 		if (!entries.length) throw new Error(`Empty SELECT projection "${name}"`)
-		let owner: YdbTable | undefined
+		let owner: Relation | undefined
 		let mixed = false
 		for (let [key, value] of entries) {
 			add([name, key], value)
@@ -120,30 +152,51 @@ function projection({ from, fields, joins }: SelectConfig) {
 				value instanceof YdbColumn && value.notNull && getColumnTable(value) === table
 		)
 		if (index === -1) {
-			let column = Object.values(getTableColumns(table)).find((value) => value.notNull)
+			let column = Object.values(sourceFields(table)).find((value) => value.notNull)
 			if (!column) {
 				throw new Error(
-					`LEFT JOIN projection "${name}" requires a non-nullable column in "${getTableName(table)}"`
+					`LEFT JOIN projection "${name}" requires a non-nullable column in "${sourceName(table)}"`
 				)
 			}
-			index = expressions.push(column) - 1
+			// A hidden match marker must not add another grouping key.
+			let marker =
+				groupBy?.length || having ? sql`IF(COUNT(${column}) > 0ul, true, null)` : column
+			index = expressions.push(marker) - 1
 		}
 		markers.set(name, index)
 	}
 
 	let next = 0
-	let list = expressions.map((field) => {
-		if (field instanceof SQL.Aliased)
-			return sql`${field.sql} AS ${sql.identifier(field.fieldAlias)}`
-		if (field instanceof YdbColumn && field.isAlias) {
-			let source = getOriginalColumnFromAlias(field)
-			while (source.isAlias) source = getOriginalColumnFromAlias(source)
-			return sql`${source} AS ${field}`
+	let projected: ProjectedField[] = []
+	let groupedNames = groupBy?.length ? new Map<YdbColumn, string>() : undefined
+	let list = expressions.map((field, index) => {
+		let name: string
+		if (field instanceof SQL.Aliased) name = field.fieldAlias
+		else if (field instanceof YdbColumn && field.isAlias) name = field.name
+		else if (nested) {
+			name = columns[index]!.path[0]!
+			reserveAlias(name)
+		} else {
+			while (aliases.has('c' + next)) next++
+			name = 'c' + next++
 		}
-		while (aliases.has('c' + next)) next++
-		return sql`${field} AS ${sql.identifier('c' + next++)}`
+		if (nested) {
+			let column = columns[index]!
+			let notNull =
+				field instanceof YdbColumn &&
+				field.notNull &&
+				sources.get(getColumnTable(field)) !== 'left'
+			projected.push({ key: column.path[0]!, name, field: column.field, notNull })
+		}
+
+		let expression = field instanceof SQL.Aliased ? field.sql : field
+		if (expression instanceof YdbColumn) {
+			while (expression.isAlias) expression = getOriginalColumnFromAlias(expression)
+			groupedNames?.set(expression, name)
+		}
+		return sql`${expression} AS ${sql.identifier(name)}`
 	})
-	return { list, columns, markers }
+	return { list, columns, markers, projected, groupedNames }
 }
 
 function pagination(value: number, clause: string) {
@@ -153,27 +206,59 @@ function pagination(value: number, clause: string) {
 	return new Uint64(BigInt(value))
 }
 
-function build(config: SelectConfig) {
-	let { list, columns, markers } = projection(config)
-	let query = sql`SELECT ${sql.join(list, sql`, `)} FROM ${config.from}`
+function build(config: SelectConfig, nested = false) {
+	let { list, columns, markers, projected, groupedNames } = projection(config, nested)
+	if (nested && config.ctes.length)
+		throw new Error('Declare named expressions in the outer query')
+	let requires: YdbCTE[] = []
+	let query = sql`SELECT ${sql.join(list, sql`, `)} FROM ${sourceSQL(config.from, requires)}`
 	for (let { table, kind, on } of config.joins) {
 		let join = kind === 'left' ? sql`LEFT JOIN` : sql`INNER JOIN`
-		query.append(sql` ${join} ${table} ON ${on}`)
+		query.append(sql` ${join} ${sourceSQL(table, requires)} ON ${on}`)
 	}
 	if (config.where) query.append(sql` WHERE ${config.where}`)
-	if (config.orderBy?.length) query.append(sql` ORDER BY ${sql.join(config.orderBy, sql`, `)}`)
+	if (config.groupBy?.length) query.append(sql` GROUP BY ${sql.join(config.groupBy, sql`, `)}`)
+	if (config.having) query.append(sql` HAVING ${config.having}`)
+	if (config.orderBy?.length) {
+		// After aggregation, YQL resolves ORDER BY against the projected names.
+		let order = groupedNames
+			? config.orderBy.map((field) => {
+					if (field instanceof YdbColumn && groupedNames.has(field))
+						return sql.identifier(groupedNames.get(field)!)
+					if (field instanceof SQL) {
+						let [first, ...rest] = field.queryChunks
+						if (first instanceof YdbColumn && groupedNames.has(first))
+							return new SQL([sql.identifier(groupedNames.get(first)!), ...rest])
+					}
+					return field
+				})
+			: config.orderBy
+		query.append(sql` ORDER BY ${sql.join(order, sql`, `)}`)
+	}
 	if (config.limit !== undefined) query.append(sql` LIMIT ${pagination(config.limit, 'LIMIT')}`)
 	if (config.offset !== undefined) {
 		if (config.limit === undefined) throw new Error('YQL requires LIMIT with OFFSET')
 		query.append(sql` OFFSET ${pagination(config.offset, 'OFFSET')}`)
 	}
-	return { query, columns, markers }
+	if (!nested) query = bindCTEs(query, config.ctes, requires)
+	return { query, columns, markers, projected, requires }
+}
+
+export interface WithBuilder<Name extends string> {
+	as<
+		Fields extends YdbSelection | undefined,
+		From extends Relation,
+		Joined extends Record<string, Relation>,
+		Nullable extends string,
+	>(
+		query: YdbSelect<Fields, From, Joined, Nullable>
+	): Derived<Name, Row<Fields, From, Joined, Nullable>, true>
 }
 
 export class YdbSelect<
 	Fields extends YdbSelection | undefined,
-	From extends YdbTable,
-	Joined extends Record<string, YdbTable> = {},
+	From extends Relation,
+	Joined extends Record<string, Relation> = {},
 	Nullable extends string = never,
 > extends QueryPromise<Row<Fields, From, Joined, Nullable>[]> {
 	static override readonly [entityKind] = 'YdbSelect'
@@ -186,30 +271,30 @@ export class YdbSelect<
 		this.#config = config
 	}
 
-	#join<T extends YdbTable, Kind extends Join['kind']>(table: T, kind: Kind, on: SQL) {
-		checkTable(table)
+	#join<T extends Source, Kind extends Join['kind']>(table: T, kind: Kind, on: SQL | undefined) {
 		if (!(on instanceof SQL)) throw new TypeError('Expected a SQL condition in JOIN')
+		checkPredicate(on)
 		let { joins, from } = this.#config
-		let name = getTableName(table)
+		let name = sourceName(relation(table))
 		if (
-			name === getTableName(from) ||
-			joins.some((join) => getTableName(join.table) === name)
+			name === sourceName(relation(from)) ||
+			joins.some((join) => sourceName(relation(join.table)) === name)
 		) {
 			throw new Error(`Duplicate table "${name}" in JOIN`)
 		}
 		return new YdbSelect<
 			Fields,
 			From,
-			Joined & Record<T['_']['name'], T>,
-			Nullable | (Kind extends 'left' ? T['_']['name'] : never)
+			Joined & Record<SourceName<FromSource<T>>, FromSource<T>>,
+			Nullable | (Kind extends 'left' ? SourceName<FromSource<T>> : never)
 		>(this.#session, { ...this.#config, joins: [...joins, { table, kind, on }] })
 	}
 
-	innerJoin<T extends YdbTable>(table: T, on: SQL) {
+	innerJoin<T extends Source>(table: T, on: SQL | undefined) {
 		return this.#join(table, 'inner', on)
 	}
 
-	leftJoin<T extends YdbTable>(table: T, on: SQL) {
+	leftJoin<T extends Source>(table: T, on: SQL | undefined) {
 		return this.#join(table, 'left', on)
 	}
 
@@ -225,10 +310,23 @@ export class YdbSelect<
 			throw new Error('Combine multiple where() conditions with and() or or().')
 		if (where !== undefined && !(where instanceof SQL))
 			throw new TypeError('Expected a SQL condition in where()')
+		if (where) checkPredicate(where)
 		return this.#with({ where })
 	}
 
-	orderBy(...orderBy: (YdbColumn | SQL)[]) {
+	groupBy(...groupBy: Field[]) {
+		return this.#with({ groupBy })
+	}
+
+	having(having: SQL | undefined) {
+		if (this.#config.having)
+			throw new Error('Combine multiple having() conditions with and() or or().')
+		if (having !== undefined && !(having instanceof SQL))
+			throw new TypeError('Expected a SQL condition in having()')
+		return this.#with({ having })
+	}
+
+	orderBy(...orderBy: Field[]) {
 		return this.#with({ orderBy })
 	}
 
@@ -238,6 +336,22 @@ export class YdbSelect<
 
 	offset(offset: number) {
 		return this.#with({ offset })
+	}
+
+	#as<Name extends string, With extends boolean>(
+		name: Name,
+		withClause: With
+	): Derived<Name, Row<Fields, From, Joined, Nullable>, With> {
+		let { query, projected, requires } = build(this.#config, true)
+		return derived(query, projected, requires, name, withClause)
+	}
+
+	as<Name extends string>(name: Name): Derived<Name, Row<Fields, From, Joined, Nullable>, false> {
+		return this.#as(name, false)
+	}
+
+	static $with<Name extends string>(name: Name): WithBuilder<Name> {
+		return { as: (query) => query.#as(name, true) }
 	}
 
 	toSQL() {
@@ -260,17 +374,37 @@ export class YdbSelect<
 	}
 }
 
+export interface YdbSelectBuilder<Fields extends YdbSelection | undefined> {
+	from<From extends Source>(from: From): YdbSelect<Fields, FromSource<From>>
+}
+
 export function select<Fields extends YdbSelection | undefined = undefined>(
 	session: Pick<Session, 'all'>,
-	fields?: Fields
-) {
+	fields?: Fields,
+	ctes: readonly YdbCTE[] = []
+): YdbSelectBuilder<Fields> {
 	if (fields !== undefined && (!fields || typeof fields !== 'object' || Array.isArray(fields))) {
 		throw new TypeError('Expected an object of fields in select()')
 	}
 	return {
-		from<From extends YdbTable>(from: From) {
-			checkTable(from)
-			return new YdbSelect<Fields, From>(session, { from, fields, joins: [] })
+		from<From extends Source>(from: From) {
+			relation(from)
+			return new YdbSelect<Fields, FromSource<From>>(session, {
+				from,
+				fields,
+				joins: [],
+				ctes,
+			})
+		},
+	}
+}
+
+export let $with = YdbSelect.$with
+
+export function withQueries(session: Pick<Session, 'all'>, ctes: readonly YdbCTE[]) {
+	return {
+		select<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {
+			return select(session, fields, ctes)
 		},
 	}
 }

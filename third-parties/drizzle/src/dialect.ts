@@ -1,5 +1,5 @@
 import { identifier } from '@ydbjs/query'
-import { Param, Placeholder, type SQL } from 'drizzle-orm'
+import { Column, Param, Placeholder, SQL } from 'drizzle-orm'
 export { checkTable } from './table.js'
 
 export function compile(query: SQL) {
@@ -19,4 +19,20 @@ export function compile(query: SQL) {
 		},
 	})
 	return { sql, params: bound === params.length ? params : params.filter((p) => p !== null) }
+}
+
+// A projection alias is rendered as a bare identifier. In a predicate it could
+// silently select a different physical column with the same name.
+export function checkPredicate(condition: SQL) {
+	function visit(chunks: readonly unknown[]) {
+		for (let part of chunks) {
+			if (part instanceof SQL.Aliased || (part instanceof Column && part.isAlias))
+				throw new TypeError(
+					'Use the original expression instead of a SELECT alias in a predicate'
+				)
+			if (part instanceof SQL) visit(part.queryChunks)
+			else if (Array.isArray(part)) visit(part)
+		}
+	}
+	visit(condition.queryChunks)
 }

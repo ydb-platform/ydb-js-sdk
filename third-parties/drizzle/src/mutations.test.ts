@@ -112,3 +112,13 @@ test('nullable primary key components must be supplied and cannot be updated', (
 	expect(() => update(session, members).set({ tenantId: 2n })).toThrow(/primary key/u)
 	expect(() => update(session, members).set({ userId: null })).toThrow(/primary key/u)
 })
+
+test('a projection alias cannot redirect DELETE or UPDATE to another column', () => {
+	let collision = eq(users.id.as('group'), 1n)
+	expect(() => remove(session, users).where(collision)).toThrow(/SELECT alias/u)
+	expect(() =>
+		update(session, users)
+			.set({ note: 'ok' })
+			.where(and(eq(users.name, 'Ada'), collision))
+	).toThrow(/SELECT alias/u)
+})

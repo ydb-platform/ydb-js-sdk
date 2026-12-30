@@ -8,7 +8,7 @@ import {
 	sql,
 } from 'drizzle-orm'
 import type { YdbColumn, YdbTable } from './core.js'
-import { checkTable, compile } from './dialect.js'
+import { checkPredicate, checkTable, compile } from './dialect.js'
 import type { ExecuteOptions, Session } from './session.js'
 
 type Writer = Pick<Session, 'run'>
@@ -130,6 +130,7 @@ function filtered(session: Writer, query: SQL) {
 		where(condition: SQL | undefined) {
 			if (!(condition instanceof SQL))
 				throw new TypeError('Expected a SQL condition in where()')
+			checkPredicate(condition)
 			return new Mutation(session, sql`${query} WHERE ${condition}`)
 		},
 	}
