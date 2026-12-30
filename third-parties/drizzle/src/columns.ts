@@ -11,6 +11,7 @@ import {
 	type SQL,
 	entityKind,
 	isSQLWrapper,
+	sql,
 } from 'drizzle-orm'
 import type { YdbVectorConfig } from './vector.js'
 import type { YdbTable } from './core.js'
@@ -32,6 +33,14 @@ export type BuilderConfig = ColumnBuilderBaseConfig<ColumnType>
 type ColumnConfig<Data> = ColumnBuilderRuntimeConfig<Data> & {
 	vector?: YdbVectorConfig | undefined
 }
+
+type UtcColumn =
+	| value.Date
+	| value.Date32
+	| value.Datetime
+	| value.Datetime64
+	| value.Timestamp
+	| value.Timestamp64
 
 class YdbColumnBuilder<T extends BuilderConfig> {
 	declare readonly _: T
@@ -77,6 +86,41 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 	/** Called synchronously once per omitted INSERT value when values() builds a statement. */
 	$defaultFn(fn: T extends { isAutoincrement: true } ? never : () => T['data'] | SQL) {
 		if (typeof fn !== 'function') throw new TypeError('Expected a synchronous default function')
+		return this.#runtimeDefault(fn)
+	}
+
+	/** Generate one client-side UUIDv4 per omitted INSERT value. */
+	defaultRandom(this: T['driverParam'] extends value.Uuid ? YdbColumnBuilder<T> : never) {
+		if (this.#config.columnType !== 'Uuid')
+			throw new TypeError('defaultRandom() requires a UUID column')
+		return this.#runtimeDefault(() => crypto.randomUUID())
+	}
+
+	/** YDB evaluates UTC time in the INSERT statement. This does not add a schema DEFAULT. */
+	defaultNow(this: T['driverParam'] extends UtcColumn ? YdbColumnBuilder<T> : never) {
+		let now: SQL
+		switch (this.#config.columnType) {
+			case 'Date':
+			case 'Date32':
+				now = sql`CurrentUtcDate()`
+				break
+			case 'Datetime':
+			case 'Datetime64':
+				now = sql`CurrentUtcDatetime()`
+				break
+			case 'Timestamp':
+			case 'Timestamp64':
+				now = sql`CurrentUtcTimestamp()`
+				break
+			default:
+				throw new TypeError(
+					'defaultNow() requires a UTC date, datetime or timestamp column'
+				)
+		}
+		return this.#runtimeDefault(() => now)
+	}
+
+	#runtimeDefault(fn: () => T['data'] | SQL) {
 		if (this.#config.hasDefault) throw new Error('Column already has a default')
 		return new YdbColumnBuilder<T & { hasDefault: true; hasRuntimeDefault: true }>(
 			...this.#options({ defaultFn: fn, hasDefault: true })
