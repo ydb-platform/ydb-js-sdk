@@ -8,10 +8,13 @@ import {
 	TableServiceDefinition,
 	VectorIndexSettings_VectorType as VectorType,
 } from '@ydbjs/api/table'
+import { Type_PrimitiveTypeId as PrimitiveId, type Type as WireType } from '@ydbjs/api/value'
 import { YDBError } from '@ydbjs/error'
 import type { QueryClient, QueryExecutor, Transaction } from '@ydbjs/query'
+import { JsonType } from '@ydbjs/value/primitive'
+import { typeToString } from '@ydbjs/value/print'
 
-import { type Schema, object, vectorType } from './schema.js'
+import { type Schema, base, object, vectorType } from './schema.js'
 
 let marker = 'ydbjs_vectors_v1'
 let operationParams = { operationMode: OperationParams_OperationMode.SYNC }
@@ -61,6 +64,28 @@ export function describeTable(
 		: client.retrySession({ signal, idempotent: true }, describe)
 }
 
+function primitive(type: WireType | undefined) {
+	let value = type?.type
+	if (value?.case === 'optionalType') {
+		value = value.value.item?.type
+	}
+
+	return value?.case === 'typeId' ? value.value : undefined
+}
+
+// External tables may allow SQL NULL. Check the underlying type here and the actual
+// value on read; explicit schema validation still requires matching nullability.
+export function checkColumn(schema: Schema, name: string, type: WireType | undefined) {
+	let expected = schema.columns.get(name)!
+	let actual = primitive(type)
+	if (actual !== base(expected).id) {
+		let found = actual === undefined ? 'unknown' : PrimitiveId[actual]
+		throw new Error(
+			`Table "${schema.table}" requires column "${schema.columnName(name)}" of type ${typeToString(expected)}, found ${found}.`
+		)
+	}
+}
+
 export function checkPrimaryKey(schema: Schema, table: DescribeTableResult) {
 	let primaryKey = schema.primaryKey.map((field) => schema.columnName(field))
 
@@ -71,6 +96,13 @@ export function checkPrimaryKey(schema: Schema, table: DescribeTableResult) {
 		throw new Error(
 			`Table "${schema.table}" requires primary key (${primaryKey.join(', ')}), found (${table.primaryKey.join(', ')}).`
 		)
+	}
+
+	for (let name of schema.primaryKey) {
+		let physical = schema.columnName(name)
+		let column = table.columns.find((item) => item.name === physical)
+
+		checkColumn(schema, name, column?.type)
 	}
 }
 
@@ -92,7 +124,11 @@ function vectorAttribute(schema: Schema) {
 	return value
 }
 
-export function checkVectors(schema: Schema, table: DescribeTableResult) {
+export function checkVectors(
+	schema: Schema,
+	table: DescribeTableResult,
+	names: Iterable<string> = schema.vectors.keys()
+) {
 	if (!schema.vectors.size) {
 		return true
 	}
@@ -109,8 +145,11 @@ export function checkVectors(schema: Schema, table: DescribeTableResult) {
 
 	let verified = true
 
-	for (let [name, field] of schema.vectors) {
+	for (let name of names) {
+		let field = schema.vectors.get(name)!
 		let column = schema.columnName(name)
+		checkColumn(schema, name, table.columns.find((item) => item.name === column)?.type)
+
 		// A vector index records the format and dimensions, but never the encoder identity.
 		if (!fields && field.model !== undefined) {
 			throw new Error(
@@ -166,51 +205,125 @@ export function checkVectors(schema: Schema, table: DescribeTableResult) {
 	return verified
 }
 
-// The declaration belongs to one collection instance. A caller replacing the table
-// must reopen the collection or call validate() before using the new schema.
+function nullableJson(schema: Schema, table: DescribeTableResult) {
+	let fields = schema.nullableJson
+
+	// External tables can expose a required JSON field as Optional<Json> on the wire.
+	for (let [name, type] of schema.columns) {
+		if (!(type instanceof JsonType)) continue
+
+		let physical = schema.columnName(name)
+		let column = table.columns.find((item) => item.name === physical)
+		if (column?.type?.type.case === 'optionalType') {
+			if (fields === schema.nullableJson) fields = new Set(fields)
+			fields.add(name)
+		}
+	}
+
+	return fields
+}
+
+type PartialLayout = {
+	table: DescribeTableResult
+	checked: Map<string, boolean>
+}
+
+// Release the table description once all vectors have been checked. A caller
+// replacing the table must reopen the collection or call validate().
 export class TableLayout {
 	#schema: Schema
 	#client: QueryClient
-	#verified: 'key' | boolean | undefined
+	#state: boolean | PartialLayout | undefined
+	#generation = 0
+	#nullableJson: Set<string>
 
 	constructor(client: QueryClient, schema: Schema) {
 		this.#client = client
 		this.#schema = schema
+		this.#nullableJson = schema.nullableJson
 	}
 
-	remember(verified: boolean | undefined) {
-		this.#verified = verified
+	invalidate() {
+		this.#state = undefined
+		this.#nullableJson = this.#schema.nullableJson
+		return ++this.#generation
+	}
+
+	remember(verified: boolean, table: DescribeTableResult, generation: number) {
+		if (generation !== this.#generation) return
+
+		this.#state = verified
+		this.#nullableJson = nullableJson(this.#schema, table)
+	}
+
+	raw(names: readonly string[]) {
+		return this.#nullableJson.size > 0 && names.some((name) => this.#nullableJson.has(name))
 	}
 
 	async #describe(signal: AbortSignal, tx?: Transaction) {
+		let generation = this.#generation
 		let table = await describeTable(this.#client, this.#schema, signal, tx)
-		this.#verified = undefined
 		checkPrimaryKey(this.#schema, table)
-		this.#verified = 'key'
 
-		return table
+		let state = this.#schema.vectors.size
+			? { table, checked: new Map<string, boolean>() }
+			: true
+
+		// A concurrent validation or index build may have invalidated this snapshot.
+		if (generation === this.#generation && this.#state === undefined) {
+			this.#state = state
+			this.#nullableJson = nullableJson(this.#schema, table)
+		}
+
+		return state
 	}
 
 	async checkKey(signal: AbortSignal, tx?: Transaction) {
-		if (this.#verified === undefined) {
-			await this.#describe(signal, tx)
-		}
+		if (this.#state === undefined) await this.#describe(signal, tx)
 	}
 
-	async check(signal: AbortSignal, tx?: Transaction) {
-		if (typeof this.#verified === 'boolean') {
-			return this.#verified
+	checkFields(
+		signal: AbortSignal,
+		names: readonly string[],
+		vectorField?: string,
+		tx?: Transaction
+	) {
+		let vectors = this.#schema.vectors
+		if (!vectors.size || typeof this.#state === 'boolean') {
+			return this.checkKey(signal, tx)
 		}
 
-		if (!this.#schema.vectors.size) {
-			await this.checkKey(signal, tx)
-			return true
+		let selected = names.filter((name) => vectors.has(name))
+		if (vectorField && !selected.includes(vectorField)) selected.push(vectorField)
+
+		return selected.length ? this.check(signal, tx, selected) : this.checkKey(signal, tx)
+	}
+
+	async check(signal: AbortSignal, tx?: Transaction, names?: readonly string[]) {
+		let state = this.#state ?? (await this.#describe(signal, tx))
+		if (typeof state === 'boolean') return state
+
+		if (!names) {
+			let verified = checkVectors(this.#schema, state.table)
+			if (state === this.#state) this.#state = verified
+			return verified
 		}
 
-		let table = await this.#describe(signal, tx)
-		this.#verified = checkVectors(this.#schema, table)
+		let verified = true
+		for (let name of names) {
+			let known = state.checked.get(name)
+			if (known === undefined) {
+				known = checkVectors(this.#schema, state.table, [name])
+				state.checked.set(name, known)
+			}
+			verified &&= known
+		}
 
-		return this.#verified
+		if (state === this.#state && state.checked.size === this.#schema.vectors.size) {
+			this.#state = !Array.from(state.checked.values()).includes(false)
+		}
+
+		return verified
 	}
 }
 

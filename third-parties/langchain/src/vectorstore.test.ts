@@ -3,6 +3,7 @@ import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { SearchCollection } from '@ydbjs/search'
 import { fromYdb, toJs } from '@ydbjs/value'
 import { List } from '@ydbjs/value/list'
+import { DoubleType, JsonType, Utf8Type } from '@ydbjs/value/primitive'
 import type { Struct } from '@ydbjs/value/struct'
 import { Float32Vector } from '@ydbjs/value/vector'
 import { abortable } from '@ydbjs/abortable'
@@ -345,7 +346,10 @@ function fakeClient(rows: unknown[][] = []) {
 			expect(options.rowMode).toBe('array')
 			let result = await execute(query, parameters)
 
-			yield* result.resultSets
+			let types = [new Utf8Type(), new DoubleType(), new Utf8Type(), new JsonType()]
+			if (query.includes('HybridRank')) types.splice(1, 1)
+			let columns = types.map((type, i) => ({ name: 'c' + i, type: type.encode() }))
+			for (let part of result.resultSets) yield { ...part, columns }
 		},
 	} as unknown as QueryExecutor
 
@@ -1220,7 +1224,7 @@ test('reading an unverified external layout does not bind a dimension', async ()
 	await store.similaritySearchVectorWithScore([1, 0], 1)
 
 	expect(create).not.toHaveBeenCalled()
-	expect(validate).toHaveBeenCalledTimes(2)
+	expect(validate.mock.calls.filter(([, , names]) => names === undefined)).toHaveLength(2)
 })
 
 test('invalid model and column names are rejected at construction', () => {

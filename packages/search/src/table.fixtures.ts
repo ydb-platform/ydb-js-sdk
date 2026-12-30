@@ -8,7 +8,7 @@ import {
 	DescribeTableResultSchema,
 	TableServiceDefinition,
 } from '@ydbjs/api/table'
-import { BytesType, Uint32Type, Utf8Type } from '@ydbjs/value/primitive'
+import { BytesType, type PrimitiveType, Uint32Type, Utf8Type } from '@ydbjs/value/primitive'
 
 import type { startClientServer } from '../../query/src/client.fixtures.ts'
 
@@ -16,7 +16,8 @@ import type { startClientServer } from '../../query/src/client.fixtures.ts'
 export function mockTables(
 	server: Awaited<ReturnType<typeof startClientServer>>,
 	model?: string,
-	primaryKey: string[] = ['id']
+	primaryKey: string[] = ['id'],
+	keyType: PrimitiveType = new Utf8Type()
 ) {
 	let tables = new Map<string, DescribeTableResult>()
 	let existing = create(DescribeTableResultSchema, {
@@ -32,7 +33,7 @@ export function mockTables(
 		columns: [
 			...primaryKey.map((name) => ({
 				name,
-				type: name === 'chunkIndex' ? new Uint32Type().encode() : new Utf8Type().encode(),
+				type: name === 'chunkIndex' ? new Uint32Type().encode() : keyType.encode(),
 			})),
 			{ name: 'embedding', type: new BytesType().encode() },
 		],

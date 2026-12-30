@@ -61,7 +61,7 @@ import {
 	createVectorTable,
 	describeTable,
 } from './storage.js'
-import { describeCollection, validateDescription } from './validate.js'
+import { checkProjection, describeCollection, validateDescription } from './validate.js'
 import { Batch, batch, decode, decodePart, encodeRow } from './values.js'
 
 /** completed counts only records in acknowledged batches. A failed write may have committed. */
@@ -259,11 +259,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 		return this.#run(signal, async (operation) => {
 			let { text, params } = compileFragment(patchStatement(this.#schema, id, changes))
 
-			if (Object.keys(changes).some((name) => this.#schema.vectors.has(name))) {
-				await this.#layout.check(operation, this.#tx)
-			} else {
-				await this.#layout.checkKey(operation, this.#tx)
-			}
+			await this.#layout.checkFields(operation, Object.keys(changes), undefined, this.#tx)
 
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
@@ -401,13 +397,12 @@ class Documents<K extends KeySpec, F extends Fields> {
 			fragment`SELECT ${schema.columnList(names)} FROM ${schema.tableId} ${clause}`
 		)
 
-		await this.#layout.checkKey(operation, this.#tx)
+		await this.#layout.checkFields(operation, names, undefined, this.#tx)
 
 		return this.#execute(operation, true, async (executor) => {
 			let rows: Row<K, F>[] = []
 			let found = keys && new Map<unknown, Row<K, F>>()
-			let raw =
-				schema.nullableJson.size > 0 && names.some((name) => schema.nullableJson.has(name))
+			let raw = this.#layout.raw(names)
 			let stream = executor.stream<unknown[]>(text, params, {
 				rowMode: 'array',
 				signal: operation,
@@ -422,6 +417,8 @@ class Documents<K extends KeySpec, F extends Fields> {
 				if (raw) {
 					decodePart(part)
 				}
+
+				checkProjection(schema, part, names)
 
 				for (let row of part.rows) {
 					let record = decode(schema, names, row, 0) as Row<K, F>
@@ -735,22 +732,22 @@ export class SearchCollection<
 					}
 				}
 
-				this.#tableLayout.remember(undefined)
+				let generation = this.#tableLayout.invalidate()
 
 				if (!this.#schema.vectors.size) {
 					return this.#ddl(this.#schema.create(ifNotExists), operation)
 				}
 
-				return this.#createVectors(ifNotExists, operation)
+				return this.#createVectors(ifNotExists, operation, generation)
 			}
 		)
 	}
 
-	async #createVectors(ifNotExists: boolean, signal: AbortSignal) {
+	async #createVectors(ifNotExists: boolean, signal: AbortSignal, generation: number) {
 		let table = await createVectorTable(this.#client, this.#schema, ifNotExists, signal)
 
 		checkPrimaryKey(this.#schema, table)
-		this.#tableLayout.remember(checkVectors(this.#schema, table))
+		this.#tableLayout.remember(checkVectors(this.#schema, table), table, generation)
 	}
 
 	/** Wait for ADD INDEX. Cancellation stops waiting and does not establish whether the server finished. */
@@ -758,10 +755,17 @@ export class SearchCollection<
 		return this.#operations.run(signal, async (operation) => {
 			let index = this.#schema.index(name)
 			if (index.kind === 'vector') {
-				await this.#tableLayout.check(operation)
+				await this.#tableLayout.check(operation, undefined, [index.field])
+			} else {
+				await this.#tableLayout.checkKey(operation)
 			}
 
-			await this.#ddl(this.#schema.createIndex(name), operation)
+			try {
+				await this.#ddl(this.#schema.createIndex(name), operation)
+			} finally {
+				// An interrupted build can still change the table on the server.
+				this.#tableLayout.invalidate()
+			}
 		})
 	}
 
@@ -848,25 +852,25 @@ export class SearchCollection<
 					}
 				}
 
-				this.#tableLayout.remember(undefined)
+				let generation = this.#tableLayout.invalidate()
 				let table = await describeTable(this.#client, this.#schema, operation)
 
-				this.#tableLayout.remember(validateDescription(this.#schema, table, names))
+				this.#tableLayout.remember(
+					validateDescription(this.#schema, table, names),
+					table,
+					generation
+				)
 			}
 		)
 	}
 
 	async #search<T>(plan: ReturnType<typeof knn>, signal: AbortSignal): Promise<T[]> {
-		await this.#tableLayout.checkKey(signal)
+		await this.#tableLayout.checkFields(signal, plan.names, plan.vectorField)
 
 		return this.#client.retrySession({ signal, idempotent: true }, async (session) => {
 			let result: T[] = []
 			let size = this.#schema.primaryKey.length
-			let raw =
-				this.#schema.nullableJson.size > 0 &&
-				plan.names.some((name) => {
-					return this.#schema.nullableJson.has(name)
-				})
+			let raw = this.#tableLayout.raw(plan.names)
 
 			let stream = session.stream<unknown[]>(plan.text, plan.params, {
 				rowMode: 'array',
@@ -882,6 +886,8 @@ export class SearchCollection<
 				if (raw) {
 					decodePart(part)
 				}
+
+				checkProjection(this.#schema, part, plan.names, plan.scored)
 
 				for (let row of part.rows) {
 					let id = resultKey(this.#schema, row)
