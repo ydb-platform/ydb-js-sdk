@@ -1,5 +1,6 @@
 import { identifier } from '@ydbjs/query'
-import { Param, Placeholder, type SQL } from 'drizzle-orm'
+import { Param, Placeholder, type SQL, isTableAlias } from 'drizzle-orm'
+import { YdbTable } from './core.js'
 
 export function compile(query: SQL) {
 	let bound = 0
@@ -18,4 +19,10 @@ export function compile(query: SQL) {
 		},
 	})
 	return { sql, params: bound === params.length ? params : params.filter((p) => p !== null) }
+}
+
+export function checkTable(table: YdbTable) {
+	if (!(table instanceof YdbTable) || isTableAlias(table)) {
+		throw new TypeError('Expected a YDB table without an alias')
+	}
 }
