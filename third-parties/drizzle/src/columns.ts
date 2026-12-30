@@ -1,0 +1,229 @@
+/// <reference lib="esnext.temporal" preserve="true" />
+
+import { Decimal, DecimalType } from '@ydbjs/value/decimal'
+import * as value from '@ydbjs/value/primitive'
+import {
+	Column,
+	type ColumnBaseConfig,
+	type ColumnBuilderBaseConfig,
+	type ColumnBuilderRuntimeConfig,
+	type ColumnType,
+	entityKind,
+} from 'drizzle-orm'
+import type { YdbTable } from './core.js'
+
+export class YdbColumn<
+	T extends ColumnBaseConfig<ColumnType> = ColumnBaseConfig<ColumnType>,
+> extends Column<T> {
+	static override readonly [entityKind] = 'YdbColumn'
+
+	override getSQLType(): string {
+		return this.columnType
+	}
+}
+
+export type BuilderConfig = ColumnBuilderBaseConfig<ColumnType>
+
+class YdbColumnBuilder<T extends BuilderConfig> {
+	declare readonly _: T
+	#config: ColumnBuilderRuntimeConfig<T['data']>
+	#encode: (value: T['data']) => T['driverParam']
+	#decode: ((value: unknown) => T['data']) | undefined
+
+	constructor(
+		config: ColumnBuilderRuntimeConfig<T['data']>,
+		encode: (value: T['data']) => T['driverParam'],
+		decode?: (value: unknown) => T['data']
+	) {
+		this.#config = config
+		this.#encode = encode
+		this.#decode = decode
+	}
+
+	notNull() {
+		return new YdbColumnBuilder<T & { notNull: true }>(
+			{ ...this.#config, notNull: true },
+			this.#encode,
+			this.#decode
+		)
+	}
+
+	primaryKey() {
+		return new YdbColumnBuilder<T & { notNull: true; isPrimaryKey: true }>(
+			{ ...this.#config, notNull: true, primaryKey: true },
+			this.#encode,
+			this.#decode
+		)
+	}
+
+	build(table: YdbTable, key: string) {
+		let field = new YdbColumn(table, {
+			...this.#config,
+			name: this.#config.name || key,
+		})
+		field.mapToDriverValue = this.#encode
+		if (this.#decode) field.mapFromDriverValue = this.#decode
+		return field
+	}
+}
+
+export type { YdbColumnBuilder }
+
+function column<Type extends ColumnType, Data, Param extends value.Primitive | Decimal>(
+	dataType: Type,
+	columnType: string,
+	encode: (value: Data) => Param,
+	decode?: (value: unknown) => Data
+) {
+	return (name?: string) =>
+		new YdbColumnBuilder<{ dataType: Type; data: Data; driverParam: Param }>(
+			{
+				name: name ?? '',
+				keyAsName: !name,
+				dataType,
+				columnType,
+				notNull: false,
+				primaryKey: false,
+				hasDefault: false,
+				isUnique: false,
+				uniqueName: undefined,
+				uniqueType: undefined,
+				default: undefined,
+				defaultFn: undefined,
+				onUpdateFn: undefined,
+				generated: undefined,
+				generatedIdentity: undefined,
+			},
+			encode,
+			decode
+		)
+}
+
+export let uint8 = column('number uint8', 'Uint8', (v: number) => new value.Uint8(v))
+export let uint16 = column('number uint16', 'Uint16', (v: number) => new value.Uint16(v))
+export let uint32 = column('number uint32', 'Uint32', (v: number) => new value.Uint32(v))
+export let uint64 = column('bigint uint64', 'Uint64', (v: bigint) => new value.Uint64(v))
+export let int8 = column('number int8', 'Int8', (v: number) => new value.Int8(v))
+export let int16 = column('number int16', 'Int16', (v: number) => new value.Int16(v))
+export let int32 = column('number int32', 'Int32', (v: number) => new value.Int32(v))
+export let int64 = column('bigint int64', 'Int64', (v: bigint) => new value.Int64(v))
+export let float = column('number float', 'Float', (v: number) => new value.Float(v))
+export let double = column('number double', 'Double', (v: number) => new value.Double(v))
+export let boolean = column('boolean', 'Bool', (v: boolean) => new value.Bool(v))
+export let text = column('string', 'Utf8', (v: string) => new value.Text(v))
+export let bytes = column('object buffer', 'String', (v: Uint8Array) => new value.Bytes(v))
+export let yson = column('object buffer', 'Yson', (v: Uint8Array) => new value.Yson(v))
+export let uuid = column('string uuid', 'Uuid', (v: string) => new value.Uuid(v))
+export let dyNumber = column('string numeric', 'DyNumber', (v: string) => new value.DyNumber(v))
+export let date = column('object date', 'Date', (v: Temporal.PlainDate) => new value.Date(v))
+export let date32 = column('object date', 'Date32', (v: Temporal.PlainDate) => new value.Date32(v))
+export let datetime = column('object', 'Datetime', (v: Temporal.Instant) => new value.Datetime(v))
+export let datetime64 = column(
+	'object',
+	'Datetime64',
+	(v: Temporal.Instant) => new value.Datetime64(v)
+)
+export let timestamp = column(
+	'object',
+	'Timestamp',
+	(v: Temporal.Instant) => new value.Timestamp(v)
+)
+export let timestamp64 = column(
+	'object',
+	'Timestamp64',
+	(v: Temporal.Instant) => new value.Timestamp64(v)
+)
+export let interval = column(
+	'object duration',
+	'Interval',
+	(v: Temporal.Duration) => new value.Interval(v)
+)
+export let interval64 = column(
+	'object duration',
+	'Interval64',
+	(v: Temporal.Duration) => new value.Interval64(v)
+)
+export let tzDatetime = column(
+	'object',
+	'TzDatetime',
+	(v: Temporal.ZonedDateTime) => new value.TzDatetime(v)
+)
+export let tzDatetime64 = column(
+	'object',
+	'TzDatetime64',
+	(v: Temporal.ZonedDateTime) => new value.TzDatetime64(v)
+)
+export let tzTimestamp = column(
+	'object',
+	'TzTimestamp',
+	(v: Temporal.ZonedDateTime) => new value.TzTimestamp(v)
+)
+export let tzTimestamp64 = column(
+	'object',
+	'TzTimestamp64',
+	(v: Temporal.ZonedDateTime) => new value.TzTimestamp64(v)
+)
+
+// A zoned calendar date has no time of day. Preserve the SDK's YQL text without inventing one.
+function zonedDateText(input: unknown) {
+	return (input as value.Primitive).value as string
+}
+
+export let tzDate = column(
+	'string date',
+	'TzDate',
+	(v: string) => new value.TzDate(v),
+	zonedDateText
+)
+export let tzDate32 = column(
+	'string date',
+	'TzDate32',
+	(v: string) => new value.TzDate32(v),
+	zonedDateText
+)
+
+export type JsonValue =
+	| string
+	| boolean
+	| number
+	| readonly (JsonValue | null)[]
+	| { readonly [key: string]: JsonValue | null }
+
+export function json<T = JsonValue>(name?: string) {
+	return column('object json', 'Json', (v: T) => new value.Json(JSON.stringify(v)))(name)
+}
+
+export function jsonDocument<T = JsonValue>(name?: string) {
+	return column(
+		'object json',
+		'JsonDocument',
+		(v: T) => new value.JsonDocument(JSON.stringify(v))
+	)(name)
+}
+
+export interface YdbDecimalConfig {
+	precision: number
+	scale: number
+}
+
+type DecimalBuilder = YdbColumnBuilder<{
+	dataType: 'string numeric'
+	data: string
+	driverParam: Decimal
+}>
+
+export function decimal(config: YdbDecimalConfig): DecimalBuilder
+export function decimal(name: string, config: YdbDecimalConfig): DecimalBuilder
+export function decimal(
+	nameOrOptions: string | YdbDecimalConfig,
+	options?: YdbDecimalConfig
+): DecimalBuilder {
+	let config = typeof nameOrOptions === 'string' ? options : nameOrOptions
+	if (!config) throw new TypeError('decimal() requires precision and scale')
+	let type = new DecimalType(config.precision, config.scale)
+	return column('string numeric', `Decimal(${type.precision},${type.scale})`, (v: string) => {
+		if (typeof v !== 'string')
+			throw new TypeError('Provide a decimal string to preserve precision')
+		return new Decimal(v, type)
+	})(typeof nameOrOptions === 'string' ? nameOrOptions : undefined)
+}
