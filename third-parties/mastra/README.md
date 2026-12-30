@@ -82,7 +82,7 @@ The adapter reads the layout before data operations and performs an exact KNN se
 - Use up to 4096 records per write, within the search batch budget. Supply stable string IDs for retryable ingestion. Omitted IDs are generated once per call. After a lost commit response inspect the records before resubmitting. Optional `signal` is part of each request.
 - `query` requires a dense vector. The default `topK` is 10. Scores use cosine similarity, inner product or `1 / (1 + distance)` for Euclidean distance. Higher scores rank first. An optional `minScore` is exclusive. Set `includeVector: true` to fetch coordinates.
 - `updateVector({ indexName, id, update })` changes the supplied vector or replaces the full metadata object on an existing row. `deleteVector` accepts an ID. `deleteVectors` accepts IDs or a nonempty filter.
-- Set `maxGroupRows` from 1 to 4096 to allow deletion by filter and atomic source replacement. For example, pass `deleteFilter: { source: 'manual' }` in the same upsert as a complete new batch. All replacement rows must match this equality group. A conflicting ID outside the group or a union of old and new IDs over budget aborts the operation.
+- Set `maxGroupRows` from 1 to 4096 to enable atomic application deletes by filter and atomic source replacement. For example, pass `deleteFilter: { source: 'manual' }` in the same upsert as a complete new batch. All replacement rows must match this equality group. A conflicting ID outside the group or a union of old and new IDs over budget aborts the operation.
 
 ## Use Mastra Memory and Workspace
 
@@ -92,14 +92,14 @@ Run it with `npm run memory --workspace=examples/mastra` after setting `YDB_CONN
 Pass `YDBVector` as `vector` to Mastra Memory or as `vectorStore` to Workspace, alongside your embedder. Memory still needs its own message storage.
 Mastra Memory's `metadataIndexes` are optional hints. YDB can filter these JSON fields without creating physical indexes or requiring every message to have a resource ID.
 `SemanticRecall` applies the thread or resource scope and your metadata filter in YDB before selecting the nearest hits.
-Workspace uses `skillScope: { $exists: false }` to exclude scoped documents before `topK`.
+Workspace vector search (`mode: 'vector'`) uses `skillScope: { $exists: false }` to exclude scoped documents before `topK`.
 Unset top-level metadata properties are omitted on write. JSON `null` counts as present.
 
 ```ts
 import { SemanticRecall } from '@mastra/core/processors'
 import { YDBVector } from '@ydbjs/mastra'
 
-await using vector = new YDBVector({ id: 'memory', connectionString, maxGroupRows: 256 })
+await using vector = new YDBVector({ id: 'memory', connectionString })
 
 let recall = new SemanticRecall({
   vector,
@@ -112,7 +112,13 @@ let recall = new SemanticRecall({
 
 Use the same processor for input and output and keep the vector store open while the agent runs.
 When using `@mastra/memory`, wait for `await memory.settled()` before closing the store so that background cleanup can finish.
-Enable `maxGroupRows` when the framework removes old vectors by `message_id` or `sourceFile`. Choose a bound large enough for the expected number of chunks.
+Use `maxGroupRows` for Workspace deletion by `sourceFile`. Set the bound high enough for all chunks of a file.
+
+Reserve `memory_messages` (1536 dimensions), `memory_messages_<dimension>` (other dimensions) and `memory_observations_<dimension>` for Memory.
+On these indexes, `deleteVectors` with exactly `{ thread_id: threadId }` or, for messages only, `{ message_id: { $in: ids } }` runs paged cleanup regardless of `maxGroupRows`.
+The adapter checks the stored dimension and commits up to 256 rows at a time, using one signal across pages (120 seconds if omitted).
+A failure or cancellation can leave committed pages and an uncertain last page. The adapter warns with the confirmed row count and rethrows. Memory can catch background errors, so `settled()` alone does not confirm deletion.
+To finish interrupted cleanup, stop writes to the affected scope and repeat the same filter through `deleteVectors`.
 
 ### Metadata filters
 

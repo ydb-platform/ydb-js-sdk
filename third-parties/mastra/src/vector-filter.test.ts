@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { bindFilter, bindGroup } from './vector-filter.ts'
+import { bindFilter, bindGroup, memoryCleanup } from './vector-filter.ts'
 
 let fields = ['language', 'source']
 
@@ -154,4 +154,40 @@ test('rejects cyclic groups and repeated branches that would expand exponentiall
 	}
 
 	expect(() => bindFilter(branch)(fields)).toThrow(/4096 nodes/)
+})
+
+test('only exact Memory cleanup requests can select paged deletion', () => {
+	let batch = ['one', 'two']
+	let messages = { message_id: { $in: batch } }
+	let thread = { thread_id: 'thread' }
+	let cleanup = memoryCleanup('memory_messages_2', messages)
+
+	batch[0] = 'later'
+	expect(cleanup?.dimension).toBe(2)
+	expect(cleanup?.bind(['message_id'])).toEqual({ meta_message_id: { in: ['one', 'two'] } })
+	expect(memoryCleanup('memory_messages', thread)?.dimension).toBe(1536)
+	expect(memoryCleanup('memory_observations_2', thread)?.dimension).toBe(2)
+
+	for (let name of [
+		'docs',
+		'memory_messages_backup',
+		'memory_messages_02',
+		'memory_observations',
+		'memory_messages_1536',
+	]) {
+		expect(memoryCleanup(name, thread)).toBeUndefined()
+	}
+
+	expect(memoryCleanup('memory_observations_2', messages)).toBeUndefined()
+	for (let filter of [
+		{ message_id: 'one' },
+		{ message_id: { $ne: 'one' } },
+		{ thread_id: { $eq: 'thread' } },
+		{ thread_id: '' },
+		{ resource_id: 'user' },
+		{ ...thread, ...messages },
+		{ $or: [thread, messages] },
+	]) {
+		expect(memoryCleanup('memory_messages_2', filter)).toBeUndefined()
+	}
 })

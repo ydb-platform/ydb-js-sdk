@@ -25,7 +25,6 @@ let embedder: MastraEmbeddingModel<string> = {
 await using vector = new YDBVector({
 	id: randomUUID(),
 	connectionString,
-	maxGroupRows: 64,
 })
 
 let memory = new Memory({
@@ -74,6 +73,10 @@ try {
 	let [indexName] = await vector.listIndexes()
 	assert(indexName)
 	assert.equal((await vector.describeIndex({ indexName })).count, 1)
+
+	await memory.deleteThread('private')
+	await memory.settled()
+	assert.equal((await vector.describeIndex({ indexName })).count, 0)
 } finally {
 	await memory.settled()
 
