@@ -32,8 +32,8 @@ test('JSON member filters distinguish nested fields and literal keys', async ({ 
 
 	await using docs = new SearchCollection(sql, {
 		table: 'json_paths_' + randomUUID().replaceAll('-', ''),
-		id: new Utf8Type(),
-		fields: { metadata: new JsonType() },
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type(), metadata: new JsonType() },
 		columns: { metadata: 'doc-meta' },
 	})
 
@@ -74,8 +74,8 @@ test('JSON filters distinguish strict equality, scalar text and missing members'
 
 	await using docs = new SearchCollection(sql, {
 		table: 'strict_json_' + randomUUID().replaceAll('-', ''),
-		id: new Utf8Type(),
-		fields: { metadata: new JsonType() },
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type(), metadata: new JsonType() },
 	})
 	await docs.create(signal)
 
@@ -117,8 +117,9 @@ test('KNN and a tagged self-join share a scoped filter on mapped columns', async
 
 	await using docs = new SearchCollection(sql, {
 		table: 'thread_docs_' + randomUUID().replaceAll('-', ''),
-		id: new Utf8Type(),
+		primaryKey: ['id'],
 		fields: {
+			id: new Utf8Type(),
 			parentId: new Utf8Type(),
 			language: new Utf8Type(),
 			metadata: new JsonType(),
@@ -156,7 +157,7 @@ test('KNN and a tagged self-join share a scoped filter on mapped columns', async
 			},
 			signal
 		)
-		expect(hits.map((hit) => hit.id)).toEqual(['reply'])
+		expect(hits.map((hit) => hit.key)).toEqual(['reply'])
 
 		let condition = docs.where(filter, { alias: 'd' })
 		let [replies] = await sql`

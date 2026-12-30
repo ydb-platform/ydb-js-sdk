@@ -19,9 +19,10 @@ let signal = AbortSignal.timeout(120_000)
 
 await using products = new SearchCollection(sql, {
 	table: table.name,
-	id: new Utf8Type(),
+	primaryKey: ['id'],
 
 	fields: {
+		id: new Utf8Type(),
 		name: new Utf8Type(),
 		category: new Utf8Type(),
 		price: new Uint32Type(),
@@ -89,8 +90,8 @@ let exact = await products.knn(
 )
 
 assert.equal(exact.length, 2)
-assert.equal(exact[0]?.id, 'm1')
-assert.equal(exact[1]?.id, 'm3')
+assert.equal(exact[0]?.key, 'm1')
+assert.equal(exact[1]?.key, 'm3')
 
 console.log('Exact matches', exact)
 
@@ -120,7 +121,7 @@ let candidates = await embeddingByCategory.search(
 
 assert(candidates.length > 0)
 
-let ids = candidates.map(({ id }) => id)
+let ids = candidates.map((hit) => hit.key)
 
 console.log('ANN candidates', ids)
 
@@ -137,10 +138,10 @@ let reranked = await products.knn(
 	signal
 )
 
-assert.deepEqual(new Set(reranked.map(({ id }) => id)), new Set(ids))
+assert.deepEqual(new Set(reranked.map((hit) => hit.key)), new Set(ids))
 
 if (ids.includes('m1') && ids.includes('m3')) {
-	assert.equal(reranked[0]?.id, 'm3')
+	assert.equal(reranked[0]?.key, 'm3')
 }
 
 for (let hit of reranked) {

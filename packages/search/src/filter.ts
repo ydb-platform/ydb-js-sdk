@@ -2,7 +2,7 @@ import { type Fragment, type UnsafeString, fragment, join } from '@ydbjs/query'
 import type { Type } from '@ydbjs/value'
 import { List, ListType } from '@ydbjs/value/list'
 import { OptionalType } from '@ydbjs/value/optional'
-import { BoolType, JsonType, Primitive } from '@ydbjs/value/primitive'
+import { BoolType, JsonType, Primitive, TextType, Utf8Type } from '@ydbjs/value/primitive'
 
 import { jsonComparison } from './json-path.js'
 import { type Schema, base, entries, object, quote } from './schema.js'
@@ -129,7 +129,11 @@ export function keyRange(schema: Schema, input: unknown): Fragment {
 export function filter(
 	schema: Schema,
 	expression: unknown,
-	{ excluded = [], alias }: { excluded?: readonly string[]; alias?: string } = {}
+	{
+		excluded = [],
+		alias,
+		mode,
+	}: { excluded?: readonly string[]; alias?: string; mode?: 'fulltext' | 'hybrid' } = {}
 ): Fragment {
 	let qualifier = alias === undefined ? undefined : quote(alias)
 
@@ -152,6 +156,29 @@ export function filter(
 			let type = schema.columns.get(name)
 			if (!type || schema.vectors.has(name) || excluded.includes(name)) {
 				throw new TypeError(`Cannot filter on "${name}" in this search`)
+			}
+
+			if (mode && name === schema.primaryKey[0]) {
+				if (
+					mode === 'fulltext' &&
+					schema.primaryKey.length === 1 &&
+					!(type instanceof Utf8Type || type instanceof TextType)
+				) {
+					throw new TypeError(
+						`Cannot filter BM25 results on "${name}". YDB may ignore filters on a single integer primary key (KIKIMR-28605).`
+					)
+				}
+
+				if (
+					mode === 'hybrid' &&
+					value &&
+					typeof value === 'object' &&
+					Object.hasOwn(value, 'in')
+				) {
+					throw new TypeError(
+						`Hybrid search does not support "in" on the first primary key column "${name}". Use $or with equality conditions.`
+					)
+				}
 			}
 
 			let column = schema.column(name)

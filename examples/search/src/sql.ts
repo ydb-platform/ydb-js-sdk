@@ -19,9 +19,10 @@ let signal = AbortSignal.timeout(120_000)
 
 await using products = new SearchCollection(sql, {
 	table: table.name,
-	id: new Utf8Type(),
+	primaryKey: ['id'],
 
 	fields: {
+		id: new Utf8Type(),
 		name: new Utf8Type(),
 		price: new Uint32Type(),
 		embedding: { vector: Float32Vector, dimensions: 2 },
@@ -53,7 +54,7 @@ let similar = await products.knn(
 )
 
 assert.deepEqual(
-	similar.map((hit) => hit.id),
+	similar.map((hit) => hit.key),
 	['m1', 'm2']
 )
 

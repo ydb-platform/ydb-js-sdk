@@ -19,6 +19,7 @@ import { ann, fulltext, hybrid, knn } from './search.ts'
 import { batch, decode } from './values.ts'
 
 let fields = {
+	id: new Uint64Type(),
 	body: new Utf8Type(),
 	language: new Utf8Type(),
 	year: new Uint32Type(),
@@ -31,7 +32,7 @@ let fields = {
 
 let docs = new Schema({
 	table: 'docs',
-	id: new Uint64Type(),
+	primaryKey: ['id'],
 	fields,
 
 	indexes: {
@@ -140,10 +141,10 @@ test('prefix bindings, projections and candidate budgets cannot accidentally wid
 })
 
 test('invalid definitions fail before creating tables or building indexes', () => {
-	let def = { table: 'docs', fields, id: new Uint64Type() }
+	let def = { table: 'docs', fields, primaryKey: ['id'] }
 	let index = { kind: 'vector', field: 'vector', similarity: 'cosine' } as const
 
-	for (let prefix of [['year', 'year'], ['id'], ['metadata'], ['author'], ['missing']]) {
+	for (let prefix of [['year', 'year'], ['metadata'], ['author'], ['missing']]) {
 		expect(() => {
 			return new Schema({ ...def, indexes: { bad: { ...index, prefix } } })
 		}).toThrow(/prefix/)
@@ -167,19 +168,23 @@ test('invalid definitions fail before creating tables or building indexes', () =
 		return new Schema({ ...def, indexes: { 'bad"index': index } })
 	}).toThrow(/index name/)
 	expect(() => {
-		return new Schema({ ...def, fields: { id: new Int32Type() } })
+		return new Schema({ ...def, fields: { ...fields, __ydb_score: new Int32Type() } })
 	}).toThrow(/Reserved/)
 
 	expect(() => {
-		return new Schema({ ...def, fields: { vector: { vector: Float32Vector, dimensions: 0 } } })
+		return new Schema({
+			...def,
+			fields: { ...fields, vector: { vector: Float32Vector, dimensions: 0 } },
+		})
 	}).toThrow(/dimensions/)
 })
 
 test('packed integer and bit columns round-trip without treating a Uint8Array view as a wire buffer', () => {
 	let schema = new Schema({
 		table: 'vectors',
-		id: new Int64Type(),
+		primaryKey: ['id'],
 		fields: {
+			id: new Int64Type(),
 			signed: { vector: Int8Vector, dimensions: 2 },
 			unsigned: { vector: Uint8Vector, dimensions: 2 },
 			bits: { vector: BitVector, dimensions: 2 },
@@ -236,9 +241,7 @@ test('only unambiguous indexes can be omitted and hybrid budgets follow the requ
 	}).toThrow(/Specify index/)
 
 	let ambiguous = new Schema({
-		table: 'docs',
-		fields,
-		id: docs.definition.id!,
+		...docs.definition,
 		indexes: {
 			...Object.fromEntries(docs.indexes),
 			another: { kind: 'fulltext', field: 'language' },
@@ -335,8 +338,8 @@ test('physical names select the same indexes in DDL, VIEW and HybridRank', () =>
 	} as const
 	let schema = new Schema({
 		table: 'docs',
-		id: new Utf8Type(),
-		fields,
+		primaryKey: ['id'],
+		fields: { ...fields, id: new Utf8Type() },
 		indexes: { lexical, semantic },
 	})
 
@@ -351,8 +354,8 @@ test('physical names select the same indexes in DDL, VIEW and HybridRank', () =>
 			() =>
 				new Schema({
 					table: 'docs',
-					id: new Utf8Type(),
-					fields,
+					primaryKey: ['id'],
+					fields: { ...fields, id: new Utf8Type() },
 					indexes: { lexical, semantic: { ...semantic, name } },
 				})
 		).toThrow(/index name/)
@@ -365,8 +368,8 @@ test('HybridRank uses the same physical names that passed schema validation', ()
 
 	let schema = new Schema({
 		table: 'docs',
-		id: new Utf8Type(),
-		fields,
+		primaryKey: ['id'],
+		fields: { ...fields, id: new Utf8Type() },
 		columns: {
 			get body() {
 				return columns.shift()!

@@ -19,9 +19,10 @@ let signal = AbortSignal.timeout(120_000)
 
 await using guides = new SearchCollection(sql, {
 	table: table.name,
-	id: new Utf8Type(),
+	primaryKey: ['id'],
 
 	fields: {
+		id: new Utf8Type(),
 		title: new Utf8Type(),
 		metadata: new JsonType(),
 		features: { vector: Float32Vector, dimensions: 2 },
@@ -80,8 +81,8 @@ let diverse = await guides.knn(
 	signal
 )
 
-assert.equal(diverse[0]?.id, 'backup')
-assert.equal(diverse[1]?.id, 'restore')
+assert.equal(diverse[0]?.key, 'backup')
+assert.equal(diverse[1]?.key, 'restore')
 
 let results = await rerank(
 	diverse,
@@ -112,7 +113,7 @@ let results = await rerank(
 assert(results[0])
 
 let { hit, rerankScore } = results[0]
-assert.equal(hit.id, 'restore')
+assert.equal(hit.key, 'restore')
 assert.equal(hit.score, 0)
 assert.equal(rerankScore, 2)
 

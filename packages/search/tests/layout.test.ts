@@ -127,7 +127,7 @@ test('search and patch validate only the vectors they use', async ({
 	await reader.patch('one', { image: [1, 0] }, signal)
 	let image = { ...request, field: 'image', similarity: 'cosine' } as const
 	expect(await reader.knn(image, signal)).toMatchObject([
-		{ score: 1, fields: { title: 'backup' } },
+		{ key: 'one', score: 1, fields: { title: 'backup' } },
 	])
 	await expect(reader.knn({ ...image, fields: ['body'] }, signal)).rejects.toThrow(mismatch)
 

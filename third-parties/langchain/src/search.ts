@@ -177,9 +177,9 @@ export function metadataFilter(filter: YDBFilter | undefined) {
 	return { filter: { metadata: jsonFilter(metadata) } }
 }
 
-function toDocument(hit: { id: string; fields: { document: string; metadata: JsonData } }) {
+function toDocument(hit: { key: string; fields: { document: string; metadata: JsonData } }) {
 	let {
-		id,
+		key: id,
 		fields: { document: pageContent, metadata },
 	} = hit
 
@@ -200,8 +200,8 @@ function textDefinition(config: Layout) {
 
 	return {
 		table: config.table,
-		id: new Utf8Type(),
-		fields: { document: new Utf8Type(), metadata: new JsonType() },
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type(), document: new Utf8Type(), metadata: new JsonType() },
 		columns: { id, document, metadata },
 		indexes: {
 			lexical: { kind: 'fulltext', field: 'document', name: config.fullTextIndexName },

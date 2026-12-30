@@ -29,8 +29,9 @@ import { mockTables } from './table.fixtures.ts'
 
 let definition = {
 	table: 'docs',
-	id: new Uint64Type(),
+	primaryKey: ['id'],
 	fields: {
+		id: new Uint64Type(),
 		body: new Utf8Type(),
 		language: new Utf8Type(),
 		year: new Uint32Type(),
@@ -136,8 +137,8 @@ test('nullable JSON survives a get followed by an upsert', async ({ signal }) =>
 	await using sql = query(server.driver)
 	await using docs = new SearchCollection(sql, {
 		table: 'docs',
-		id: new Uint64Type(),
-		fields: { metadata },
+		primaryKey: ['id'],
+		fields: { id: new Uint64Type(), metadata },
 	})
 
 	let records = await docs.get([0n, 1n], signal)
@@ -282,7 +283,10 @@ test('a failed attempt cannot leak hits into a later result or return truncated 
 
 	mockTables(server, undefined, ['id'], new Int32Type())
 	await using client = new QueryClient(server.driver)
-	await using db = new SearchCollection(client, { ...definition, id: new Int32Type() })
+	await using db = new SearchCollection(client, {
+		...definition,
+		fields: { ...definition.fields, id: new Int32Type() },
+	})
 
 	let request = {
 		text: 'private input',
@@ -292,7 +296,7 @@ test('a failed attempt cannot leak hits into a later result or return truncated 
 		limit: 1,
 	} as const
 
-	expect(await db.hybrid(request, signal)).toEqual([{ id: 2, fields: {} }])
+	expect(await db.hybrid(request, signal)).toEqual([{ key: 2, fields: {} }])
 	await expect(db.hybrid(request, signal)).rejects.toThrow(/truncated/)
 
 	expect(server.executions[0]!.query.value).toMatchObject({
@@ -448,8 +452,8 @@ test('import carries the first row over the byte limit into the next batch exact
 	await using client = new QueryClient(server.driver)
 	await using docs = new SearchCollection(client, {
 		table: 'docs',
-		id: new Uint64Type(),
-		fields: { body: new Utf8Type() },
+		primaryKey: ['id'],
+		fields: { id: new Uint64Type(), body: new Utf8Type() },
 	})
 
 	let body = 'a'.repeat(2 * 1024 * 1024)
@@ -519,7 +523,7 @@ test('the local definition snapshots mutable input without freezing the applicat
 	let embedding = { vector: Float32Vector, dimensions: 2 }
 	let fields = { ...definition.fields, embedding }
 	let ann = { ...definition.indexes.ann, prefix }
-	let input = { table: 'passages', id: definition.id, fields, indexes: { ann } }
+	let input = { table: 'passages', primaryKey: definition.primaryKey, fields, indexes: { ann } }
 
 	await using docs = new SearchCollection(sql, input)
 
@@ -550,7 +554,7 @@ test('physical column names only map declared fields', async () => {
 	expect(() => {
 		return new SearchCollection(sql, {
 			...definition,
-			// @ts-expect-error Only the logical id and declared fields can be mapped.
+			// @ts-expect-error Only declared fields can be mapped.
 			columns: { unknown: 'doc-text' },
 		})
 	}).toThrow(/Unknown field/)

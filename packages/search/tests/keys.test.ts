@@ -1,7 +1,7 @@
 import { test as base, expect } from 'vitest'
 
 import type { SQLClient } from '@ydbjs/query'
-import { SearchCollection } from '@ydbjs/search'
+import { SearchCollection, defineCollection } from '@ydbjs/search'
 import { Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -12,9 +12,9 @@ let test = base.extend<{ db: Database }>({ db })
 function openByDocumentId(sql: SQLClient, table: string) {
 	return new SearchCollection(sql, {
 		table,
-		id: new Utf8Type(),
+		primaryKey: ['id'],
 		columns: { id: 'documentId' },
-		fields: { tenantId: new Utf8Type(), title: new Utf8Type() },
+		fields: { id: new Utf8Type(), tenantId: new Utf8Type(), title: new Utf8Type() },
 	})
 }
 
@@ -83,8 +83,9 @@ test('MMR rejects a partial key before a lookup can cross tenant boundaries', as
 }) => {
 	await using docs = new SearchCollection(sql, {
 		table,
-		id: new Utf8Type(),
+		primaryKey: ['id'],
 		fields: {
+			id: new Utf8Type(),
 			tenantId: new Utf8Type(),
 			title: new Utf8Type(),
 			embedding: { vector: Float32Vector, dimensions: 2 },
@@ -133,7 +134,8 @@ test('composite lookups preserve key order and pair each tenant with its own doc
 	db: { sql, table },
 	signal,
 }) => {
-	await using docs = new SearchCollection(sql, { table, ...documents })
+	let definition = defineCollection({ table, ...documents })
+	await using docs = new SearchCollection(sql, definition)
 	await docs.create(signal)
 	await docs.validate(signal)
 
@@ -161,8 +163,11 @@ test('composite lookups preserve key order and pair each tenant with its own doc
 
 	expect(await docs.get(keys, { fields: [] }, signal)).toEqual([b, c, a])
 
+	let summaries = await docs.get(keys, { fields: ['title'] }, signal)
+	expect(summaries.map(docs.keyOf)).toEqual([b, c, a])
+
 	// A fresh handle must check the key through the transaction's only session.
-	await using reopened = new SearchCollection(sql, { table, ...documents })
+	await using reopened = new SearchCollection(sql, definition)
 	await sql.begin({ signal }, async (tx) => {
 		let records = reopened.withTransaction(tx)
 
@@ -268,13 +273,17 @@ test('a single named primary key accepts scalar IDs and returns flat rows', asyn
 		{ field: 'embedding', vector: [1, 0], similarity: 'cosine', fields: ['title'], limit: 1 },
 		signal
 	)
-	expect(hits[0]?.id).toBe('A')
+	expect(hits[0]?.key).toBe('A')
 	expect(hits[0]?.fields).toEqual({ title: 'new' })
 
-	expect(await products.get(['A'], { fields: ['title'] }, signal)).toEqual([
-		{ sku: 'A', title: 'new' },
-	])
+	let productsByKey = await products.get(
+		hits.map((hit) => hit.key),
+		{ fields: ['title'] },
+		signal
+	)
+	expect(productsByKey).toEqual([{ sku: 'A', title: 'new' }])
+	expect(productsByKey.map(products.keyOf)).toEqual(['A'])
 
-	await products.delete(['A'], signal)
+	await products.delete(productsByKey.map(products.keyOf), signal)
 	expect(await products.count(signal)).toBe(0n)
 })

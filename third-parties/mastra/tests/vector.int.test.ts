@@ -89,8 +89,9 @@ test('Mastra and native callers share durable vectors, updates, groups and origi
 
 		await using native = new SearchCollection(sql, {
 			table: store.tableName(indexName),
-			id: new Utf8Type(),
+			primaryKey: ['id'],
 			fields: {
+				id: new Utf8Type(),
 				embedding: { vector: Float32Vector, dimensions: 2 },
 				metadata: new JsonType(),
 				meta_source: new Utf8Type(),

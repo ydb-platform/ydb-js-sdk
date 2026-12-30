@@ -12,6 +12,7 @@ import { type Database, db } from './search.fixtures.ts'
 let test = base.extend<{ db: Database }>({ db })
 
 let fields = {
+	id: new Uint64Type(),
 	title: new Utf8Type(),
 	language: new Utf8Type(),
 	year: new Uint32Type(),
@@ -39,7 +40,7 @@ test('preserves unsigned IDs and vector views across replacement, lookup and del
 	db: { sql, table },
 	signal,
 }) => {
-	let definition = { table, id: new Uint64Type(), fields }
+	let definition = { table, primaryKey: ['id'], fields } as const
 
 	let id = 2n ** 63n + 1n
 	let original = { id, title: 'first', language: 'ru', year: 2024, embedding: [1, 0, 0] }
@@ -79,8 +80,9 @@ test('get and search preserve JSON null and SQL NULL through a full replacement'
 }) => {
 	await using docs = new SearchCollection(sql, {
 		table,
-		id: new Uint64Type(),
+		primaryKey: ['id'],
 		fields: {
+			id: new Uint64Type(),
 			metadata: new OptionalType(new JsonType()),
 			embedding: { vector: Float32Vector, dimensions: 2 },
 		},
@@ -120,7 +122,7 @@ test('group writes preserve other sources and roll back with the caller', async 
 }) => {
 	await using docs = new SearchCollection(sql, {
 		table,
-		id: new Uint64Type(),
+		primaryKey: ['id'],
 		fields: { ...fields, author: new OptionalType(new Utf8Type()) },
 	})
 	await docs.create(signal)
@@ -189,8 +191,8 @@ test('transaction reads its own writes and the outer rollback discards them', as
 }) => {
 	await using collection = new SearchCollection(sql, {
 		table,
-		id: new Utf8Type(),
-		fields: { title: new Utf8Type() },
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type(), title: new Utf8Type() },
 	})
 	await collection.create(signal)
 
@@ -219,8 +221,8 @@ test('a nested SQL client cannot make a collection escape an outer rollback', as
 	await using other = query(driver, { poolOptions: { maxSize: 1 } })
 	await using docs = new SearchCollection(sql, {
 		table,
-		id: new Utf8Type(),
-		fields: { title: new Utf8Type() },
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type(), title: new Utf8Type() },
 	})
 	await docs.create(signal)
 
@@ -250,7 +252,7 @@ test('exact search filters before limiting and projects only selected fields', a
 	db: { sql, table },
 	signal,
 }) => {
-	await using collection = new SearchCollection(sql, { table, id: new Uint64Type(), fields })
+	await using collection = new SearchCollection(sql, { table, primaryKey: ['id'], fields })
 	await collection.create(signal)
 	await collection.upsert(articles, signal)
 
@@ -269,7 +271,7 @@ test('exact search filters before limiting and projects only selected fields', a
 		signal
 	)
 
-	expect(hits.map((hit) => hit.id)).toEqual([3n, 2n])
+	expect(hits.map((hit) => hit.key)).toEqual([3n, 2n])
 	expect(hits[0]!.fields).toEqual({ title: 'transactions', year: 2024 })
 	expect(hits[0]!.score).toBeCloseTo(Math.sqrt(2))
 	expect(hits[1]!.score).toBeCloseTo(Math.sqrt(18))
@@ -279,7 +281,7 @@ test('MMR selects within the filtered pool and returns only projected fields in 
 	db: { sql, table },
 	signal,
 }) => {
-	await using docs = new SearchCollection(sql, { table, id: new Uint64Type(), fields })
+	await using docs = new SearchCollection(sql, { table, primaryKey: ['id'], fields })
 	await docs.create(signal)
 
 	let vectors = [
@@ -309,11 +311,11 @@ test('MMR selects within the filtered pool and returns only projected fields in 
 	} as const
 
 	let diverse = await docs.knn(options, signal)
-	expect(diverse.map((hit) => hit.id)).toEqual([1n, 5n, 3n])
-	expect(diverse[1]).toEqual({ id: 5n, score: 2, fields: { title: 'title4' } })
+	expect(diverse.map((hit) => hit.key)).toEqual([1n, 5n, 3n])
+	expect(diverse[1]).toEqual({ key: 5n, score: 2, fields: { title: 'title4' } })
 
 	let closest = await docs.knn({ ...options, fields: [], mmr: { fetchK: 4, lambda: 1 } }, signal)
-	expect(closest.map((hit) => hit.id)).toEqual([1n, 2n, 3n])
+	expect(closest.map((hit) => hit.key)).toEqual([1n, 2n, 3n])
 	expect(closest[0]?.fields).toEqual({})
 
 	let few = await docs.knn(
@@ -331,7 +333,7 @@ test('MMR keeps ANN prefix, native scores and the cancellation budget', async ({
 }) => {
 	await using docs = new SearchCollection(sql, {
 		table,
-		id: new Uint64Type(),
+		primaryKey: ['id'],
 		fields,
 		indexes: { semantic },
 	})
@@ -349,9 +351,9 @@ test('MMR keeps ANN prefix, native scores and the cancellation budget', async ({
 	} as const
 
 	let hits = await docs.ann(request, signal)
-	expect(hits[0]?.id).toBe(2n)
+	expect(hits[0]?.key).toBe(2n)
 	expect(hits[0]?.score).toBeCloseTo(0.8)
-	expect(hits[1]?.id).toBe(1n)
+	expect(hits[1]?.key).toBe(1n)
 	expect(hits[1]?.fields).toEqual({ title: 'storage' })
 	await expect(docs.ann(request, AbortSignal.abort())).rejects.toMatchObject({
 		name: 'AbortError',
@@ -362,7 +364,7 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 	db: { sql, table },
 	signal,
 }) => {
-	let definition = { table, id: new Uint64Type(), fields, indexes: { semantic } }
+	let definition = { table, primaryKey: ['id'], fields, indexes: { semantic } } as const
 	await using collection = new SearchCollection(sql, definition)
 
 	await collection.create(signal)
@@ -382,7 +384,7 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 	)
 
 	expect(hits).toHaveLength(1)
-	expect(hits[0]!.id).toBe(2n)
+	expect(hits[0]!.key).toBe(2n)
 	expect(hits[0]!.score).toBeCloseTo(0.8)
 	expect(hits[0]!.fields).toEqual({ language: 'ru', title: 'queries', year: 2021 })
 
@@ -394,7 +396,7 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 			filter: {
 				id: {
 					in: hits.map((hit) => {
-						return hit.id
+						return hit.key
 					}),
 				},
 			},
@@ -405,7 +407,7 @@ test('ANN searches the bound prefix and validation catches changed dimensions', 
 
 	expect(
 		reranked.map((hit) => {
-			return hit.id
+			return hit.key
 		})
 	).toEqual([2n])
 	expect(reranked[0]!.score).toBeCloseTo(Math.sqrt(18))
@@ -435,8 +437,9 @@ test('keywords and score-like column names retain their meaning in exact cosine 
 }) => {
 	await using docs = new SearchCollection(sql, {
 		table,
-		id: new Uint64Type(),
+		primaryKey: ['id'],
 		fields: {
+			id: new Uint64Type(),
 			list: new Utf8Type(),
 			_search_score: { vector: Float32Vector, dimensions: 2 },
 			_f0: new Utf8Type(),
@@ -476,8 +479,8 @@ test('cosine excludes stored vectors with unsafe norms and rejects unsafe query 
 }) => {
 	await using docs = new SearchCollection(sql, {
 		table,
-		id: new Uint64Type(),
-		fields: { embedding: { vector: Float32Vector, dimensions: 2 } },
+		primaryKey: ['id'],
+		fields: { id: new Uint64Type(), embedding: { vector: Float32Vector, dimensions: 2 } },
 	})
 
 	await docs.create(signal)
@@ -493,14 +496,14 @@ test('cosine excludes stored vectors with unsafe norms and rejects unsafe query 
 	let request = { field: 'embedding', similarity: 'cosine', limit: 3 } as const
 	await expect(docs.knn({ ...request, vector: [1e-30, 0] }, signal)).rejects.toThrow(/norm/)
 	expect(await docs.knn({ ...request, vector: [1, 0] }, signal)).toEqual([
-		{ id: 1n, score: -1, fields: {} },
+		{ key: 1n, score: -1, fields: {} },
 	])
 
 	let euclidean = await docs.knn(
 		{ field: 'embedding', distance: 'euclidean', vector: [1e-12, 0], limit: 1 },
 		signal
 	)
-	expect(euclidean[0]!.id).toBe(2n)
+	expect(euclidean[0]!.key).toBe(2n)
 })
 
 let main = process.env.YDB_SEARCH_HYBRID === '1'
@@ -510,8 +513,13 @@ test.runIf(main)(
 	async ({ db: { sql, table }, signal }) => {
 		await using collection = new SearchCollection(sql, {
 			table,
-			id: new Uint64Type(),
-			fields: { title: new Utf8Type(), language: new Utf8Type(), year: new Uint32Type() },
+			primaryKey: ['id'],
+			fields: {
+				id: new Uint64Type(),
+				title: new Utf8Type(),
+				language: new Utf8Type(),
+				year: new Uint32Type(),
+			},
 			indexes: { lexical: { kind: 'fulltext', field: 'title', ranking: 'bm25' } },
 		})
 
@@ -538,7 +546,7 @@ test.runIf(main)(
 		)
 
 		expect(hits).toHaveLength(1)
-		expect(hits[0]!.id).toBe(1n)
+		expect(hits[0]!.key).toBe(1n)
 		expect(hits[0]!.fields).toEqual({ title: 'storage' })
 		expect(hits[0]!.score).toBeGreaterThan(0)
 	}
@@ -549,8 +557,8 @@ test.runIf(main)(
 	async ({ db: { sql, table }, signal }) => {
 		await using docs = new SearchCollection(sql, {
 			table,
-			id: new Utf8Type(),
-			fields: { title: new Utf8Type(), category: new Utf8Type() },
+			primaryKey: ['id'],
+			fields: { id: new Utf8Type(), title: new Utf8Type(), category: new Utf8Type() },
 			indexes: { titles: { kind: 'fulltext', field: 'title', ranking: 'bm25' } },
 		})
 
@@ -570,7 +578,7 @@ test.runIf(main)(
 		let before = await docs.fulltext(request, signal)
 		expect(
 			before.map((hit) => {
-				return hit.id
+				return hit.key
 			})
 		).toEqual([original.id])
 
@@ -586,7 +594,7 @@ test.runIf(main)(
 		let after = await docs.fulltext(request, signal)
 		expect(
 			after.map((hit) => {
-				return hit.id
+				return hit.key
 			})
 		).toEqual(['manual:43'])
 
@@ -600,7 +608,7 @@ test.runIf(main)(
 	async ({ db: { sql, table }, signal }) => {
 		await using collection = new SearchCollection(sql, {
 			table,
-			id: new Uint64Type(),
+			primaryKey: ['id'],
 			fields,
 
 			indexes: {
@@ -636,8 +644,8 @@ test.runIf(main)(
 		expect(hits).toHaveLength(2)
 		expect(hits).toEqual(
 			expect.arrayContaining([
-				{ id: 1n, fields: { title: 'storage' } },
-				{ id: 2n, fields: { title: 'queries' } },
+				{ key: 1n, fields: { title: 'storage' } },
+				{ key: 2n, fields: { title: 'queries' } },
 			])
 		)
 
@@ -645,7 +653,7 @@ test.runIf(main)(
 			{ ...request, fusion: { kind: 'rrf', weights: { text: 1, vector: 2 } } },
 			signal
 		)
-		expect(weighted[0]?.id).toBe(2n)
+		expect(weighted[0]?.key).toBe(2n)
 
 		let diverse = await collection.hybrid(
 			{
@@ -656,8 +664,8 @@ test.runIf(main)(
 			signal
 		)
 		expect(diverse).toEqual([
-			{ id: 2n, fields: { title: 'queries' } },
-			{ id: 1n, fields: { title: 'storage' } },
+			{ key: 2n, fields: { title: 'queries' } },
+			{ key: 1n, fields: { title: 'storage' } },
 		])
 
 		// Document 3 satisfies the year predicate but was outside both one-document pools.
@@ -690,8 +698,8 @@ test('document operations reject a table keyed by a synthetic string without cha
 }) => {
 	await using legacy = new SearchCollection(sql, {
 		table,
-		id: new Utf8Type(),
-		fields: passageFields,
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type(), ...passageFields },
 	})
 	await legacy.create(signal)
 
@@ -958,7 +966,7 @@ test('mapped columns preserve logical keys and fields in retrieval and group wri
 }) => {
 	await using docs = new SearchCollection(sql, {
 		table,
-		id: new Uint64Type(),
+		primaryKey: ['id'],
 		fields,
 		columns: {
 			id: 'article-id',
@@ -996,7 +1004,7 @@ test('mapped columns preserve logical keys and fields in retrieval and group wri
 	} as const
 
 	let hits = await docs.ann(request, signal)
-	expect(hits[0]).toMatchObject({ id: 2n, fields: { title: 'renamed' } })
+	expect(hits[0]).toMatchObject({ key: 2n, fields: { title: 'renamed' } })
 
 	let diverse = await docs.ann({ ...request, mmr: { fetchK: 3 } }, signal)
 	expect(diverse).toEqual(hits)
@@ -1019,13 +1027,17 @@ test('new vector tables reject a different codec, dimension or model before inde
 	signal,
 }) => {
 	let embedding = { vector: Float32Vector, dimensions: 2, model: 'en-v1' }
-	let definition = { table, id: new Utf8Type(), fields: { embedding } }
+	let definition = {
+		table,
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type(), embedding },
+	} as const
 	await using first = new SearchCollection(sql, definition)
 	await first.create(signal)
 
 	await using wrong = new SearchCollection(sql, {
 		...definition,
-		fields: { embedding: { ...embedding, dimensions: 3 } },
+		fields: { ...definition.fields, embedding: { ...embedding, dimensions: 3 } },
 	})
 	let invalid = { id: 'mismatch', embedding: [1, 0, 0] }
 	await expect(wrong.upsert([invalid], signal)).rejects.toThrow(/3-dimensional/)
@@ -1055,7 +1067,7 @@ test('new vector tables reject a different codec, dimension or model before inde
 		cases.map(async (spec) => {
 			await using incompatible = new SearchCollection(sql, {
 				...definition,
-				fields: { embedding: spec },
+				fields: { ...definition.fields, embedding: spec },
 			})
 
 			await expect(incompatible.validate(signal)).rejects.toThrow(
@@ -1111,8 +1123,8 @@ test('group writes reject a composite primary key before deleting matching IDs',
 }) => {
 	await using docs = new SearchCollection(sql, {
 		table,
-		id: new Utf8Type(),
-		fields: { team: new Utf8Type() },
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type(), team: new Utf8Type() },
 	})
 	let filter = { team: 'A' }
 	let request = { filter, maxRows: 1, records: [{ id: 'one', team: 'A' }] }
@@ -1134,8 +1146,8 @@ test.runIf(main)(
 	async ({ db: { sql, table }, signal }) => {
 		await using docs = new SearchCollection(sql, {
 			table,
-			id: new Utf8Type(),
-			fields: { team: new Utf8Type() },
+			primaryKey: ['id'],
+			fields: { id: new Utf8Type(), team: new Utf8Type() },
 		})
 		await docs.create(signal)
 		let filter = { team: 'A' }

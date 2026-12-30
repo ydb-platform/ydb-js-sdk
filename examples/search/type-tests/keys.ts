@@ -1,5 +1,11 @@
 import type { SQLClient, TX } from '@ydbjs/query'
-import { type InferId, type InferInput, type InferRow, SearchCollection } from '@ydbjs/search'
+import {
+	type InferId,
+	type InferInput,
+	type InferRow,
+	SearchCollection,
+	defineCollection,
+} from '@ydbjs/search'
 import { OptionalType } from '@ydbjs/value/optional'
 import { Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
@@ -16,7 +22,7 @@ let fields = {
 }
 
 let table = 'documents'
-await using docs = new SearchCollection(sql, {
+let definition = defineCollection({
 	table,
 	fields,
 	primaryKey: ['tenant', 'id'],
@@ -28,15 +34,36 @@ await using docs = new SearchCollection(sql, {
 	},
 })
 
-let key: InferId<typeof docs> = { tenant: 'west', id: 8n }
+let key: InferId<typeof definition> = { tenant: 'west', id: 8n }
+
+await using docs = new SearchCollection(sql, definition)
 let prefix = { tenant: 'west' }
 let vector = [1, 0]
-let row: InferInput<typeof docs> = { ...key, title: 'Search', author: null, embedding: vector }
+let row: InferInput<typeof definition> = {
+	...key,
+	title: 'Search',
+	author: null,
+	embedding: vector,
+}
 let names: readonly ['tenant', 'id'] = docs.primaryKey
 
-await docs.upsert([row])
+let input: InferInput<typeof docs> = row
+
+await docs.upsert([input])
+
 let [stored] = await docs.get([key])
-let record: InferRow<typeof docs> = stored!
+let record: InferRow<typeof definition> = stored!
+let storedRow: InferRow<typeof docs> = record
+let rowKey: InferId<typeof docs> = docs.keyOf(storedRow)
+
+await docs.get([rowKey])
+
+// @ts-expect-error A composite key cannot omit the tenant.
+docs.keyOf({ id: 8n })
+// @ts-expect-error The schema infers the numeric ID as bigint.
+let wrongKey: InferId<typeof definition> = { tenant: 'west', id: '8' }
+void wrongKey
+
 let [summary] = await docs.get([key], { fields: ['title'] })
 let number: bigint = summary!.id
 let owner: string = summary!.tenant
@@ -48,7 +75,9 @@ await records.patch(other, { title: 'Updated' })
 await records.delete([{ tenant: 'east', id: new Uint64(8n) }])
 
 let interval = { tenant: 'west', id: { gte: 8n, lt: 12n } }
-let [page] = await records.getRange({ filter: interval, fields: ['title'], limit: 4 })
+let pages = await records.getRange({ filter: interval, fields: ['title'], limit: 4 })
+await records.get(pages.map(docs.keyOf))
+let [page] = pages
 let pageId: bigint = page!.id
 let pageOwner: string = page!.tenant
 let pageTitle: string = page!.title
@@ -79,10 +108,13 @@ let kind: 'vector' = byTenant.definition.kind
 await byTenant.create()
 let [hit] = await byTenant.search({ vector, prefix, fields: ['title'], limit: 1 })
 await titles.search({ text: 'search', filter: { id: 8n }, prefix, limit: 5 })
-await docs.get([hit!.id])
+await docs.get([hit!.key])
 let title: string = hit!.fields.title
-let id: bigint = hit!.id.id
+let id: bigint = hit!.key.id
 void [kind, title, id]
+
+// @ts-expect-error Search hits expose the complete key.
+void hit!.id
 
 // @ts-expect-error Both parts of a composite key are required.
 await docs.get([{ id: 8n }])
@@ -96,7 +128,7 @@ await docs.get([{ ...key, extra: true }])
 void summary!.embedding
 // @ts-expect-error Column was not requested.
 void hit!.fields.author
-// @ts-expect-error Key columns are already available on hit.id.
+// @ts-expect-error Key columns are already available on hit.key.
 void hit!.fields.tenant
 // @ts-expect-error Vector index requires a query vector.
 await byTenant.search({ text: 'query', prefix, limit: 1 })
@@ -118,7 +150,9 @@ void new SearchCollection(sql, { table, fields, primaryKey: ['author'] })
 void new SearchCollection(sql, { table, fields, primaryKey: ['embedding'] })
 // @ts-expect-error A primary key needs at least one column.
 void new SearchCollection(sql, { table, fields, primaryKey: [] })
-// @ts-expect-error The two key declaration forms are mutually exclusive.
+// @ts-expect-error A top-level id is not a key declaration.
+void new SearchCollection(sql, { table, fields, id: new Utf8Type() })
+// @ts-expect-error The primary key is declared only by primaryKey.
 void new SearchCollection(sql, { table, fields, id: new Utf8Type(), primaryKey: ['tenant'] })
 
 await using items = new SearchCollection(sql, {
@@ -127,6 +161,8 @@ await using items = new SearchCollection(sql, {
 	primaryKey: ['sku'],
 })
 let sku: InferId<typeof items> = 'a'
-await items.get([sku])
+let itemsBySku = await items.get([sku])
+let skus: string[] = itemsBySku.map(items.keyOf)
+await items.delete(skus)
 // @ts-expect-error Single-column lookups use scalar values.
 await items.get([{ sku }])

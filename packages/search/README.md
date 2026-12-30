@@ -97,7 +97,7 @@ Use a stable model ID including the model revision. Two providers reporting the 
 ```ts
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
-import { SearchCollection } from '@ydbjs/search'
+import { SearchCollection, defineCollection } from '@ydbjs/search'
 import { Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -105,8 +105,9 @@ using driver = new Driver('grpc://localhost:2136/local')
 await using sql = query(driver)
 await using docs = new SearchCollection(sql, {
   table: 'docs',
-  id: new Uint64Type(),
+  primaryKey: ['id'],
   fields: {
+    id: new Uint64Type(),
     title: new Utf8Type(),
     language: new Utf8Type(),
     embedding: { vector: Float32Vector, dimensions: 3 },
@@ -119,7 +120,7 @@ await using docs = new SearchCollection(sql, {
 ```
 
 Construction checks the definition locally.
-Use a row table. The `id` shorthand declares a single key column. To name key columns explicitly, declare them in `fields` and supply `primaryKey` in YDB key order.
+Use a row table. Declare all columns in `fields` and list the key columns in `primaryKey` in YDB key order.
 Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
 `validate()` checks the full read and write contract, including undeclared required columns without defaults. For read-only access, project just the fields you need. A required field must have a non-null value in every returned row.
 The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
@@ -130,7 +131,7 @@ Supply an optional final `AbortSignal` to bound the operation, including retries
 Two tenants can store the same document number. Use both columns to identify a document.
 
 ```ts
-await using documents = new SearchCollection(sql, {
+let definition = defineCollection({
   table: 'documents',
   primaryKey: ['tenantId', 'documentId'],
 
@@ -151,6 +152,7 @@ await using documents = new SearchCollection(sql, {
   },
 })
 
+await using documents = new SearchCollection(sql, definition)
 let key = { tenantId: 'west', documentId: 42n }
 
 await documents.patch(key, { title: 'Restore a backup' }, signal)
@@ -162,11 +164,13 @@ let hits = await documents.indexes.embeddingByTenant.search(
 ```
 
 The example assumes the table and index already exist. See [provisioning](#provision-a-new-table) for setup.
-Use required Utf8, Int32, Uint32, Int64 or Uint64 fields. Each key column appears exactly once. For a definition stored in a variable, keep the order with `primaryKey: ['tenantId', 'documentId'] as const`.
+Use required Utf8, Int32, Uint32, Int64 or Uint64 fields. Each key column appears exactly once. Use `defineCollection()` to validate and freeze a reusable definition locally. It preserves key order and index names without an `as const` assertion.
+`InferId`, `InferRow` and `InferInput` accept both `typeof definition` and `typeof documents`.
 `documents.primaryKey` lists the logical column names. `columns` can map each one to a physical name.
 `upsert`, `import` and `get` use flat records. The projection above returns `tenantId`, `documentId` and `title`.
-Each search hit carries the entire key in `hit.id`. Pass it directly to `patch`, or use `get([hit.id])` and `delete([hit.id])`. A key object must contain exactly the named key columns.
-For a single named key such as `primaryKey: ['sku']`, use `get(['A42'])`. The row has a `sku` field and the hit has a scalar `id`.
+Each search hit carries the entire key in `hit.key`. Pass it directly to `patch`, or use `get([hit.key])` and `delete([hit.key])`. A key object must contain exactly the named key columns.
+For a single named key such as `primaryKey: ['sku']`, use `get(['A42'])`. The row has a `sku` field and the hit has a scalar `key`.
+Use `documents.keyOf(row)` for a full or projected row. For example, `documents.get(rows.map(documents.keyOf))` reloads the full records in input order.
 The primary key identifies a row. A prefix selects an index partition for the search. Enforce access permissions in application code.
 
 ### Map an existing table
@@ -182,9 +186,10 @@ let signal = AbortSignal.timeout(5000)
 
 await using articles = new SearchCollection(sql, {
   table: 'articles',
-  id: new Utf8Type(),
+  primaryKey: ['id'],
 
   fields: {
+    id: new Utf8Type(),
     body: new Utf8Type(),
     metadata: new JsonType(),
   },
@@ -209,7 +214,7 @@ let matches = await articles.indexes.lexical.search(
 ```
 
 Use logical names for filters, projections, writes, validation and `articles.indexes.lexical.create(signal)`.
-Read `matches[0]?.id` and `matches[0]?.fields.body` in the application.
+Read `matches[0]?.key` and `matches[0]?.fields.body` in the application.
 `describe()` returns the physical names reported by YDB.
 
 ### Reuse a filter in YQL
@@ -463,7 +468,7 @@ let titles = await docs.hybrid(
 )
 ```
 
-- `knn` ranks matching rows exactly. Use `filter: { id: { in: candidateIds } }` to rerank a non-empty list of ANN candidates. For composite keys use `filter: { $or: candidates.map(hit => hit.id) }` on a non-empty candidate list. Independent `in` lists would also match combinations missing from the list. Separate search calls can observe different snapshots.
+- `knn` ranks matching rows exactly. Use `filter: { id: { in: candidateIds } }` to rerank a non-empty list of ANN candidates. For composite keys use `filter: { $or: candidates.map(hit => hit.key) }` on a non-empty candidate list. Independent `in` lists would also match combinations missing from the list. Separate search calls can observe different snapshots.
 - `ann` searches a named vector index. Bind every declared prefix column by equality. An approximate search can miss neighbors or return fewer hits.
 - `fulltext` uses BM25 with standard tokenization and lowercase normalization by default. A prefixed index computes statistics separately per group.
 - `hybrid` uses native reciprocal rank fusion. Both indexes must have the same prefix fields. Each branch admits up to its own `candidates` count (1–65,536, default 10 × `limit` per branch). Weights default to 1 each and affect ranking, not admission to the pool. The optional `candidateFilter` runs after fusion, before the final limit.
@@ -472,6 +477,8 @@ For cosine, normalize Float32 embeddings before writing and querying. [YDB multi
 The package accepts squared norms from 2⁻⁶² through 2⁶³ for cosine queries and writes to declared cosine indexes. Exact cosine search excludes unsafe stored vectors. Check existing data before building cosine indexes, including rows written by other clients.
 
 The alpha uses [FulltextScore](https://ydb.tech/docs/en/yql/reference/builtins/fulltext?version=main) on a relevance index. All search terms must match by default. The collection uses the standard tokenizer and an explicit lowercase filter, without the stop-word removal of the standard analyzer preset.
+For a single integer primary key, Search rejects BM25 filters on that key before sending a query. YDB can silently ignore such a predicate (KIKIMR-28605). This includes nested conditions and, conservatively, `in`. Other columns remain filterable.
+For hybrid search, use `candidateFilter: { $or: [{ id: 1n }, { id: 2n }] }` in place of `in` on the first primary key column. Equality and ranges remain available. Bind any index prefix columns through `prefix`.
 Logical groups in `filter` apply to other columns. For example, `text: 'query retries'` with `filter: { $or: [{ category: 'sdk' }, { category: 'operations' }] }` still requires both terms.
 For [HybridRank](https://ydb.tech/docs/en/yql/reference/syntax/select/hybrid_search?version=main), a row can also qualify through the vector branch alone.
 
@@ -496,10 +503,10 @@ For early validation before requesting an embedding, import `jsonFilter` from `@
 
 ### Read search results
 
-Search returns up to `limit` hits (1–4,096) in best-first order, with `id` and selected `fields`. Vector and text searches also return the raw `score`. Lower distances and higher similarities or BM25 scores rank first.
-The default projection omits vectors. Pass `fields: []` for IDs and available scores only. For conditional projections use `fields: includeVector ? ['embedding'] as const : undefined` and check `'embedding' in hit.fields` before reading the vector.
+Search returns up to `limit` hits (1–4,096) in best-first order, with `key` and selected `fields`. Vector and text searches also return the raw `score`. Lower distances and higher similarities or BM25 scores rank first.
+The default projection omits vectors. Pass `fields: []` for keys and available scores only. For conditional projections use `fields: includeVector ? ['embedding'] as const : undefined` and check `'embedding' in hit.fields` before reading the vector.
 Select only the fields you need because the result is materialized in memory.
-`get(ids)` returns full records in input order, omitting duplicates and missing IDs. Both `get` and `delete` accept up to 4,096 IDs.
+`get(keys)` returns full records in input order, omitting duplicates and missing keys. Both `get` and `delete` accept up to 4,096 keys.
 
 ## Diversify or rerank a short list
 

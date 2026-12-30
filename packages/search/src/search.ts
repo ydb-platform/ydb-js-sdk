@@ -224,13 +224,8 @@ export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }
 	})
 }
 
-function textFilter(schema: Schema, index: Index, input: unknown) {
-	let excluded = [...(index.prefix ?? []), index.field]
-	if (schema.shorthand) {
-		excluded.push('id')
-	}
-
-	return filter(schema, input, { excluded })
+function textFilter(schema: Schema, index: Index, input: unknown, mode: 'fulltext' | 'hybrid') {
+	return filter(schema, input, { excluded: [...(index.prefix ?? []), index.field], mode })
 }
 
 export function fulltext(
@@ -252,7 +247,7 @@ export function fulltext(
 	conditions.push(fragment`${score} > 0`)
 
 	if (request.filter !== undefined) {
-		conditions.push(textFilter(schema, index, request.filter))
+		conditions.push(textFilter(schema, index, request.filter, 'fulltext'))
 	}
 
 	return select(schema, request, {
@@ -375,7 +370,7 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 	let conditions = prefix(schema, keys, request.prefix)
 
 	if (request.candidateFilter !== undefined) {
-		conditions.push(textFilter(schema, text, request.candidateFilter))
+		conditions.push(textFilter(schema, text, request.candidateFilter, 'hybrid'))
 	}
 
 	let relevance = fragment`FulltextScore(${schema.column(text.field)}, ${searchText(request.text)})`

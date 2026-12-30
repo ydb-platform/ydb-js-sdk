@@ -585,7 +585,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 }
 
 function passage(hit: {
-	id: { documentId: string; chunkIndex: number }
+	key: { documentId: string; chunkIndex: number }
 	fields: {
 		text: string
 		metadata: JsonData
@@ -593,7 +593,7 @@ function passage(hit: {
 	}
 	score?: number
 }): DocumentHit {
-	let { documentId: id, chunkIndex } = hit.id
+	let { documentId: id, chunkIndex } = hit.key
 	let { text, metadata, version } = hit.fields
 	object(metadata, 'stored metadata')
 

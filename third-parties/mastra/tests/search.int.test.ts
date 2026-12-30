@@ -55,7 +55,7 @@ test('the tool scopes a composite key to the authorized workspace', async ({ sig
 					operation
 				)
 			},
-			passage: ({ id, fields }) => ({ id: id.guideId, text: fields.body }),
+			passage: ({ key, fields }) => ({ id: key.guideId, text: fields.body }),
 		})
 
 		let execute = tool.execute!
@@ -132,8 +132,8 @@ test('the model sees selected scalars and no rejected JSON values when metadata 
 	let table = 'mastra_metadata_' + crypto.randomUUID().replaceAll('-', '')
 	await using guides = new SearchCollection(sql, {
 		table,
-		id: new Utf8Type(),
-		fields: { metadata: new JsonType(), body: new Utf8Type() },
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type(), metadata: new JsonType(), body: new Utf8Type() },
 	})
 
 	await guides.create(signal)

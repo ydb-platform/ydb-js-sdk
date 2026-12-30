@@ -14,7 +14,7 @@ import type {
 import type { BitVector, Float32Vector, Int8Vector, Uint8Vector } from '@ydbjs/value/vector'
 
 export type Key = Utf8Type | Uint64Type | Int64Type | Uint32Type | Int32Type
-export type KeySpec = Key | readonly string[]
+export type KeySpec = readonly string[]
 export type Scalar = Key | BoolType | DoubleType | JsonType
 
 type Codec = typeof Float32Vector | typeof Int8Vector | typeof Uint8Vector | typeof BitVector
@@ -55,7 +55,7 @@ type Filterable = Exclude<Scalar, JsonType>
 type FilterKey<F> = Names<F, Filterable | OptionalType<Filterable>>
 type IndexKeys<F> = Names<F, Key | BoolType>
 
-type ColumnNames<K, F> = Partial<Record<keyof Columns<K, F> & string, string>>
+type ColumnNames<F> = Partial<Record<keyof F & string, string>>
 
 type Distinct<K extends readonly string[]> = K extends readonly [
 	infer First,
@@ -66,15 +66,12 @@ type Distinct<K extends readonly string[]> = K extends readonly [
 		: Distinct<Rest>
 	: unknown
 
-type KeyDeclaration<K> = K extends Key
-	? { id: K; primaryKey?: never }
-	: { primaryKey: K; id?: never }
-
-export type Definition<K extends KeySpec, F extends Fields, I extends Indexes> = {
+export type Definition<K extends KeySpec, F extends Fields, I extends Indexes = {}> = {
 	table: string
+	primaryKey: K & readonly [Names<F, Key>, ...Names<F, Key>[]]
 	fields: F
 	/** Physical column names for the logical key and fields. Unmapped names stay unchanged. */
-	columns?: ColumnNames<NoInfer<K>, NoInfer<F>>
+	columns?: ColumnNames<NoInfer<F>>
 	indexes?: I & {
 		[N in keyof I]: {
 			field: I[N] extends { kind: 'vector' }
@@ -83,11 +80,7 @@ export type Definition<K extends KeySpec, F extends Fields, I extends Indexes> =
 			prefix?: readonly Exclude<IndexKeys<F>, I[N]['field']>[]
 		}
 	}
-} & (
-	| { id: K & Key; primaryKey?: never; fields: { id?: never } }
-	| { primaryKey: K & readonly [Names<F, Key>, ...Names<F, Key>[]]; id?: never }
-) &
-	(K extends readonly string[] ? Distinct<K> : unknown) &
+} & Distinct<K> &
 	([keyof I] extends [never] ? {} : { indexes: NoInfer<I> })
 
 type FrozenIndex<T> = {
@@ -96,10 +89,11 @@ type FrozenIndex<T> = {
 
 export type CollectionDefinition<K extends KeySpec, F extends Fields, I extends Indexes = {}> = {
 	readonly table: string
-	readonly columns?: Readonly<ColumnNames<K, F>>
+	readonly primaryKey: Readonly<K>
+	readonly columns?: Readonly<ColumnNames<F>>
 	readonly fields: { readonly [P in keyof F]: F[P] extends VectorField ? Readonly<F[P]> : F[P] }
 	readonly indexes: { readonly [P in keyof I]: FrozenIndex<I[P]> }
-} & Readonly<KeyDeclaration<K>>
+}
 
 export type JsonData =
 	| null
@@ -137,37 +131,24 @@ export type Input<T> = T extends VectorField
 			? Native<T> | Primitive<T>
 			: never
 
-export type Columns<K, F> = K extends readonly string[] ? F : F & { id: K }
-export type KeyNames<K> = K extends readonly string[] ? K[number] : 'id'
-export type ResultFields<K, F> = K extends readonly string[] ? Omit<F, K[number]> : F
+export type ResultFields<K extends KeySpec, F> = Omit<F, K[number]>
+export type Row<F> = { [P in keyof F]: Native<F[P]> }
+export type RecordInput<F> = { [P in keyof F]: Input<F[P]> }
 
-export type Row<K, F> = { [P in keyof Columns<K, F>]: Native<Columns<K, F>[P]> }
-export type RecordInput<K, F> = { [P in keyof Columns<K, F>]: Input<Columns<K, F>[P]> }
-
-export type KeyFields<K, F> = Pick<Row<K, F>, KeyNames<K> & keyof Row<K, F>>
-export type KeyInput<K, F> = K extends readonly [infer P extends keyof F]
+export type KeyFields<K extends KeySpec, F> = Pick<Row<F>, K[number] & keyof F>
+export type KeyInput<K extends KeySpec, F> = K extends readonly [infer P extends keyof F]
 	? Input<F[P]>
-	: K extends readonly string[]
-		? { [P in K[number] & keyof F]: Input<F[P]> }
-		: Input<K>
-export type KeyValue<K, F> = K extends readonly [infer P extends keyof F]
-	? Native<F[P]>
-	: K extends readonly string[]
-		? KeyFields<K, F>
-		: Native<K>
+	: Pick<RecordInput<F>, K[number] & keyof F> & { [P in Exclude<keyof F, K[number]>]?: never }
 
-type Predicate<T> =
+export type KeyValue<K extends KeySpec, F> = K extends readonly [infer P extends keyof F]
+	? Native<F[P]>
+	: KeyFields<K, F>
+
+type Predicate<T, AllowList> =
 	| T
-	| { in: readonly NonNullable<T>[] }
+	| (AllowList extends true ? { in: readonly NonNullable<T>[] } : never)
 	| { ne: T }
-	| (NonNullable<T> extends number | bigint | string
-			? {
-					gt?: NonNullable<T>
-					gte?: NonNullable<T>
-					lt?: NonNullable<T>
-					lte?: NonNullable<T>
-				}
-			: never)
+	| (NonNullable<T> extends number | bigint | string ? Bounds<NonNullable<T>> : never)
 
 type Lower<T> = { gt: T; gte?: never } | { gte: T; gt?: never }
 type Upper<T> = { lt: T; lte?: never } | { lte: T; lt?: never }
@@ -182,7 +163,7 @@ type RangePrefix<Parts, C> = Parts extends readonly [
 		| ({ [P in First]: Input<C[P]> } & RangePrefix<Rest, C>)
 	: never
 
-export type KeyRange<K, F> = RangePrefix<K extends readonly string[] ? K : ['id'], Columns<K, F>>
+export type KeyRange<K, F> = RangePrefix<K, F>
 
 type JsonPredicate =
 	| string
@@ -192,20 +173,24 @@ type JsonPredicate =
 /** Relative JSON member paths. Plain strings only match JSON strings. */
 export type JsonFilter = Readonly<Record<string, JsonPredicate>>
 
-export type Filter<F> = {
-	[P in FilterKey<F>]?: Predicate<Native<F[P]>> | Input<F[P]>
+export type Filter<F> = Conditions<F>
+
+type Conditions<F, Excluded extends PropertyKey = never, NoList = never> = {
+	[P in FilterKey<F>]?: P extends Excluded
+		? never
+		: Predicate<Native<F[P]>, P extends NoList ? false : true> | Input<F[P]>
 } & {
-	[P in Names<F, JsonType | OptionalType<JsonType>>]?: JsonFilter
+	[P in Names<F, JsonType | OptionalType<JsonType>>]?: P extends Excluded ? never : JsonFilter
 } & {
-	$and?: readonly Filter<F>[]
-	$or?: readonly Filter<F>[]
-	$not?: Filter<F>
+	$and?: readonly Conditions<F, Excluded, NoList>[]
+	$or?: readonly Conditions<F, Excluded, NoList>[]
+	$not?: Conditions<F, Excluded, NoList>
 }
 
 export type NonEmpty<T> = { [P in keyof T]-?: Required<Pick<T, P>> & Partial<Omit<T, P>> }[keyof T]
-export type Patch<F, K = Key> = NonEmpty<{
-	[P in Exclude<keyof F, KeyNames<K>>]: Input<F[P]>
-}> & { [P in KeyNames<K>]?: never }
+export type Patch<F, K extends KeySpec> = NonEmpty<{
+	[P in Exclude<keyof F, K[number]>]: Input<F[P]>
+}> & { [P in K[number]]?: never }
 export type Group<F> = NonEmpty<{ [P in IndexKeys<F>]: Input<F[P]> }> & {
 	[P in Exclude<keyof F, IndexKeys<F>>]?: never
 }
@@ -230,12 +215,12 @@ export type SelectedFields<F, S> = S extends readonly string[]
 		}
 	: { [P in Exclude<keyof F, Names<F, VectorField>>]: Native<F[P]> }
 
-export type Hit<K, F, S> = {
-	id: KeyValue<K, F>
+export type Hit<K extends KeySpec, F, S> = {
+	key: KeyValue<K, F>
 	fields: SelectedFields<ResultFields<K, F>, S>
 }
 
-export type ScoredHit<K, F, S> = Hit<K, F, S> & { score: number }
+export type ScoredHit<K extends KeySpec, F, S> = Hit<K, F, S> & { score: number }
 
 export type Mmr = {
 	/** Size of the candidate pool before diversification, from limit to 256. */
@@ -244,12 +229,12 @@ export type Mmr = {
 	lambda?: number
 }
 
-export type Knn<K, F, S> = {
+export type Knn<F, S> = {
 	[P in Names<F, VectorField>]: {
 		field: P
 		vector: Input<F[P]>
 		mmr?: Mmr
-		filter?: Filter<Columns<K, F>>
+		filter?: Filter<F>
 	} & Metric &
 		Options<S>
 }[Names<F, VectorField>]
@@ -274,12 +259,19 @@ export type Ann<F, I extends Indexes, S> = {
 		Options<S>
 }[Vectors<I>]
 
-type TextFilter<F, I extends Index> = Filter<Omit<F, (PrefixKeys<I> & string) | I['field']>>
+type TextColumns<I extends Index> = (PrefixKeys<I> & string) | I['field']
 
-export type Fulltext<F, I extends Indexes, S> = {
+// KIKIMR-28605: BM25 may silently discard a predicate on a single integer key.
+type NumericKey<K, F> = K extends readonly [infer P extends keyof F]
+	? F[P] extends Utf8Type
+		? never
+		: P
+	: never
+
+export type Fulltext<K, F, I extends Indexes, S> = {
 	[N in Texts<I>]: IndexChoice<Texts<I>, N> & {
 		text: string
-		filter?: TextFilter<F, I[N]>
+		filter?: Conditions<F, TextColumns<I[N]> | NumericKey<K, F>>
 	} & Prefix<F, I[N]> &
 		Options<S>
 }[Texts<I>]
@@ -297,16 +289,16 @@ type Pairs<I> = {
 export type Branches<T> = { text: T; vector: T }
 export type Fusion = { kind: 'rrf'; weights?: Branches<number> }
 
-type HybridChoice<F, I extends Indexes, Pair = Pairs<I>> = Pair extends {
+type HybridChoice<K extends KeySpec, F, I extends Indexes, Pair = Pairs<I>> = Pair extends {
 	text: infer T extends keyof I
 	vector: infer V extends keyof I
 }
 	? ([Exclude<Pairs<I>, Pair>] extends [never] ? { indexes?: Pair } : { indexes: Pair }) &
 			Prefix<F, I[T]> &
-			VectorQuery<F, I, V> & { candidateFilter?: TextFilter<F, I[T]> }
+			VectorQuery<F, I, V> & { candidateFilter?: Conditions<F, TextColumns<I[T]>, K[0]> }
 	: never
 
-export type Hybrid<F, I extends Indexes, S> = HybridChoice<F, I> &
+export type Hybrid<K extends KeySpec, F, I extends Indexes, S> = HybridChoice<K, F, I> &
 	Options<S> & {
 		text: string
 		candidates?: Branches<number>

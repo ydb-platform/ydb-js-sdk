@@ -58,14 +58,14 @@ await semanticStore.search({ mode: 'hybrid', text: 'sessions', limit: 5 })
 
 let manual = {
 	table: 'manuals',
-	id: new Uint64Type(),
-	fields: { title: new Utf8Type(), year: new Uint32Type() },
+	primaryKey: ['id'] as const,
+	fields: { id: new Uint64Type(), title: new Utf8Type(), year: new Uint32Type() },
 }
 
 type NamedIndex = { titles: { kind: 'fulltext'; field: 'title' } }
 
 // @ts-expect-error An index promised by the type must be declared at runtime.
-let missing: Definition<typeof manual.id, typeof manual.fields, NamedIndex> = manual
+let missing: Definition<typeof manual.primaryKey, typeof manual.fields, NamedIndex> = manual
 void missing
 
 let manuals = new SearchCollection(sql, manual)
@@ -92,8 +92,9 @@ void new SearchCollection(sql, {
 
 let articles = new SearchCollection(sql, {
 	table: 'articles',
-	id: new Uint64Type(),
+	primaryKey: ['id'],
 	fields: {
+		id: new Uint64Type(),
 		title: new Utf8Type(),
 		language: new Utf8Type(),
 		year: new Uint32Type(),
@@ -238,7 +239,7 @@ let nearest = await articles.knn({
 })
 
 for (let hit of nearest) {
-	let id: bigint = hit.id
+	let id: bigint = hit.key
 	let title: string = hit.fields.title
 	let embedding: Float32Array = hit.fields.embedding
 	let score: number = hit.score
@@ -322,6 +323,18 @@ for (let hit of hybrid) {
 }
 
 await articles.fulltext({ text, prefix, limit: 5 })
+
+// @ts-expect-error YDB can discard range filters on a single numeric primary key during BM25.
+await articles.fulltext({ text, prefix, filter: { id: { gte: 42n } }, limit: 5 })
+await articles.hybrid({ text, vector, prefix, candidateFilter: { $not: { id: 42n } }, limit: 5 })
+await articles.hybrid({
+	text,
+	vector,
+	prefix,
+	// @ts-expect-error Nested candidate filters cannot use IN on the leading key column.
+	candidateFilter: { $not: { id: { in: [42n] } } },
+	limit: 5,
+})
 
 // @ts-expect-error Two vector indexes require an explicit choice.
 await articles.ann({ vector, prefix, limit: 5 })

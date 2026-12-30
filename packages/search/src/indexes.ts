@@ -12,7 +12,7 @@ import type {
 	ScoredHit,
 } from './types.js'
 
-type SearchRequest<F, I extends Indexes, S> = (Ann<F, I, S> | Fulltext<F, I, S>) & {
+type SearchRequest<K, F, I extends Indexes, S> = (Ann<F, I, S> | Fulltext<K, F, I, S>) & {
 	index?: never
 }
 
@@ -21,7 +21,7 @@ export type IndexHandles<K extends KeySpec, F extends Fields, I extends Indexes>
 		readonly definition: CollectionDefinition<K, F, I>['indexes'][N]
 		create(signal?: AbortSignal): Promise<void>
 		search<const S extends Projection<ResultFields<K, F>> = undefined>(
-			query: SearchRequest<F, Pick<I, N>, S>,
+			query: SearchRequest<K, F, Pick<I, N>, S>,
 			signal?: AbortSignal
 		): Promise<ScoredHit<K, F, S>[]>
 	}
