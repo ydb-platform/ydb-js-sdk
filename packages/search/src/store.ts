@@ -5,10 +5,17 @@ import type { QueryClient, SQLClient } from '@ydbjs/query'
 import { JsonType, Uint32Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
+import {
+	fieldBytes,
+	fieldOverheadBytes,
+	float32VectorBytes,
+	maxBatchBytes,
+	maxBatchRows,
+} from './budget.js'
 import { Operations, SearchCollection, type SearchRecords } from './collection.js'
 import { object, options, positive } from './schema.js'
 import type { JsonData } from './types.js'
-import { fieldOverheadBytes, jsonObject, maxBatchBytes } from './values.js'
+import { jsonObject } from './values.js'
 
 type Metadata = { readonly [key: string]: JsonData }
 
@@ -51,7 +58,7 @@ export class DocumentConflictError extends Error {
 	}
 }
 
-let maxChunks = 4096
+let maxChunks = maxBatchRows
 let primaryKey = ['documentId', 'chunkIndex'] as const
 
 let passageFields = {
@@ -63,7 +70,9 @@ let passageFields = {
 	metadata: new JsonType(),
 }
 
-let passageColumnCount = Object.keys(passageFields).length
+// Each passage stores two Uint32 fields and a SHA-256 version in hexadecimal.
+let versionBytes = 64
+let passageHeaderBytes = 3 * fieldOverheadBytes + versionBytes
 
 type PassageRecords = SearchRecords<typeof primaryKey, typeof passageFields>
 
@@ -152,22 +161,15 @@ function prepare(input: DocumentInput, model?: EmbeddingModel) {
 	let metadata = jsonObject(data)
 	let serialized = metadata.value as string
 
-	// Account for every stored column before opening a session or requesting embeddings.
-	let vectorBytes = model ? fieldOverheadBytes + model.dimensions * 4 + 1 : 0
-	let versionBytes = 64 // SHA-256 in hexadecimal
-	let idBytes = Buffer.byteLength(id)
-	let size =
-		chunkCount *
-		(passageColumnCount * fieldOverheadBytes +
-			idBytes +
-			Buffer.byteLength(serialized) +
-			versionBytes +
-			vectorBytes)
+	let repeatedBytes = passageHeaderBytes + fieldBytes(id) + fieldBytes(serialized)
+	if (model) repeatedBytes += float32VectorBytes(model.dimensions)
 
+	let bytes = chunkCount * repeatedBytes
 	for (let text of chunks) {
 		checkText(text, 'chunk')
-		size += Buffer.byteLength(text)
-		if (size > maxBatchBytes) {
+		bytes += fieldBytes(text)
+
+		if (bytes > maxBatchBytes) {
 			throw new RangeError('Document exceeds the 8 MiB batch payload limit')
 		}
 	}

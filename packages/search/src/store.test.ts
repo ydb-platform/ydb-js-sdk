@@ -133,6 +133,9 @@ test('the document budget counts the composite key once per passage', async ({ s
 	await expect(store.add({ id: 'key', chunks }, signal)).resolves.toMatchObject({
 		chunkCount: 1024,
 	})
+
+	chunks[0] += 'x'
+	await expect(store.add({ id: 'key', chunks }, signal)).rejects.toThrow(/8 MiB/)
 	expect(calls).toBe(1)
 })
 

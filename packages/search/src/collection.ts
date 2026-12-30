@@ -14,6 +14,7 @@ import { compileFragment, inQueryScope, queryClientOf, transactionOf } from '@yd
 import { Uint64 } from '@ydbjs/value/primitive'
 
 import pkg from '../package.json' with { type: 'json' }
+import { maxBatchRows } from './budget.js'
 import { filter, keyRange } from './filter.js'
 import { type IndexHandles, bindIndexes } from './indexes.js'
 import {
@@ -638,7 +639,7 @@ export class SearchCollection<
 				let size = positive(
 					config.batchSize === undefined ? 128 : config.batchSize,
 					'batchSize',
-					4096
+					maxBatchRows
 				)
 
 				let iterator: AsyncIterator<RecordInput<F>> | Iterator<RecordInput<F>> | undefined

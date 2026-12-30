@@ -18,6 +18,7 @@ import { typeToString } from '@ydbjs/value/print'
 import { Struct } from '@ydbjs/value/struct'
 import { BitVector, Float32Vector } from '@ydbjs/value/vector'
 
+import { fieldBytes, maxBatchBytes, maxBatchRows } from './budget.js'
 import { type Schema, object } from './schema.js'
 import type { VectorField } from './types.js'
 
@@ -201,10 +202,6 @@ export function encodeRow(schema: Schema, input: unknown) {
 	return new Struct(result, schema.row)
 }
 
-// Bound retained payload, independently of server-specific transaction and message limits.
-export let fieldOverheadBytes = 16
-export let maxBatchBytes = 8 * 1024 * 1024
-
 // Each position has a fixed scalar type. Length framing preserves arbitrary strings and 64-bit integers.
 export function compositeToken(
 	items: readonly unknown[],
@@ -237,23 +234,14 @@ export class Batch {
 		let bytes = 0
 
 		for (let item of row.items) {
-			let value = (
-				item instanceof Optional ? (item.item as Primitive | null) : (item as Primitive)
-			)?.value
-
-			bytes +=
-				fieldOverheadBytes +
-				(typeof value === 'string'
-					? Buffer.byteLength(value)
-					: value instanceof Uint8Array
-						? value.byteLength
-						: 0)
+			let scalar = item instanceof Optional ? item.item : item
+			bytes += fieldBytes((scalar as Primitive | null)?.value)
 		}
 
 		if (bytes > maxBatchBytes) {
 			throw new RangeError('One record exceeds the 8 MiB batch payload limit')
 		}
-		if (bytes + this.#bytes > maxBatchBytes || this.rows.length >= 4096) {
+		if (bytes + this.#bytes > maxBatchBytes || this.rows.length >= maxBatchRows) {
 			return false
 		}
 

@@ -19,6 +19,7 @@ import { typeToString } from '@ydbjs/value/print'
 import { StructType } from '@ydbjs/value/struct'
 import { BitVector, Float32Vector, Int8Vector, Uint8Vector } from '@ydbjs/value/vector'
 
+import { maxVectorDimensions } from './budget.js'
 import type { Fields, Index, Indexes, Key, Metric, Scalar, VectorField } from './types.js'
 
 export function object(value: unknown, where: string): asserts value is Record<string, unknown> {
@@ -299,7 +300,7 @@ export class Schema {
 				}
 
 				vectorType(descriptor)
-				positive(descriptor.dimensions, `${name}.dimensions`, 16384)
+				positive(descriptor.dimensions, `${name}.dimensions`, maxVectorDimensions)
 
 				this.vectors.set(name, descriptor)
 				fields[name] = descriptor
