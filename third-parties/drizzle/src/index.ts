@@ -1,0 +1,49 @@
+import { kRegisterLibrary } from '@ydbjs/core'
+import {
+	type QueryClientHandle,
+	type QueryClientSource,
+	acquireQueryClient,
+} from '@ydbjs/query/interop'
+import type { SQL } from 'drizzle-orm'
+import pkg from '../package.json' with { type: 'json' }
+import { type ExecuteOptions, Session } from './session.js'
+
+export type { ExecuteOptions } from './session.js'
+
+class YdbDatabase implements AsyncDisposable {
+	#handle: QueryClientHandle
+	#session: Session
+
+	constructor(handle: QueryClientHandle) {
+		this.#handle = handle
+		this.#session = new Session(handle.client)
+	}
+
+	get $client() {
+		return this.#handle.client
+	}
+
+	/** Returns native rows from one result set. A statement without results returns an empty array. */
+	execute(query: SQL, options?: ExecuteOptions) {
+		return this.#session.execute(query, options)
+	}
+
+	close() {
+		return this.#handle.close()
+	}
+
+	[Symbol.asyncDispose]() {
+		return this.close()
+	}
+}
+
+export type { YdbDatabase }
+
+/** A string opens a driver and pool. An existing QueryClient or SQL tag keeps ownership of both. */
+export function drizzle(source: string | QueryClientSource): YdbDatabase {
+	let handle = acquireQueryClient(
+		typeof source === 'string' ? { connectionString: source } : source
+	)
+	handle.client.driver[kRegisterLibrary]?.(pkg.name, pkg.version)
+	return new YdbDatabase(handle)
+}
