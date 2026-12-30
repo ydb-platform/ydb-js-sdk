@@ -84,6 +84,8 @@ test('invalid projections and pagination fail before execution', async () => {
 	await expect(base.offset(2).execute()).rejects.toThrow(/LIMIT/u)
 	await expect(base.limit(-1).execute()).rejects.toThrow(RangeError)
 	await expect(base.limit(2).offset(0.5).execute()).rejects.toThrow(RangeError)
+	let scoped = base.where(eq(users.id, 1n))
+	expect(() => scoped.limit(1).where(undefined)).toThrow(/Combine/u)
 	expect(() => base.innerJoin(users, matches)).toThrow(/Duplicate table/u)
 	expect(() => select({ all }, {}).from(users).toSQL()).toThrow(/at least one field/u)
 	expect(() => select({ all }, { id: posts.id }).from(users).toSQL()).toThrow(/missing from/u)

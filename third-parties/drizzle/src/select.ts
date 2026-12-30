@@ -221,6 +221,8 @@ export class YdbSelect<
 	}
 
 	where(where: SQL | undefined) {
+		if (this.#config.where)
+			throw new Error('Combine multiple where() conditions with and() or or().')
 		if (where !== undefined && !(where instanceof SQL))
 			throw new TypeError('Expected a SQL condition in where()')
 		return this.#with({ where })

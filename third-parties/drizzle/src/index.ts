@@ -9,6 +9,7 @@ import { type YdbSelection, select } from './select.js'
 import pkg from '../package.json' with { type: 'json' }
 import { type ExecuteOptions, Session } from './session.js'
 
+export type { YdbSelect, YdbSelection } from './select.js'
 export type { ExecuteOptions } from './session.js'
 
 class YdbDatabase implements AsyncDisposable {
