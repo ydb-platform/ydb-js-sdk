@@ -38,6 +38,14 @@ test('YDB select preserves result order, join keys and missing rows', async ({ s
 			{ id: 3n, post: null },
 		])
 
+		let alias = posts.userId.as('id')
+		let renamed = await db
+			.select({ author: alias })
+			.from(posts)
+			.orderBy(asc(alias))
+			.execute({ signal })
+		expect(renamed).toEqual([{ author: 2n }])
+
 		let next = sql`${posts.id} + 1ul`.mapWith(Number).as('next_id')
 		let matched = await db
 			.select({ post: posts.id, user: users.id, next })

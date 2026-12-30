@@ -4,6 +4,7 @@ import {
 	SQL,
 	entityKind,
 	getColumnTable,
+	getOriginalColumnFromAlias,
 	getTableColumns,
 	getTableName,
 	makeDefaultQueryMapper,
@@ -60,6 +61,11 @@ function projection({ from, fields, joins }: SelectConfig) {
 	let columns: SelectedFieldsOrdered<YdbColumn> = []
 	let groups = new Map<string, YdbTable>()
 	let aliases = new Set<string>()
+	function reserveAlias(name: string) {
+		if (aliases.has(name)) throw new Error(`Duplicate SELECT alias "${name}"`)
+		aliases.add(name)
+	}
+
 	function add(path: string[], field: Field) {
 		if (path.at(-1) === '__proto__') throw new Error('Unsupported projection key "__proto__"')
 		if (field instanceof YdbColumn) {
@@ -68,14 +74,12 @@ function projection({ from, fields, joins }: SelectConfig) {
 					`Column "${field.name}" belongs to a table missing from FROM or JOIN`
 				)
 			}
+			if (field.isAlias) reserveAlias(field.name)
 			columns.push({ path, field, fieldType: 'Column' })
 		} else if (field instanceof SQL) {
 			columns.push({ path, field, fieldType: 'SQL' })
 		} else if (field instanceof SQL.Aliased) {
-			if (aliases.has(field.fieldAlias)) {
-				throw new Error(`Duplicate SELECT alias "${field.fieldAlias}"`)
-			}
-			aliases.add(field.fieldAlias)
+			reserveAlias(field.fieldAlias)
 			columns.push({ path, field, fieldType: 'SQL.Aliased' })
 		} else {
 			throw new TypeError(`Invalid SELECT field "${path.join('.')}"`)
@@ -131,6 +135,11 @@ function projection({ from, fields, joins }: SelectConfig) {
 	let list = expressions.map((field) => {
 		if (field instanceof SQL.Aliased)
 			return sql`${field.sql} AS ${sql.identifier(field.fieldAlias)}`
+		if (field instanceof YdbColumn && field.isAlias) {
+			let source = getOriginalColumnFromAlias(field)
+			while (source.isAlias) source = getOriginalColumnFromAlias(source)
+			return sql`${source} AS ${field}`
+		}
 		while (aliases.has('c' + next)) next++
 		return sql`${field} AS ${sql.identifier('c' + next++)}`
 	})
