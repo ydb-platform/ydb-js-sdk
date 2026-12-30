@@ -46,7 +46,7 @@ test('unsupported relation options never turn into broader reads', () => {
 	expect(() => read({ offset: 1 })).toThrow(/LIMIT/u)
 })
 
-test('junction tables and filters on the reverse side must not be silently omitted', () => {
+test('junction tables and filters on the reverse side are included in relational queries', () => {
 	let links = ydbTable('links', { postId: uint64(), userId: uint64() })
 	let through = defineRelations({ ...schema, links }, (r) => ({
 		users: {
@@ -67,8 +67,12 @@ test('junction tables and filters on the reverse side must not be silently omitt
 		},
 	}))
 	let opts = { with: { posts: true } }
-	expect(() => relationalSQL(through, through.users, opts, false)).toThrow(/through/u)
-	expect(() => relationalSQL(reverse, reverse.users, opts, false)).toThrow(/reversed/u)
+	expect(compile(relationalSQL(through, through.users, opts, false).sql).sql).toContain(
+		'INNER JOIN `links`'
+	)
+	expect(compile(relationalSQL(reverse, reverse.users, opts, false).sql).sql).toContain(
+		'`users`.`full_name` = $p0'
+	)
 })
 
 test('temporal filter values require an explicit operator, including under logical conditions', () => {
