@@ -47,14 +47,19 @@ async function fixture(beforeDescribe?: () => Promise<void>) {
 				return
 			}
 
-			if (q.text.includes('LIMIT') && !q.text.includes('Knn::')) {
+			if (
+				q.text.includes('LIMIT') &&
+				!q.text.includes('Knn::') &&
+				!q.text.includes('ListLength')
+			) {
 				yield resultPart([])
 				return
 			}
 
-			let cells: Primitive[] = q.text.includes('COUNT(*)')
-				? [new Uint64(3n)]
-				: [new Utf8('a'), new Double(3), new Json('{"language":"ru"}')]
+			let cells: Primitive[] =
+				q.text.includes('COUNT(*)') || q.text.includes('ListLength')
+					? [new Uint64(3n)]
+					: [new Utf8('a'), new Double(3), new Json('{"language":"ru"}')]
 			if (q.text.includes('AS `_search_score`, `metadata`, `embedding`')) {
 				cells.push(new Float32Vector([1, 0]))
 			}

@@ -14,6 +14,7 @@ export type {
 	Filter,
 	JsonData,
 	JsonFilter,
+	KeyRange,
 	Hit,
 	Index,
 	Metric,

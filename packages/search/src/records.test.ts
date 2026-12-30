@@ -18,6 +18,16 @@ let definition = {
 let first = { id: 1n, source: 'docs', body: 'first' }
 let replacement = { filter: { source: 'docs' }, records: [first], maxRows: 2 }
 
+function scalarResult(value: bigint, name = 'affected') {
+	return create(ExecuteQueryResponsePartSchema, {
+		status: Status.SUCCESS,
+		resultSet: {
+			columns: [{ name, type: new Uint64Type().encode() }],
+			rows: [{ items: [new Uint64(value).encode()] }],
+		},
+	})
+}
+
 function match(ids: bigint[], inside = true) {
 	return create(ExecuteQueryResponsePartSchema, {
 		status: Status.SUCCESS,
@@ -69,12 +79,80 @@ test('invalid projections, patches and group operations never acquire a session'
 	expect(server.createCount).toBe(0)
 })
 
+test('range reads reject gaps, non-key conditions and invalid bounds before opening a session', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, {
+		table: 'editions',
+		primaryKey: ['tenant', 'document', 'part'],
+		fields: {
+			tenant: new Utf8Type(),
+			document: new Utf8Type(),
+			part: new Uint64Type(),
+			title: new Utf8Type(),
+		},
+	})
+
+	let invalid = [
+		{},
+		{ part: 0n },
+		{ tenant: 'east', part: 1n },
+		{ tenant: { gte: 'east' }, document: 'guide' },
+		{ tenant: 'east', title: 'guide' },
+		{ tenant: { in: ['east'] } },
+		{ tenant: { ne: 'east' } },
+		{ tenant: { lt: 'a', lte: 'b' } },
+		{ tenant: {} },
+		{ tenant: undefined },
+		{ $or: [{ tenant: 'east' }] },
+	]
+
+	await Promise.all(
+		invalid.map(async (filter) => {
+			await expect(
+				docs.getRange({ filter: filter as { tenant: string }, limit: 2 })
+			).rejects.toThrow(TypeError)
+		})
+	)
+
+	let filter = { tenant: 'east' }
+	await expect(docs.getRange({ filter, limit: 0 })).rejects.toThrow(/limit/)
+	await expect(docs.getRange({ filter, limit: 4097 })).rejects.toThrow(/limit/)
+	expect(server.createCount).toBe(0)
+})
+
+test('a range read rejects a truncated result and retries without keeping earlier rows', async ({
+	signal,
+}) => {
+	let attempt = 0
+
+	using server = await startClientServer({
+		async *executeQuery() {
+			let result = scalarResult(BigInt(++attempt), 'id')
+			result.resultSet!.truncated = attempt === 3
+			yield result
+
+			if (attempt === 1) {
+				yield statusPart(Status.OVERLOADED)
+			}
+		},
+	})
+
+	mockTables(server)
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, definition)
+	let request = { filter: { id: { gt: 0n } }, fields: [], limit: 3 } as const
+
+	expect(await docs.getRange(request, signal)).toEqual([{ id: 2n }])
+	await expect(docs.getRange(request, signal)).rejects.toThrow(/truncated/)
+})
+
 test('incomplete reads and out-of-scope keys stop the transaction before any write', async ({
 	signal,
 }) => {
 	let truncated = match([1n])
 	truncated.resultSet!.truncated = true
-	let replies = [truncated, match([1n, 2n, 3n]), match([1n], false), match([2n, 3n])]
+	let replies = [truncated, scalarResult(3n), match([1n], false), match([2n, 3n])]
 
 	using server = await startClientServer({
 		async *executeQuery() {
@@ -95,6 +173,27 @@ test('incomplete reads and out-of-scope keys stop the transaction before any wri
 
 	expect(server.executions).toHaveLength(4)
 	expect(server.rollbacks).toHaveLength(4)
+	expect(server.commits).toHaveLength(0)
+})
+
+test('bounded deletion refuses missing or truncated counts and rolls back', async ({ signal }) => {
+	let truncated = scalarResult(1n)
+	truncated.resultSet!.truncated = true
+	let responses = [truncated, statusPart(Status.SUCCESS)]
+
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield responses.shift()!
+		},
+	})
+	mockTables(server)
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, definition)
+	let request = { filter: { source: 'docs' }, maxRows: 1 }
+
+	await expect(docs.deleteWhere(request, signal)).rejects.toThrow(/deletion count/)
+	await expect(docs.deleteWhere(request, signal)).rejects.toThrow(/deletion count/)
+	expect(server.rollbacks).toHaveLength(2)
 	expect(server.commits).toHaveLength(0)
 })
 
@@ -156,9 +255,7 @@ test('count preserves Uint64 values and rejects truncated results', async ({ sig
 
 	using server = await startClientServer({
 		async *executeQuery() {
-			let result = match([n])
-			result.resultSet!.columns.pop()
-			result.resultSet!.rows[0]!.items.pop()
+			let result = scalarResult(n)
 			result.resultSet!.truncated = ++call === 2
 			yield result
 		},

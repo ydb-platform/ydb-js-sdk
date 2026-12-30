@@ -78,64 +78,71 @@ function replacement(schema: Schema, group: unknown, records: unknown, maxRows: 
 	return { where: join(conditions, ' AND '), rows }
 }
 
-// Prepare immutable parameters before the first attempt. Only the matched keys vary on retry.
-export function groupWrite(
-	client: QueryClient,
-	schema: Schema,
-	request: { filter: unknown; maxRows: number; records?: unknown },
-	kind: 'replace' | 'delete'
-) {
-	options(
-		request,
-		kind === 'replace' ? ['filter', 'maxRows', 'records'] : ['filter', 'maxRows'],
-		kind + 'Where'
-	)
-	let maxRows = positive(request.maxRows, 'maxRows', 4096)
-
-	let next =
-		kind === 'replace'
-			? replacement(schema, request.filter, request.records, maxRows)
-			: undefined
-
-	let table = schema.tableId
+function deleteGroup(schema: Schema, input: unknown, maxRows: number) {
+	let condition = filter(schema, input)
 	let columns = schema.columnList(schema.primaryKey)
-	let scope = next?.where ?? filter(schema, request.filter)
 	let limit = new Uint64(BigInt(maxRows + 1))
-	let select: Fragment
-	let retained = new Set<unknown>()
+	let budget = new Uint64(BigInt(maxRows))
 
-	if (next) {
-		let ids = next.rows.items.map((row) => {
-			let key = rowKey(schema, row)
-			retained.add(keyToken(key))
-			return key
-		})
+	// Materialize at most one extra key. An oversized group must produce no writes even
+	// when the caller catches the error and commits the enclosing transaction.
+	let { text, params } = compileFragment(fragment`
+		$matches = SELECT ${columns} FROM ${schema.tableId} WHERE ${condition} LIMIT ${limit};
+		$keys = COALESCE((SELECT AGGREGATE_LIST(TableRow()) FROM $matches), []);
+		$count = ListLength($keys);
 
-		// Read both the current group and every incoming key in the same serializable attempt.
-		let incoming = keyCondition(schema, ids)
-		select = fragment`SELECT ${columns}, (${next.where}) AS \`__ydb_matches_group\` FROM ${table}
-			WHERE (${next.where}) OR ${incoming}`
-	} else {
-		select = fragment`SELECT ${columns} FROM ${table} WHERE ${scope}`
-	}
+		DELETE FROM ${schema.tableId} ON
+			SELECT * FROM AS_TABLE($keys) WHERE $count <= ${budget};
 
-	let lookup = compileFragment(fragment`${select} LIMIT ${limit}`)
+		SELECT $count AS affected`)
 
 	return async (tx: Transaction, signal: AbortSignal) => {
+		let {
+			resultSets: [result],
+		} = await tx.execute<[[bigint]]>(text, params, {
+			rowMode: 'array',
+			signal,
+		})
+
+		let count = result?.rows[0]?.[0]
 		if (
-			tx.isolation !== 'serializableReadWrite' &&
-			tx.isolation !== 'strictSerializableReadWrite'
+			!result ||
+			result.truncated ||
+			result.rows.length !== 1 ||
+			typeof count !== 'bigint' ||
+			count < 0n
 		) {
-			throw new TypeError('Group writes require a serializable read-write transaction')
+			throw new Error('Invalid group deletion count')
 		}
 
-		// Deleting by a partial primary key could affect rows outside the selected group.
-		let actual = await describeTable(client, schema, signal, tx)
-		checkPrimaryKey(schema, actual)
-		if (next) {
-			checkVectors(schema, actual)
+		if (count > maxRows) {
+			throw new RangeError(`More than maxRows (${maxRows}) records matched`)
 		}
 
+		return Number(count)
+	}
+}
+
+function replaceGroup(schema: Schema, input: unknown, records: unknown, maxRows: number) {
+	let { rows, where } = replacement(schema, input, records, maxRows)
+	let retained = new Set<unknown>()
+	let ids = rows.items.map((row) => {
+		let key = rowKey(schema, row)
+		retained.add(keyToken(key))
+		return key
+	})
+
+	// Read both the current group and every incoming key in the same serializable attempt.
+	let incoming = keyCondition(schema, ids)
+	let columns = schema.columnList(schema.primaryKey)
+	let limit = new Uint64(BigInt(maxRows + 1))
+	let lookup = compileFragment(fragment`
+		SELECT ${columns}, (${where}) AS \`__ydb_matches_group\`
+		FROM ${schema.tableId}
+		WHERE (${where}) OR ${incoming}
+		LIMIT ${limit}`)
+
+	return async (tx: Transaction, signal: AbortSignal) => {
 		let {
 			resultSets: [result],
 		} = await tx.execute<[unknown[]]>(lookup.text, lookup.params, {
@@ -153,7 +160,7 @@ export function groupWrite(
 		let obsolete: EncodedKey[] = []
 
 		for (let row of result.rows) {
-			if (next && row[schema.primaryKey.length] !== true) {
+			if (row[schema.primaryKey.length] !== true) {
 				throw new Error('Replacement ID belongs to another group')
 			}
 
@@ -166,22 +173,53 @@ export function groupWrite(
 			throw new RangeError(`Replacement touches more than maxRows (${maxRows}) distinct IDs`)
 		}
 
-		let statements: Fragment[] = []
-		if (next) {
-			statements.push(schema.upsert(next.rows))
-		}
-
+		let statements: Fragment[] = [schema.upsert(rows)]
 		if (obsolete.length) {
-			let ids = keyCondition(schema, obsolete)
-			statements.push(fragment`DELETE FROM ${table} WHERE ${ids} AND ${scope}`)
+			let stale = keyCondition(schema, obsolete)
+			statements.push(fragment`DELETE FROM ${schema.tableId} WHERE ${stale} AND ${where}`)
 		}
 
-		if (statements.length) {
-			// Keep deletion and replacement together in caller-owned transactions.
-			let { text, params } = compileFragment(join(statements, '; '))
-			await tx.execute(text, params, { signal })
-		}
+		// Keep deletion and replacement together in caller-owned transactions.
+		let { text, params } = compileFragment(join(statements, '; '))
+		await tx.execute(text, params, { signal })
 
 		return result.rows.length
+	}
+}
+
+// Prepare immutable parameters before the first attempt. Only the matched keys vary on retry.
+export function groupWrite(
+	client: QueryClient,
+	schema: Schema,
+	request: { filter: unknown; maxRows: number; records?: unknown },
+	kind: 'replace' | 'delete'
+) {
+	options(
+		request,
+		kind === 'replace' ? ['filter', 'maxRows', 'records'] : ['filter', 'maxRows'],
+		kind + 'Where'
+	)
+
+	let maxRows = positive(request.maxRows, 'maxRows', 4096)
+	let write =
+		kind === 'replace'
+			? replaceGroup(schema, request.filter, request.records, maxRows)
+			: deleteGroup(schema, request.filter, maxRows)
+
+	return async (tx: Transaction, signal: AbortSignal) => {
+		if (
+			tx.isolation !== 'serializableReadWrite' &&
+			tx.isolation !== 'strictSerializableReadWrite'
+		) {
+			throw new TypeError('Group writes require a serializable read-write transaction')
+		}
+
+		let actual = await describeTable(client, schema, signal, tx)
+		checkPrimaryKey(schema, actual)
+		if (kind === 'replace') {
+			checkVectors(schema, actual)
+		}
+
+		return write(tx, signal)
 	}
 }

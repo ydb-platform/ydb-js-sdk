@@ -11,9 +11,10 @@ import {
 	fragment,
 } from '@ydbjs/query'
 import { compileFragment, inQueryScope, queryClientOf, transactionOf } from '@ydbjs/query/interop'
+import { Uint64 } from '@ydbjs/value/primitive'
 
 import pkg from '../package.json' with { type: 'json' }
-import { filter } from './filter.js'
+import { filter, keyRange } from './filter.js'
 import { type IndexHandles, bindIndexes } from './indexes.js'
 import {
 	type EncodedKey,
@@ -41,6 +42,7 @@ import type {
 	Indexes,
 	KeyFields,
 	KeyInput,
+	KeyRange,
 	KeySpec,
 	Knn,
 	NonEmpty,
@@ -80,7 +82,15 @@ type Run = <T>(
 
 export type SearchRecords<K extends KeySpec, F extends Fields> = Pick<
 	Documents<K, F>,
-	'primaryKey' | 'get' | 'upsert' | 'delete' | 'count' | 'patch' | 'deleteWhere' | 'replaceWhere'
+	| 'primaryKey'
+	| 'get'
+	| 'getRange'
+	| 'upsert'
+	| 'delete'
+	| 'count'
+	| 'patch'
+	| 'deleteWhere'
+	| 'replaceWhere'
 >
 
 type RecordReader = { get(...args: never[]): Promise<unknown[]> }
@@ -297,6 +307,39 @@ class Documents<K extends KeySpec, F extends Fields> {
 		})
 	}
 
+	/** Read a bounded primary key interval in ascending key order. */
+	getRange<const S extends readonly (keyof ResultFields<K, F> & string)[]>(
+		request: { filter: KeyRange<K, F>; fields: S; limit: number },
+		signal?: AbortSignal
+	): Promise<(KeyFields<K, F> & SelectedFields<ResultFields<K, F>, S>)[]>
+	getRange(
+		request: { filter: KeyRange<K, F>; limit: number; fields?: never },
+		signal?: AbortSignal
+	): Promise<Row<K, F>[]>
+	getRange(
+		request: { filter: unknown; limit: number; fields?: readonly string[] },
+		signal?: AbortSignal
+	): Promise<unknown[]> {
+		return this.#run(signal, (operation) => {
+			options(request, ['filter', 'fields', 'limit'], 'getRange')
+
+			let schema = this.#schema
+			let condition = keyRange(schema, request.filter)
+			let limit = new Uint64(BigInt(positive(request.limit, 'limit', 4096)))
+			let { fields } = request
+
+			let names =
+				fields === undefined
+					? schema.lookup
+					: [...schema.primaryKey, ...schema.projection(fields)]
+
+			let order = schema.columnList(schema.primaryKey)
+			let clause = fragment`WHERE ${condition} ORDER BY ${order} LIMIT ${limit}`
+
+			return this.#read(names, clause, operation)
+		})
+	}
+
 	/** Return found records in first-requested order, skipping duplicate and missing IDs. */
 	get<const S extends readonly (keyof ResultFields<K, F> & string)[]>(
 		ids: readonly KeyInput<K, F>[],
@@ -309,7 +352,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 		settings?: { fields: readonly string[] } | AbortSignal,
 		signal?: AbortSignal
 	): Promise<unknown[]> {
-		return this.#run(settings instanceof AbortSignal ? settings : signal, async (operation) => {
+		return this.#run(settings instanceof AbortSignal ? settings : signal, (operation) => {
 			let schema = this.#schema
 
 			if (settings instanceof AbortSignal && signal !== undefined) {
@@ -329,7 +372,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 			}
 
 			if (!ids.length) {
-				return []
+				return Promise.resolve([])
 			}
 
 			positive(ids.length, 'Number of IDs', 4096)
@@ -342,58 +385,70 @@ class Documents<K extends KeySpec, F extends Fields> {
 			}
 
 			let condition = keyCondition(schema, [...unique.values()])
-			let { text, params } = compileFragment(
-				fragment`SELECT ${schema.columnList(names)} FROM ${schema.tableId} WHERE ${condition}`
-			)
 
-			await this.#layout.checkKey(operation, this.#tx)
+			return this.#read(names, fragment`WHERE ${condition}`, operation, unique)
+		})
+	}
 
-			let found = await this.#execute(operation, true, async (executor) => {
-				let rows = new Map<unknown, Row<K, F>>()
-				let raw =
-					schema.nullableJson.size > 0 &&
-					names.some((name) => {
-						return schema.nullableJson.has(name)
-					})
+	async #read(
+		names: readonly string[],
+		clause: Fragment,
+		operation: AbortSignal,
+		keys?: ReadonlyMap<unknown, EncodedKey>
+	) {
+		let schema = this.#schema
+		let { text, params } = compileFragment(
+			fragment`SELECT ${schema.columnList(names)} FROM ${schema.tableId} ${clause}`
+		)
 
-				let stream = executor.stream<unknown[]>(text, params, {
-					rowMode: 'array',
-					signal: operation,
-					raw,
-				})
+		await this.#layout.checkKey(operation, this.#tx)
 
-				for await (let part of stream) {
-					if (part.truncated) {
-						throw new Error('YDB truncated the lookup result')
-					}
+		return this.#execute(operation, true, async (executor) => {
+			let rows: Row<K, F>[] = []
+			let found = keys && new Map<unknown, Row<K, F>>()
+			let raw =
+				schema.nullableJson.size > 0 && names.some((name) => schema.nullableJson.has(name))
+			let stream = executor.stream<unknown[]>(text, params, {
+				rowMode: 'array',
+				signal: operation,
+				raw,
+			})
 
-					if (raw) {
-						decodePart(part)
-					}
+			for await (let part of stream) {
+				if (part.truncated) {
+					throw new Error('YDB truncated the lookup result')
+				}
 
-					for (let row of part.rows) {
+				if (raw) {
+					decodePart(part)
+				}
+
+				for (let row of part.rows) {
+					let record = decode(schema, names, row, 0) as Row<K, F>
+
+					if (keys && found) {
 						let token = resultToken(schema, row)
-						if (!unique.has(token) || rows.has(token)) {
+						if (!keys.has(token) || found.has(token)) {
 							throw new Error('Lookup result does not match the declared primary key')
 						}
 
-						rows.set(token, decode(schema, names, row, 0) as Row<K, F>)
+						found.set(token, record)
+					} else {
+						rows.push(record)
 					}
-				}
-
-				return rows
-			})
-
-			let ordered: Row<K, F>[] = []
-			for (let id of unique.keys()) {
-				let record = found.get(id)
-
-				if (record) {
-					ordered.push(record)
 				}
 			}
 
-			return ordered
+			if (keys && found) {
+				for (let key of keys.keys()) {
+					let record = found.get(key)
+					if (record) {
+						rows.push(record)
+					}
+				}
+			}
+
+			return rows
 		})
 	}
 }
