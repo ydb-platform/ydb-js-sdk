@@ -4,7 +4,7 @@ import type {
 	BuildRelationalQueryResult,
 	DBQueryConfigColumns,
 	DBQueryConfigExtras,
-	DBQueryConfigOrderBy,
+	DBQueryConfigRelationsOrderBy,
 	EmptyFilter,
 	GetTableViewFieldSelection,
 	RelationsFilter,
@@ -24,7 +24,7 @@ type QueryOptions<
 	columns?: DBQueryConfigColumns<Fields>
 	extras?: DBQueryConfigExtras<T['table']>
 	where?: RelationsFilter<T, R> | EmptyFilter
-	orderBy?: DBQueryConfigOrderBy<T['table'], Fields>
+	orderBy?: DBQueryConfigRelationsOrderBy<T, R>
 	offset?: number
 	limit?: Kind extends 'many' ? number : never
 	with?: keyof T['relations'] extends never

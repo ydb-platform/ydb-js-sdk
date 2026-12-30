@@ -9,7 +9,6 @@ import {
 	isNoop,
 	isSQLWrapper,
 	relationExtrasToSQL,
-	relationsOrderToSQL,
 	sql,
 } from 'drizzle-orm'
 import type {
@@ -24,6 +23,7 @@ import type {
 import { YdbColumn } from './columns.js'
 import { predicate, record } from './relations-filters.js'
 import { joinAlias, joinKeys, keyColumns, parentKeys } from './relations-keys.js'
+import { relationOrder } from './relations-order.js'
 import { type YdbTable, checkTable } from './table.js'
 
 interface Options {
@@ -237,14 +237,25 @@ export function relationalSQL(
 		if (!output.length && !nested.length)
 			throw new Error(`No fields selected for "${current.name}"`)
 
-		let source = sql` FROM ${table}`
+		let { order, source: ordered } = relationOrder(
+			schema,
+			current,
+			table,
+			params.orderBy,
+			params.extras
+		)
+		let scope = { schema, current, source: sql` FROM ${ordered}`, nextAlias: 0 }
 		let relation = parent?.edge.relation
 		let where = and(
-			predicate(table, params.where, { schema, current, source, nextAlias: 0 }),
+			predicate(table, params.where, scope),
 			relation?.isFilterReversed ? undefined : predicate(table, relation?.where)
 		)
-		let order =
-			params.orderBy === undefined ? undefined : relationsOrderToSQL(table, params.orderBy)
+		let source = scope.source
+		// In YQL a joined table.* loses its qualifier before ORDER BY resolves column names.
+		if (scope.nextAlias && where) {
+			source = sql` FROM (SELECT ${table}.*${source} WHERE ${where}) AS ${table}`
+			where = undefined
+		}
 		let orderBy = order ? sql` ORDER BY ${new SQL(order)}` : sql.empty()
 		let keys: (YdbColumn | SQL)[] = []
 		let rank: SQL | undefined
