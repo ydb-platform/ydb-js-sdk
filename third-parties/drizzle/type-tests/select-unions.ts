@@ -23,3 +23,8 @@ both.where(eq(users.id, 1))
 make().union(db.select({ key: users.name, name: users.name }).from(users))
 // @ts-expect-error The result keys must agree.
 make().unionAll(db.select().from(users))
+
+let flag = () => db.select({ ok: eq(users.id, 1).as('eligible') }).from(users)
+flag().where(({ ok }) => ok)
+// @ts-expect-error Predicate callbacks receive the SQL expression directly.
+flag().where(({ ok }) => ok.sql)

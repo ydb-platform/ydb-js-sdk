@@ -2,6 +2,7 @@ import { Uint64 } from '@ydbjs/value/primitive'
 import {
 	QueryPromise,
 	SQL,
+	type SQLChunk,
 	entityKind,
 	getColumnTable,
 	getOriginalColumnFromAlias,
@@ -48,7 +49,14 @@ type Selection<Fields, From extends Relation, Joined> = Fields extends undefined
 
 type JoinedWith<Joined, T extends Source> = Joined &
 	Record<SourceName<FromSource<T>>, FromSource<T>>
-type Condition<S> = SQL | undefined | ((fields: S) => SQL | undefined)
+type Expressions<S> = {
+	[K in keyof S]: S[K] extends SQL.Aliased<infer V>
+		? SQL<V>
+		: S[K] extends Field | Relation
+			? S[K]
+			: Expressions<S[K]>
+}
+type Condition<S> = SQL | undefined | ((fields: Expressions<S>) => SQL | undefined)
 type Grouping<S> = Field[] | [(fields: S) => Field | Field[]]
 
 type Row<
@@ -110,10 +118,16 @@ function implicitFields(sources: Iterable<Relation>) {
 }
 
 function callbackFields<T>(
-	{ from, joins, fields }: SelectConfig,
+	{ from, joins, fields, combined }: SelectConfig,
 	clause: 'predicate' | 'groupBy' | 'orderBy',
 	joining?: Source
 ): T {
+	if (combined && clause === 'orderBy') {
+		// Two keys may select the same column on the left and different columns on the right.
+		return Object.fromEntries(
+			combined.projected.map(({ key, name, field }) => [key, expression(field).as(name)])
+		) as T
+	}
 	if (!fields) {
 		if (!joins.length && !joining) return sourceFields(relation(from)) as T
 		let sources = [relation(from), ...joins.map(({ table }) => relation(table))]
@@ -148,6 +162,7 @@ function clauses<T>(
 	for (let field of list) {
 		if (!(field instanceof YdbColumn || field instanceof SQL || field instanceof SQL.Aliased))
 			throw new TypeError(`Expected a column or SQL expression in ${clause}()`)
+		if (clause === 'groupBy') checkPredicate(field instanceof SQL ? field : sql`${field}`)
 	}
 	return list as Field[]
 }
@@ -253,7 +268,8 @@ function projection(
 
 	let next = 0
 	let projected: ProjectedField[] = []
-	let projectedNames = groupBy?.length || distinct ? new Map<Field, string>() : undefined
+	let projectedNames =
+		groupBy?.length || distinct || aliases.size ? new Map<Field, string>() : undefined
 	let list = expressions.map((field, index) => {
 		let name: string
 		if (field instanceof SQL.Aliased) name = field.fieldAlias
@@ -301,6 +317,30 @@ function plan(config: SelectConfig, nested: boolean) {
 	return { query, columns, markers, projected, projectedNames, requires }
 }
 
+function orderExpression(field: SQLChunk, names: Map<Field, string>): SQLChunk {
+	if (field instanceof YdbColumn) {
+		if (field.isAlias) return field
+		let name = names.get(field)
+		if (name) return sql.identifier(name)
+		for (let [source, alias] of names) {
+			if (
+				source instanceof YdbColumn &&
+				source.name === field.name &&
+				getColumnTable(source) === getColumnTable(field)
+			)
+				return sql.identifier(alias)
+		}
+		if (Array.from(names.values()).includes(field.name))
+			throw new Error(`ORDER BY column "${field.name}" is shadowed by a SELECT alias`)
+	}
+	if (field instanceof SQL) {
+		let name = names.get(field)
+		if (name) return sql.identifier(name)
+		return new SQL(field.queryChunks.map((chunk) => orderExpression(chunk, names)))
+	}
+	return field
+}
+
 function build(config: SelectConfig, mode: 'query' | 'nested' | 'branch' = 'query') {
 	if (mode === 'nested' && config.ctes.length)
 		throw new Error('Declare named expressions in the outer query')
@@ -308,20 +348,8 @@ function build(config: SelectConfig, mode: 'query' | 'nested' | 'branch' = 'quer
 		config.combined ?? plan(config, mode !== 'query')
 	if (config.combined) query = sql`${query}`
 	if (config.orderBy?.length) {
-		// After aggregation or DISTINCT, YQL resolves ORDER BY against the projected names.
 		let order = projectedNames
-			? config.orderBy.map((field) => {
-					if (projectedNames.has(field)) return sql.identifier(projectedNames.get(field)!)
-					if (field instanceof SQL) {
-						let [first, ...rest] = field.queryChunks
-						if (
-							(first instanceof YdbColumn || first instanceof SQL) &&
-							projectedNames.has(first)
-						)
-							return new SQL([sql.identifier(projectedNames.get(first)!), ...rest])
-					}
-					return field
-				})
+			? config.orderBy.map((field) => orderExpression(field, projectedNames))
 			: config.orderBy
 		query.append(sql` ORDER BY ${sql.join(order, sql`, `)}`)
 	}
@@ -479,7 +507,7 @@ export class YdbSelect<
 
 	groupBy(
 		this: 'groupBy' extends Used ? never : this,
-		...groupBy: Grouping<Selection<Fields, From, Joined>>
+		...groupBy: Grouping<Expressions<Selection<Fields, From, Joined>>>
 	) {
 		return this.#set('groupBy', clauses(this.#config, 'groupBy', groupBy))
 	}
@@ -493,6 +521,7 @@ export class YdbSelect<
 		if (typeof having === 'function') having = having(callbackFields(this.#config, 'predicate'))
 		if (having !== undefined && !(having instanceof SQL))
 			throw new TypeError('Expected a SQL condition in having()')
+		if (having) checkPredicate(having)
 		return this.#set('having', having)
 	}
 

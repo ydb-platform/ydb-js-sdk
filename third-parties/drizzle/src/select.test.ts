@@ -202,3 +202,10 @@ test('dynamic select replaces a clause and subqueries keep their original snapsh
 	expect(query.toSQL().sql).not.toContain('WHERE')
 	expect(query.toSQL().params.map((p) => p.value)).toEqual([1n])
 })
+
+test('unresolved aliases cannot redirect grouping, aggregate predicates or ordering', () => {
+	let builder = select({ all: vi.fn<Session['all']>() }, { shadow: posts.author.as('id') })
+	expect(() => builder.from(posts).having(eq(posts.author.as('id'), 2n))).toThrow(/SELECT alias/u)
+	expect(() => builder.from(posts).groupBy(posts.author.as('id'))).toThrow(/SELECT alias/u)
+	expect(() => builder.from(posts).orderBy(desc(posts.id)).toSQL()).toThrow(/shadowed/u)
+})

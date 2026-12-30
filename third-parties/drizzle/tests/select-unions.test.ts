@@ -90,3 +90,47 @@ test('incompatible projections fail before either branch executes', async () => 
 	// @ts-expect-error Filtering the combined result requires a subquery.
 	expect(() => base().union(base()).where(eq(data.id, 1))).toThrow(/before UNION/u)
 })
+
+test('ordering follows the requested result key even with shadowed or repeated input columns', async ({
+	signal,
+}) => {
+	await using db = drizzle(inject('connectionString'))
+	let data = ydbTable('order_' + crypto.randomUUID().replaceAll('-', ''), {
+		id: int32().primaryKey(),
+		amount: int32().notNull(),
+	})
+	await db.execute(createTable(data), { signal })
+	try {
+		await db
+			.insert(data)
+			.values([
+				{ id: 1, amount: 30 },
+				{ id: 2, amount: 10 },
+				{ id: 3, amount: 0 },
+			])
+			.execute({ signal })
+		let projected = await db
+			.select({ first: data.id, second: data.amount.as('id') })
+			.from(data)
+			.orderBy(({ first }) => desc(first))
+			.limit(1)
+			.execute({ signal })
+		expect(projected).toEqual([{ first: 3, second: 0 }])
+		let repeated = db.select({ a: data.id, b: data.id }).from(data).where(eq(data.id, 1))
+		let separate = db.select({ a: data.id, b: data.amount }).from(data).where(gt(data.id, 1))
+		let top = await repeated
+			.unionAll(separate)
+			.orderBy(({ a }) => desc(a))
+			.limit(1)
+			.execute({ signal })
+		expect(top).toEqual([{ a: 3, b: 0 }])
+		let filtered = await db
+			.select({ ok: eq(data.id, 1).as('eligible') })
+			.from(data)
+			.where(({ ok }) => ok)
+			.execute({ signal })
+		expect(filtered).toEqual([{ ok: true }])
+	} finally {
+		await db.execute(sql`DROP TABLE IF EXISTS ${data}`, { timeout: 5000 })
+	}
+})
