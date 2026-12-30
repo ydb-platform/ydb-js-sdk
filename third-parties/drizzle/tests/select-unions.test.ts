@@ -1,0 +1,92 @@
+import { desc, eq, gt, sql } from 'drizzle-orm'
+import { expect, inject, test } from 'vitest'
+import { createTable, int32, uint64, union, unionAll, ydbTable } from '../src/core.ts'
+import { drizzle } from '../src/index.ts'
+
+test('YDB unions align aliases, preserve codecs and separate branch and outer pagination', async ({
+	signal,
+}) => {
+	await using db = drizzle(inject('connectionString'))
+	let data = ydbTable('sets_' + crypto.randomUUID().replaceAll('-', ''), {
+		id: int32().primaryKey(),
+		owner: uint64('owner_id', { mode: 'string' }).notNull(),
+	})
+	await db.execute(createTable(data), { signal })
+	try {
+		let owner = '18446744073709551615'
+		await db
+			.insert(data)
+			.values([
+				{ id: 1, owner },
+				{ id: 2, owner },
+				{ id: 3, owner: '2' },
+			])
+			.execute({ signal })
+		let first = () =>
+			db.select({ owner: data.owner, key: data.id }).from(data).orderBy(data.id).limit(2)
+		let second = () =>
+			db
+				.select({ owner: data.owner.as('key'), key: data.id.as('owner') })
+				.from(data)
+				.where(gt(data.id, 1))
+		let all = first().unionAll(second()).orderBy(desc(data.id)).limit(3).offset(1)
+		expect(all.toSQL()).toEqual(all.toSQL())
+		expect(await all.execute({ signal })).toEqual([
+			{ owner, key: 2 },
+			{ owner, key: 2 },
+			{ owner, key: 1 },
+		])
+		let grouped = union(first(), second(), first()).orderBy(({ key }) => key)
+		expect(await grouped.execute({ signal })).toEqual([
+			{ owner, key: 1 },
+			{ owner, key: 2 },
+			{ owner: '2', key: 3 },
+		])
+		let subset = unionAll(first(), second()).as('subset')
+		expect(
+			await db
+				.select()
+				.from(subset)
+				.where(eq(subset.owner, owner))
+				.orderBy(subset.key)
+				.execute({ signal })
+		).toEqual([
+			{ owner, key: 1 },
+			{ owner, key: 2 },
+			{ owner, key: 2 },
+		])
+		let cte = db.$with('recent').as(second())
+		let unique = db.with(cte).select().from(cte).union(first()).orderBy(cte.key)
+		expect(await unique.execute({ signal })).toEqual([
+			{ owner, key: 1 },
+			{ owner, key: 2 },
+			{ owner: '2', key: 3 },
+		])
+	} finally {
+		await db.execute(sql`DROP TABLE IF EXISTS ${data}`, { timeout: 5000 })
+	}
+})
+
+test('incompatible projections fail before either branch executes', async () => {
+	await using db = drizzle(inject('connectionString'))
+	let data = ydbTable('data', {
+		id: int32().primaryKey(),
+		amount: uint64(),
+		other: uint64({ mode: 'string' }),
+	})
+	let base = () => db.select({ id: data.id, amount: data.amount }).from(data)
+	expect(() => base().union(db.select({ amount: data.amount, id: data.id }).from(data))).toThrow(
+		/same order/u
+	)
+	// @ts-expect-error JavaScript callers can supply a mismatched column mode.
+	expect(() => base().union(db.select({ id: data.id, amount: data.other }).from(data))).toThrow(
+		/modes/u
+	)
+	// @ts-expect-error JavaScript callers can omit result keys.
+	expect(() => base().union(db.select({ id: data.id }).from(data))).toThrow(/number of fields/u)
+	let mapped = (transform: (n: unknown) => number) =>
+		db.select({ n: sql`1`.mapWith(transform) }).from(data)
+	expect(() => mapped(Number).union(mapped((n) => Number(n) + 1))).toThrow(/modes/u)
+	// @ts-expect-error Filtering the combined result requires a subquery.
+	expect(() => base().union(base()).where(eq(data.id, 1))).toThrow(/before UNION/u)
+})

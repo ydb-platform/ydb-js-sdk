@@ -9,7 +9,6 @@ import {
 	aliasedTable,
 	aliasedTableSQL,
 	entityKind,
-	getColumnFromDecoder,
 	getTableColumns,
 	getTableName,
 	isTableAlias,
@@ -135,6 +134,13 @@ export interface ProjectedField {
 	notNull: boolean
 }
 
+export function decoder(field: ProjectedField['field']): DriverValueDecoder<unknown, unknown> {
+	if (field instanceof YdbColumn) return field
+	// SQL.mapWith stores its decoder on the expression, omitted from Drizzle's declarations.
+	let expression = field instanceof SQL.Aliased ? field.sql : field
+	return (expression as SQL & { decoder: DriverValueDecoder<unknown, unknown> }).decoder
+}
+
 export function derived<Name extends string, Row, With extends boolean>(
 	query: SQL,
 	fields: ProjectedField[],
@@ -149,7 +155,7 @@ export function derived<Name extends string, Row, With extends boolean>(
 	for (let { key, name, field, notNull } of fields) {
 		if (key in source) throw new Error(`Reserved subquery field "${key}"`)
 		// Drizzle's min/max carry the source column as their decoder. Predicates need its encoder too.
-		let origin = field instanceof YdbColumn ? field : getColumnFromDecoder(field)
+		let origin = decoder(field)
 		let config =
 			origin instanceof YdbColumn
 				? columnConfig(origin.dataType, origin.columnType, name)
@@ -161,10 +167,7 @@ export function derived<Name extends string, Row, With extends boolean>(
 			column.mapToDriverValue = origin.mapToDriverValue
 			column.mapFromDriverValue = origin.mapFromDriverValue
 		} else {
-			// SQL.mapWith stores its decoder on the expression, omitted from Drizzle's declarations.
-			let expression = field instanceof SQL.Aliased ? field.sql : field
-			let { decoder } = expression as SQL & { decoder: DriverValueDecoder<unknown, unknown> }
-			column.mapFromDriverValue = (value) => decoder.mapFromDriverValue(value)
+			column.mapFromDriverValue = (value) => origin.mapFromDriverValue(value)
 		}
 		columns[key] = column
 		Object.defineProperty(source, key, { value: column, enumerable: true })
