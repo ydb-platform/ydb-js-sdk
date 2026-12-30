@@ -1,6 +1,6 @@
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
-import { text, uint32, uint64, ydbTable } from '../src/core.ts'
+import { primaryKey, text, uint32, uint64, ydbTable } from '../src/core.ts'
 import { drizzle } from '../src/index.ts'
 
 test('YDB writes preserve omitted fields and apply explicit nulls', async ({ signal }) => {
@@ -46,5 +46,46 @@ test('YDB writes preserve omitted fields and apply explicit nulls', async ({ sig
 		expect(await read()).toEqual([{ id: 1n, display_name: 'Carol', score: null }])
 	} finally {
 		await db.execute(sql`DROP TABLE IF EXISTS ${users}`, { signal: AbortSignal.timeout(5000) })
+	}
+})
+
+test('writes target the full key even when the schema declares the columns in reverse order', async ({
+	signal,
+}) => {
+	await using db = drizzle(inject('connectionString'))
+	let members = ydbTable(
+		'drizzle_members_' + crypto.randomUUID().replaceAll('-', ''),
+		{
+			userId: uint64('user_id'),
+			tenantId: uint64('tenant_id').notNull(),
+			name: text(),
+		},
+		(t) => [primaryKey({ columns: [t.tenantId, t.userId] })]
+	)
+	await db.execute(
+		sql`CREATE TABLE ${members} (
+		user_id Uint64, tenant_id Uint64 NOT NULL, name Utf8, PRIMARY KEY (tenant_id, user_id)
+	)`,
+		{ signal }
+	)
+	try {
+		let first = { tenantId: 1n, userId: 7n, name: 'Ada' }
+		let second = { tenantId: 2n, userId: 7n, name: 'Lin' }
+		let missing = { tenantId: 1n, userId: null, name: 'Guest' }
+		await db.insert(members).values([first, second, missing]).execute({ signal })
+		await db
+			.upsert(members)
+			.values({ ...first, name: 'New' })
+			.execute({ signal })
+		let key = and(eq(members.tenantId, 1n), eq(members.userId, 7n))
+		expect(await db.select().from(members).where(key).execute({ signal })).toEqual([
+			{ ...first, name: 'New' },
+		])
+		await db.delete(members).where(key).execute({ signal })
+		expect(
+			await db.select().from(members).orderBy(members.tenantId).execute({ signal })
+		).toEqual([missing, second])
+	} finally {
+		await db.execute(sql`DROP TABLE IF EXISTS ${members}`, { timeout: 5000 })
 	}
 })

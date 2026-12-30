@@ -1,5 +1,5 @@
 import type { YdbDatabase } from '@ydbjs/drizzle'
-import { text, uint32, uint64, ydbTable } from '@ydbjs/drizzle/core'
+import { primaryKey, text, uint32, uint64, ydbTable } from '@ydbjs/drizzle/core'
 import { and, eq, sql } from 'drizzle-orm'
 import { expectTypeOf } from 'vitest'
 
@@ -43,3 +43,24 @@ db.update(users).set({ name: null })
 db.delete(users).execute()
 // @ts-expect-error Awaiting an unfinished UPDATE must not silently succeed.
 await db.update(users).set({ name: 'X' })
+
+let members = ydbTable(
+	'members',
+	{
+		userId: uint64('user_id'),
+		tenantId: uint64('tenant_id').notNull(),
+		managerId: uint64('manager_id'),
+	},
+	(t) => [primaryKey({ columns: [t.tenantId, t.userId] })]
+)
+
+db.upsert(members).values({ tenantId: 1n, userId: null })
+db.update(members).set({ managerId: 2n }).where(eq(members.tenantId, 1n))
+// @ts-expect-error A nullable key can be null but cannot be omitted.
+db.insert(members).values({ tenantId: 1n })
+// @ts-expect-error All key parts are required on UPSERT.
+db.upsert(members).values({ tenantId: 1n, userId: undefined })
+// @ts-expect-error The first key component is immutable.
+db.update(members).set({ tenantId: 2n })
+// @ts-expect-error The second key component is immutable even when nullable.
+db.update(members).set({ userId: null })

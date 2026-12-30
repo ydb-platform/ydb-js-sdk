@@ -2,7 +2,7 @@ import { Text, Uint32, Uint64 } from '@ydbjs/value/primitive'
 import { aliasedTable, and, eq, sql } from 'drizzle-orm'
 import { expect, test, vi } from 'vitest'
 
-import { text, uint32, uint64, ydbTable } from './core.ts'
+import { primaryKey, text, uint32, uint64, ydbTable } from './core.ts'
 import { insert, remove, update } from './mutations.ts'
 import type { Session } from './session.ts'
 
@@ -95,4 +95,20 @@ test('await and execute run one mutation and propagate execution errors', async 
 	await expect(deletion.execute({ signal, timeout: 500 })).rejects.toBe(cause)
 	expect(run).toHaveBeenCalledTimes(2)
 	expect(run.mock.calls[1]?.[1]).toEqual({ signal, timeout: 500 })
+})
+
+test('nullable primary key components must be supplied and cannot be updated', () => {
+	let members = ydbTable(
+		'members',
+		{ userId: uint64(), tenantId: uint64().notNull(), name: text() },
+		(t) => [primaryKey({ columns: [t.tenantId, t.userId] })]
+	)
+	expect(() => insert(session, members, 'upsert').values({ tenantId: 1n })).toThrow(
+		/Missing value for column "userId"/u
+	)
+	expect(() =>
+		insert(session, members, 'insert').values({ tenantId: 1n, userId: undefined })
+	).toThrow(/Missing value for column "userId"/u)
+	expect(() => update(session, members).set({ tenantId: 2n })).toThrow(/primary key/u)
+	expect(() => update(session, members).set({ userId: null })).toThrow(/primary key/u)
 })

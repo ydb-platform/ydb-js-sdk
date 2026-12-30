@@ -1,7 +1,5 @@
 import {
 	type GetColumnData,
-	type InferInsertModel,
-	type InferSelectModel,
 	QueryPromise,
 	SQL,
 	ValueRows,
@@ -22,7 +20,7 @@ let commands = {
 type InsertMode = keyof typeof commands
 type Values<Model> = { [K in keyof Model]: Model[K] | SQL }
 type InsertRow<T extends YdbTable, M extends InsertMode> = Values<
-	M extends 'replace' ? InferSelectModel<T> : InferInsertModel<T>
+	M extends 'replace' ? T['$inferSelect'] : T['$inferInsert']
 >
 
 export interface InsertBuilder<T extends YdbTable, M extends InsertMode> {
@@ -78,7 +76,10 @@ function collect(
 			let value = Object.hasOwn(row, key) ? row[key] : undefined
 			if (value === undefined) {
 				// REPLACE resets omitted columns even when the row already exists.
-				if (mode === 'replace' || (mode !== 'update' && column.notNull)) {
+				if (
+					mode === 'replace' ||
+					(mode !== 'update' && (column.notNull || column.primary))
+				) {
 					throw new Error(`Missing value for column "${key}" in ${mode}`)
 				}
 				continue
