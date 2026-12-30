@@ -5,11 +5,12 @@
 	"type": "module",
 	"scripts": {
 		"build": "tsc",
-		"start": "npm run build && node dist/vector.js && node dist/tool.js && node dist/memory.js",
+		"start": "npm run build && node dist/vector.js && node dist/tool.js && node dist/memory.js && node dist/workspace.js",
 		"test": "npm start",
 		"vector": "npm run build && node dist/vector.js",
 		"tool": "npm run build && node dist/tool.js",
-		"memory": "npm run build && node dist/memory.js"
+		"memory": "npm run build && node dist/memory.js",
+		"workspace": "npm run build && node dist/workspace.js"
 	},
 	"dependencies": {
 		"@mastra/core": "^1.91.0",
