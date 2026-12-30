@@ -48,6 +48,16 @@ test('inherited getters do not silently trigger generated values', () => {
 		}
 	}
 	expect(() => insert(writer, rows, 'insert').values(new Person())).toThrow(/own property/u)
+	let changes = ydbTable('changes', {
+		role: text().notNull(),
+		stamp: text().$onUpdate(make),
+	})
+	class Patch {
+		get role() {
+			return 'editor'
+		}
+	}
+	expect(() => update(writer, changes).set(new Patch())).toThrow(/"role" as an own property/u)
 	expect(make).not.toHaveBeenCalled()
 })
 

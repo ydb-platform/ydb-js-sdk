@@ -184,9 +184,9 @@ function collect(
 			let own = Object.hasOwn(row, key)
 			let value = own ? row[key] : undefined
 			if (value === undefined) {
-				if (!own && column.hasDefault && key in row && !(key in Object.prototype))
-					throw new TypeError(`Use a plain object with "${key}" as an own property`)
 				let generate = omitted(column, mode, key)
+				if (!own && key in row && Object.getPrototypeOf(row) !== Object.prototype)
+					throw new TypeError(`Use a plain object with "${key}" as an own property`)
 				if (!generate) continue
 				pending ??= []
 				pending.push({ index: cells.length, generate })
