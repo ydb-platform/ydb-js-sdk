@@ -1,5 +1,6 @@
 /// <reference lib="esnext.temporal" preserve="true" />
 
+import { isUint8Array } from 'node:util/types'
 import { Decimal, DecimalType } from '@ydbjs/value/decimal'
 import * as value from '@ydbjs/value/primitive'
 import {
@@ -302,7 +303,23 @@ export let float = column('number float', 'Float', (v: number) => new value.Floa
 export let double = column('number double', 'Double', (v: number) => new value.Double(v))
 export let boolean = column('boolean', 'Bool', (v: boolean) => new value.Bool(v))
 export let text = column('string', 'Utf8', (v: string) => new value.Text(v))
-export let bytes = column('object buffer', 'String', (v: Uint8Array) => new value.Bytes(v))
+export let bytes = withMode('uint8array', {
+	uint8array: column('object buffer', 'String', (v: Uint8Array) => new value.Bytes(v)),
+	buffer: column(
+		'object buffer',
+		'String',
+		(input: Buffer) => {
+			if (!Buffer.isBuffer(input))
+				throw new TypeError('Expected a Buffer for bytes in buffer mode')
+			return new value.Bytes(input)
+		},
+		(input): Buffer => {
+			if (Buffer.isBuffer(input)) return input
+			if (!isUint8Array(input)) throw new TypeError('Expected binary data from YDB')
+			return Buffer.from(input.buffer, input.byteOffset, input.byteLength)
+		}
+	),
+})
 export let yson = column('object buffer', 'Yson', (v: Uint8Array) => new value.Yson(v))
 export let uuid = column('string uuid', 'Uuid', (v: string) => new value.Uuid(v))
 export let dyNumber = column('string numeric', 'DyNumber', (v: string) => new value.DyNumber(v))
