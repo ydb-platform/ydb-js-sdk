@@ -1,6 +1,6 @@
 import type { YdbDatabase } from '@ydbjs/drizzle'
 import { alias, index, indexView, int64, text, uint64, ydbTable } from '@ydbjs/drizzle/core'
-import { and, count, desc, eq, gte, sum } from 'drizzle-orm'
+import { and, count, desc, eq, gte, inArray, sum } from 'drizzle-orm'
 import { expectTypeOf } from 'vitest'
 
 declare let db: YdbDatabase
@@ -48,6 +48,9 @@ let grouped = db
 let inline = grouped.as('paid')
 let cte = db.$with('paid').as(grouped)
 let preview = db.select().from(inline)
+db.select()
+	.from(users)
+	.where(inArray(users.id, db.select({ id: inline.userId }).from(inline)))
 let result = db.with(cte).select().from(cte)
 expectTypeOf<Awaited<typeof preview>>().toEqualTypeOf<
 	{

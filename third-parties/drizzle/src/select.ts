@@ -354,8 +354,12 @@ export class YdbSelect<
 		return { as: (query) => query.#as(name, true) }
 	}
 
+	getSQL() {
+		return build(this.#config).query
+	}
+
 	toSQL() {
-		return compile(build(this.#config).query)
+		return compile(this.getSQL())
 	}
 
 	override async execute(

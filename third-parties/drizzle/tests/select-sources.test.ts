@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, sql, sum } from 'drizzle-orm'
+import { and, count, desc, eq, gte, inArray, sql, sum } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 import {
 	type YdbTable,
@@ -99,6 +99,15 @@ test('group paid orders by tenant and customer, then join managers without mixin
 			.where(eq(summary.userId, 1n))
 			.execute({ signal })
 		expect(preview).toEqual([{ tenantId: 42n, userId: 1n, n: 3, total: '5000' }])
+
+		let ids = db.select({ id: summary.userId }).from(summary)
+		let qualified = await db
+			.select({ name: users.name })
+			.from(users)
+			.where(and(eq(users.tenantId, 42n), inArray(users.id, ids)))
+			.orderBy(users.name)
+			.execute({ signal })
+		expect(qualified).toEqual([{ name: 'Ada' }, { name: 'Eve' }])
 
 		let paid = db.$with('paid').as(grouped)
 		let manager = alias(users, 'manager')
