@@ -362,7 +362,7 @@ function build(config: SelectConfig, mode: 'query' | 'nested' | 'branch' = 'quer
 	return { query, columns, markers, projected, requires }
 }
 
-interface Operand<R> extends QueryPromise<R[]> {
+export interface Operand<R> extends QueryPromise<R[]> {
 	readonly _: { dynamic: boolean }
 	getSQL(): SQL
 }
@@ -538,6 +538,13 @@ export class YdbSelect<
 
 	offset(this: 'offset' extends Used ? never : this, offset: number) {
 		return this.#set('offset', offset)
+	}
+
+	static writeSource(source: unknown) {
+		if (!(source instanceof YdbSelect))
+			throw new TypeError('Expected a YDB SELECT as the write source')
+		let { query, projected, requires } = build(source.#config, 'branch')
+		return { query, projected, requires, ctes: source.#config.ctes }
 	}
 
 	#union(other: Operand<Row<Fields, From, Joined, Nullable>>, all: boolean) {

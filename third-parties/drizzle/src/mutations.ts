@@ -11,6 +11,8 @@ import {
 } from 'drizzle-orm'
 import { YdbColumn, type YdbTable } from './core.js'
 import { checkPredicate, checkTable, compile } from './dialect.js'
+import { type Operand, YdbSelect, withQueries } from './select.js'
+import { bindCTEs, decoder, sameStorage } from './sources.js'
 import type { ExecuteOptions, Session } from './session.js'
 
 type Writer = Pick<Session, 'run' | 'execute'>
@@ -30,16 +32,31 @@ type UpsertModel<T extends YdbTable> = T['$inferInsert'] & {
 			: never
 	]: GetColumnData<T['_']['columns'][K]>
 }
-type InsertRow<T extends YdbTable, M extends InsertMode> = Values<
-	M extends 'replace'
-		? T['$inferSelect']
-		: M extends 'upsert'
-			? UpsertModel<T>
-			: T['$inferInsert']
->
+type WriteModel<T extends YdbTable, M extends InsertMode> = M extends 'replace'
+	? T['$inferSelect']
+	: M extends 'upsert'
+		? UpsertModel<T>
+		: T['$inferInsert']
+type InsertRow<T extends YdbTable, M extends InsertMode> = Values<WriteModel<T, M>>
+
+// A client callback cannot run once per source row in a server-side write.
+type SelectedRow<T extends YdbTable, M extends InsertMode> = WriteModel<T, M> & {
+	[
+		K in keyof T['_']['columns'] as T['_']['columns'][K]['_'] extends {
+			hasRuntimeDefault: true
+		}
+			? K
+			: never
+	]: GetColumnData<T['_']['columns'][K]>
+}
+type SourceQuery<T extends YdbTable, R> = Operand<R> &
+	Record<Exclude<keyof R, keyof T['_']['columns']>, never>
 
 export interface InsertBuilder<T extends YdbTable, M extends InsertMode> {
 	values(input: InsertRow<T, M> | readonly InsertRow<T, M>[]): Mutation<T>
+	select<R extends SelectedRow<T, M>>(
+		input: SourceQuery<T, R> | ((qb: ReturnType<typeof withQueries>) => SourceQuery<T, R>)
+	): Mutation<T>
 }
 
 export type UpdateSet<T extends YdbTable> = {
@@ -228,11 +245,38 @@ function collect(
 }
 
 export function insert<T extends YdbTable, M extends InsertMode>(
-	session: Writer,
+	session: Writer & Pick<Session, 'all'>,
 	table: T,
 	mode: M
 ): InsertBuilder<T, M> {
 	return {
+		select(input) {
+			checkTable(table)
+			let source = typeof input === 'function' ? input(withQueries(session, [])) : input
+			let { query, projected, requires, ctes } = YdbSelect.writeSource(source)
+			let schema = getTableColumns(table)
+			let keys = new Set<string>()
+			let fields = projected.map(({ key, name, field }) => {
+				if (!Object.hasOwn(schema, key)) throw new Error(`Unknown target column "${key}"`)
+				let target = schema[key]!
+				let origin = decoder(field)
+				if (
+					origin instanceof YdbColumn &&
+					origin.columnType !== 'YdbExpression' &&
+					!sameStorage(origin, target)
+				)
+					throw new TypeError(`Incompatible YDB storage type for "${key}"`)
+				keys.add(key)
+				return sql`src.${sql.identifier(name)} AS ${sql.identifier(target.name)}`
+			})
+			for (let [key, field] of Object.entries(schema)) {
+				if (keys.has(key)) continue
+				if (omitted(field, mode, key))
+					throw new Error(`Select an explicit value for client-generated column "${key}"`)
+			}
+			let write = sql`${commands[mode]} ${table} SELECT ${sql.join(fields, sql`, `)} FROM (${query}) AS src`
+			return new Mutation(session, table, bindCTEs(write, ctes, requires))
+		},
 		values(input) {
 			let rows = Array.isArray(input) ? input : [input]
 			let { columns, cells } = collect(table, rows, mode)
