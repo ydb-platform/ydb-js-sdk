@@ -18,7 +18,13 @@ export type {
 	YdbRelationalQuery,
 	YdbRelationalQueryBuilder,
 } from './relations.js'
-export type { InsertBuilder, Mutation, ReturningMutation, UpdateSet } from './mutations.js'
+export type {
+	InsertBuilder,
+	InsertMutation,
+	Mutation,
+	ReturningMutation,
+	UpdateSet,
+} from './mutations.js'
 export type { Derived as YdbDerived, YdbSubquery } from './sources.js'
 export type { WithBuilder, YdbCTE, YdbSelect, YdbSelectBuilder, YdbSelection } from './select.js'
 export type { ExecuteOptions } from './session.js'
