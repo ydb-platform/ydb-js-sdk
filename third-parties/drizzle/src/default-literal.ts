@@ -9,8 +9,9 @@ function escapeBytes(bytes: Uint8Array) {
 		.replace(/../gu, '\\x$&')
 }
 
-function quote(text: string) {
-	if (!text.isWellFormed()) throw new TypeError('Expected well-formed Unicode in DEFAULT')
+export function quote(text: string) {
+	if (!text.isWellFormed())
+		throw new TypeError('Expected well-formed Unicode in a YQL string literal')
 	// Drizzle splits migration files at the breakpoint marker even inside literals.
 	let escaped = text.replace(/[\p{Cc}\p{Zl}\p{Zp}"\\]|-(?=-> statement-breakpoint)/gu, (ch) =>
 		escapeBytes(Buffer.from(ch))

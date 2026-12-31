@@ -20,6 +20,7 @@ export {
 	vectorIndex,
 } from './indexes.js'
 export {
+	type YdbKnnScore,
 	type YdbVectorConfig,
 	vector,
 	knnCosineDistance,
@@ -75,3 +76,4 @@ export {
 	fulltextMatch,
 	fulltextScore,
 } from './fulltext.js'
+export { hybridRank, type YdbHybridRank, type YdbHybridRankOptions } from './hybrid.js'
