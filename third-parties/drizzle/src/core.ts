@@ -69,4 +69,13 @@ export { date, date32, datetime, datetime64, timestamp, timestamp64 } from './te
 export { createIndex, createTable } from './ddl.js'
 export { alias } from './sources.js'
 export { union, unionAll } from './select.js'
-export { aggregateList, aggregateListDistinct, countIf, sumIf } from './aggregates.js'
+export {
+	aggregateList,
+	aggregateListDistinct,
+	countIf,
+	sumIf,
+	maxBy,
+	minBy,
+	percentile,
+	top,
+} from './aggregates.js'

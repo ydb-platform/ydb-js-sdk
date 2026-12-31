@@ -5,9 +5,14 @@ import {
 	aggregateListDistinct,
 	boolean,
 	countIf,
+	decimal,
 	int32,
+	maxBy,
+	minBy,
+	percentile,
 	sumIf,
 	text,
+	top,
 	ydbTable,
 } from './core.ts'
 import { decoder } from './sources.ts'
@@ -16,6 +21,7 @@ let items = ydbTable('items', {
 	id: int32().primaryKey(),
 	label: text(),
 	active: boolean(),
+	amount: decimal({ precision: 20, scale: 0, mode: 'bigint' }),
 })
 
 test('conditional aggregates reject ambiguous aliases and invalid arguments before execution', () => {
@@ -43,4 +49,15 @@ test('list aggregates reject empty projections, aliases and unbounded sentinel l
 	expect(() => aggregateList({ id: 'id' })).toThrow(/expression/u)
 	// @ts-expect-error Filtering needs an explicit predicate.
 	expect(() => aggregateList(items.id).filter()).toThrow(/expression/u)
+})
+
+test('ordered aggregates require valid bounds and unaliased expressions', () => {
+	for (let fraction of [-1, 1.01, Infinity, NaN]) {
+		expect(() => percentile(items.id, fraction)).toThrow(RangeError)
+	}
+	// @ts-expect-error YDB rejects Decimal inputs to PERCENTILE.
+	expect(() => percentile(items.amount, 0.5)).toThrow(/Decimal/u)
+	expect(() => top(items.id, 0)).toThrow(RangeError)
+	expect(() => maxBy(items.label, items.id.as('key'))).toThrow(/alias/u)
+	expect(() => minBy(items.label.as('value'), items.id)).toThrow(/alias/u)
 })

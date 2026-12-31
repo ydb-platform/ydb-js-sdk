@@ -1,5 +1,5 @@
 import type { Decimal } from '@ydbjs/value/decimal'
-import { Uint32 } from '@ydbjs/value/primitive'
+import { Double, Uint32 } from '@ydbjs/value/primitive'
 import { type GetColumnData, SQL, and, isNoop, isNotNull, sql } from 'drizzle-orm'
 import { YdbColumn } from './columns.js'
 import { rowCount } from './count.js'
@@ -8,12 +8,12 @@ import { ListDecoder, type MemberDecoders } from './list-decoder.js'
 import { decoder } from './sources.js'
 
 type Field = YdbColumn | SQL
-type Predicate = SQL | (YdbColumn & { dataType: 'boolean' })
+type ColumnOf<T> = YdbColumn & { _: { data: T } }
+type Predicate = SQL | ColumnOf<boolean>
 type Numeric =
 	| SQL
-	| (YdbColumn & {
-			dataType: `number ${string}` | `bigint ${string}` | 'string int64' | 'string uint64'
-	  })
+	| ColumnOf<number | bigint>
+	| (YdbColumn & { dataType: 'string int64' | 'string uint64' })
 type DecimalColumn = YdbColumn & { _: { driverParam: Decimal } }
 
 function argument(input: Field) {
@@ -24,7 +24,11 @@ function argument(input: Field) {
 }
 
 function predicate(input: Predicate) {
-	if (input instanceof YdbColumn && input.columnType !== 'Bool')
+	if (
+		input instanceof YdbColumn &&
+		input.columnType !== 'Bool' &&
+		input.columnType !== 'YdbExpression'
+	)
 		throw new TypeError('Expected a Bool column for the aggregate condition')
 	return argument(input)
 }
@@ -32,11 +36,11 @@ function predicate(input: Predicate) {
 function numeric(input: Numeric | DecimalColumn) {
 	if (
 		input instanceof YdbColumn &&
-		!input.dataType.startsWith('number ') &&
-		!input.dataType.startsWith('bigint ') &&
-		input.dataType !== 'string int64' &&
-		input.dataType !== 'string uint64' &&
-		!input.columnType.startsWith('Decimal(')
+		input.columnType !== 'YdbExpression' &&
+		!input.columnType.startsWith('Decimal(') &&
+		!/^(?:(?:Int|Uint)(?:8|16|32|64)|Float|Double|(?:Small|Big)?Serial)$/u.test(
+			input.columnType
+		)
 	)
 		throw new TypeError('Expected a numeric YDB column')
 	return argument(input)
@@ -70,13 +74,15 @@ function listSize(limit: number) {
 	return new Uint32(limit)
 }
 
+function scalarItem(input: Field) {
+	let value = argument(input)
+	let codec = decoder(input)
+	if (isNoop(codec.mapFromDriverValue)) return { value }
+	return { value, decode: new ListDecoder(codec) }
+}
+
 function listValue(input: ListInput) {
-	if (input instanceof YdbColumn || input instanceof SQL) {
-		let value = argument(input)
-		let codec = decoder(input)
-		if (isNoop(codec.mapFromDriverValue)) return { value }
-		return { value, decode: new ListDecoder(codec) }
-	}
+	if (input instanceof YdbColumn || input instanceof SQL) return scalarItem(input)
 
 	if (
 		!input ||
@@ -138,4 +144,40 @@ export function aggregateListDistinct<T extends ListInput>(
 	limit?: number
 ): ListAggregate<ListItem<T>> {
 	return collect(sql`AGGREGATE_LIST_DISTINCT`, input, limit)
+}
+
+function by<T extends Field>(name: SQL, value: T, key: Field) {
+	let result = sql<Member<T> | null>`${name}(${argument(value)}, ${argument(key)})`
+	result.mapWith(decoder(value))
+	return result
+}
+
+/** Return one value at the smallest non-null key. Ties are arbitrary. */
+export function minBy<T extends Field>(value: T, key: Field) {
+	return by(sql`MIN_BY`, value, key)
+}
+
+/** Return one value at the largest non-null key. Ties are arbitrary. */
+export function maxBy<T extends Field>(value: T, key: Field) {
+	return by(sql`MAX_BY`, value, key)
+}
+
+/** Keep up to limit largest non-null values, including duplicates. */
+export function top<T extends Field>(input: T, limit: number) {
+	let { value, decode } = scalarItem(input)
+	let result = sql<ListItem<T>[]>`TOP(${value}, ${listSize(limit)})`
+	if (decode) result.mapWith(decode)
+	return result
+}
+
+/** Approximate a quantile in [0, 1] using YDB's double-precision t-digest. */
+export function percentile<T extends Numeric>(
+	value: T extends DecimalColumn ? never : T,
+	fraction: number
+) {
+	if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1)
+		throw new RangeError('Expected a percentile between 0 and 1')
+	if (value instanceof YdbColumn && value.columnType.startsWith('Decimal('))
+		throw new TypeError('PERCENTILE requires an explicit conversion from Decimal')
+	return sql<number | null>`PERCENTILE(${numeric(value)}, ${new Double(fraction)})`
 }

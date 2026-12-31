@@ -9,8 +9,12 @@ import {
 	customType,
 	decimal,
 	int32,
+	maxBy,
+	minBy,
+	percentile,
 	sumIf,
 	text,
+	top,
 	uint64,
 	ydbTable,
 } from '../src/core.ts'
@@ -174,5 +178,66 @@ test('list aggregates keep nullable fields, decode typed tags and omit unmatched
 				db.execute(sql`DROP TABLE IF EXISTS ${table}`, { timeout: 5000 })
 			)
 		)
+	}
+})
+
+test('ordered aggregates use the value codec, ignore NULL keys and keep top duplicates', async ({
+	signal,
+}) => {
+	await using db = drizzle(inject('connectionString'))
+	let events = ydbTable('events_' + crypto.randomUUID().replaceAll('-', ''), {
+		id: int32().primaryKey(),
+		code: uint64({ mode: 'string' }),
+		priority: int32(),
+		visible: boolean().notNull(),
+	})
+	let fields = {
+		first: minBy(events.code, events.priority),
+		last: maxBy(events.code, events.priority).as('last_code'),
+		top: top(events.code, 3),
+		p50: percentile(events.priority, 0.5),
+	}
+	await db.execute(createTable(events), { signal })
+	try {
+		expect(await db.select(fields).from(events).execute({ signal })).toEqual([
+			{ first: null, last: null, top: [], p50: null },
+		])
+		let high = '9007199254740993'
+		await db
+			.insert(events)
+			.values([
+				{ id: 1, code: '10', priority: 1, visible: true },
+				{ id: 2, code: null, priority: 2, visible: true },
+				{ id: 3, code: high, priority: 3, visible: true },
+				{ id: 4, code: high, priority: null, visible: false },
+			])
+			.execute({ signal })
+		let report = db.$with('report').as(db.select(fields).from(events))
+		let rows = await db
+			.with(report)
+			.select()
+			.from(report)
+			.where(eq(report.last, high))
+			.execute({ signal })
+		expect(rows).toEqual([{ first: '10', last: high, top: [high, high, '10'], p50: 2 }])
+
+		let source = db.select().from(events).as('ev')
+		let subset = await db
+			.select({
+				first: minBy(source.code, source.priority),
+				last: maxBy(source.code, source.priority),
+				amount: sumIf(source.id, source.visible),
+				count: countIf(source.visible),
+				low: percentile(source.priority, 0),
+				high: percentile(source.priority, 1),
+			})
+			.from(source)
+			.where(gt(source.id, 1))
+			.execute({ signal })
+		expect(subset).toEqual([
+			{ first: null, last: high, amount: '5', count: 2, low: 2, high: 3 },
+		])
+	} finally {
+		await db.execute(sql`DROP TABLE IF EXISTS ${events}`, { timeout: 5000 })
 	}
 })
