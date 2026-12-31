@@ -1,5 +1,16 @@
 import type { YdbDatabase } from '@ydbjs/drizzle'
-import { boolean, countIf, decimal, int32, int64, sumIf, text, ydbTable } from '@ydbjs/drizzle/core'
+import {
+	aggregateList,
+	aggregateListDistinct,
+	boolean,
+	countIf,
+	decimal,
+	int32,
+	int64,
+	sumIf,
+	text,
+	ydbTable,
+} from '@ydbjs/drizzle/core'
 import { eq, sql } from 'drizzle-orm'
 import { expectTypeOf } from 'vitest'
 
@@ -28,3 +39,21 @@ expectTypeOf<Awaited<typeof totals>>().toEqualTypeOf<
 countIf(orders.name)
 // @ts-expect-error Text is not an amount.
 sumIf(orders.name, orders.paid)
+
+let lists = db
+	.select({
+		ids: aggregateList(orders.cents),
+		names: aggregateListDistinct(orders.name, 3),
+		rows: aggregateList({ id: orders.id, name: orders.name, size: sql<number>`1` }).filter(
+			orders.paid
+		),
+	})
+	.from(orders)
+
+expectTypeOf<Awaited<typeof lists>>().toEqualTypeOf<
+	{ ids: string[]; names: string[]; rows: { id: number; name: string | null; size: number }[] }[]
+>()
+// @ts-expect-error Struct members must be columns or SQL expressions.
+aggregateList({ name: 'full_name' })
+// @ts-expect-error A raw string is not a predicate.
+aggregateList(orders.id).filter('paid')

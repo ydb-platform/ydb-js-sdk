@@ -1,15 +1,20 @@
 import { type DriverValueDecoder, type SQL, isNoop, sql } from 'drizzle-orm'
 import { YdbColumn } from './columns.js'
+import { ListDecoder } from './list-decoder.js'
 import { type ProjectedField, decoder, sameStorage } from './sources.js'
 
 function compatible(
 	left: DriverValueDecoder<unknown, unknown>,
 	right: DriverValueDecoder<unknown, unknown>
-) {
+): boolean {
+	if (left instanceof ListDecoder)
+		return right instanceof ListDecoder && left.compatible(right, compatible)
+	if (right instanceof ListDecoder) return false
+
 	if (!(left instanceof YdbColumn && right instanceof YdbColumn)) {
 		return (
 			left.mapFromDriverValue === right.mapFromDriverValue ||
-			(isNoop(left.mapFromDriverValue) && isNoop(right.mapFromDriverValue))
+			Boolean(isNoop(left.mapFromDriverValue) && isNoop(right.mapFromDriverValue))
 		)
 	}
 	return (

@@ -1,13 +1,17 @@
-import { desc, eq, gt, sql } from 'drizzle-orm'
+import { desc, eq, gt, isNotNull, sql } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 import {
+	aggregateList,
+	aggregateListDistinct,
 	boolean,
 	countIf,
 	createTable,
+	customType,
 	decimal,
 	int32,
 	sumIf,
 	text,
+	uint64,
 	ydbTable,
 } from '../src/core.ts'
 import { drizzle } from '../src/index.ts'
@@ -64,5 +68,111 @@ test('conditional totals preserve widened sums and skip false and NULL predicate
 		])
 	} finally {
 		await db.execute(sql`DROP TABLE IF EXISTS ${orders}`, { timeout: 5000 })
+	}
+})
+
+test('list aggregates keep nullable fields, decode typed tags and omit unmatched joins', async ({
+	signal,
+}) => {
+	await using db = drizzle(inject('connectionString'))
+	let suffix = crypto.randomUUID().replaceAll('-', '')
+	let customers = ydbTable('customers_' + suffix, { id: int32().primaryKey() })
+	let tagName = customType<{ data: { label: string }; driverData: string }>({
+		dataType: () => 'Utf8',
+		fromDriver: (label) => ({ label }),
+		toDriver: ({ label }) => label,
+	})
+	let tags = ydbTable('tags_' + suffix, {
+		rowId: int32().primaryKey(),
+		customer: int32().notNull(),
+		id: uint64('tag_id', { mode: 'string' }).notNull(),
+		name: tagName(),
+	})
+
+	await db.execute(createTable(customers), { signal })
+	try {
+		await db.execute(createTable(tags), { signal })
+		await db
+			.insert(customers)
+			.values([{ id: 1 }, { id: 2 }])
+			.execute({ signal })
+		let tag = { customer: 1, id: '9007199254740993', name: { label: 'VIP' } }
+		await db
+			.insert(tags)
+			.values([
+				{ rowId: 1, ...tag },
+				{ rowId: 2, ...tag },
+				{ rowId: 3, customer: 1, id: '2', name: null },
+			])
+			.execute({ signal })
+
+		let grouped = aggregateListDistinct({ id: tags.id, name: tags.name })
+		let report = db
+			.select({
+				id: customers.id,
+				names: aggregateList(tags.name),
+				sample: aggregateList(tags.id, 1),
+				tags: grouped.as('tag_set'),
+				optional: aggregateListDistinct({ name: tags.name }).filter(isNotNull(tags.id)),
+				other: grouped.filter(eq(tags.id, '2')),
+				labels: aggregateListDistinct(
+					{
+						select: sql`${tags.rowId}`.mapWith(String),
+					},
+					1
+				).filter(eq(tags.id, '2')),
+			})
+			.from(customers)
+			.leftJoin(tags, eq(tags.customer, customers.id))
+			.groupBy(customers.id)
+			.as('report')
+
+		let [matched, empty] = await db.select().from(report).orderBy(report.id).execute({ signal })
+		expect(empty).toEqual({
+			id: 2,
+			names: [],
+			sample: [],
+			tags: [],
+			optional: [],
+			other: [],
+			labels: [],
+		})
+		expect(matched!.optional).toEqual(
+			expect.arrayContaining([{ name: null }, { name: tag.name }])
+		)
+		expect(matched!.names).toEqual([tag.name, tag.name])
+		expect(matched!.sample).toHaveLength(1)
+		expect([tag.id, '2']).toContain(matched!.sample[0])
+		expect(matched!.tags.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual([
+			{ id: '2', name: null },
+			{ id: tag.id, name: tag.name },
+		])
+		expect(matched!.other).toEqual([{ id: '2', name: null }])
+		expect(matched!.labels).toEqual([{ select: '3' }])
+
+		let branch = () =>
+			db
+				.select({
+					ids: aggregateList(tags.id),
+					data: aggregateList({ id: tags.id, name: tags.name }),
+				})
+				.from(tags)
+				.where(eq(tags.rowId, 1))
+		let results = await branch().unionAll(branch()).execute({ signal })
+		let row = { ids: [tag.id], data: [{ id: tag.id, name: tag.name }] }
+		expect(results).toEqual([row, row])
+		let named = (map: (value: unknown) => string) =>
+			db
+				.select({
+					data: aggregateList({ id: tags.id, name: sql`${tags.name}`.mapWith(map) }),
+				})
+				.from(tags)
+		expect(() => named(String).unionAll(named((name) => String(name).trim()))).toThrow(/modes/u)
+	} finally {
+		await Promise.all(
+			[customers, tags].map((table) =>
+				db.execute(sql`DROP TABLE IF EXISTS ${table}`, { timeout: 5000 })
+			)
+		)
 	}
 })
