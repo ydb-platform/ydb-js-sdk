@@ -2,6 +2,14 @@ import type { YdbDatabase } from '@ydbjs/drizzle'
 import { int32, text, ydbTable } from '@ydbjs/drizzle/core'
 import { expectTypeOf } from 'vitest'
 declare let db: YdbDatabase
+let revisions = ydbTable('revisions', {
+	id: int32().primaryKey(),
+	rev: int32()
+		.notNull()
+		.default(0)
+		.$onUpdate(() => 1),
+})
+db.insert(revisions).select(db.select({ id: revisions.id }).from(revisions))
 let src = ydbTable('src', { id: int32().primaryKey(), title: text().notNull(), note: text() })
 let dst = ydbTable('dst', { id: int32().primaryKey(), label: text().notNull(), note: text() })
 let q = db.select({ label: src.title, id: src.id }).from(src)

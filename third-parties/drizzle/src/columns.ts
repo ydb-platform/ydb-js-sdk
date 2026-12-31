@@ -80,7 +80,7 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 			throw new TypeError('Expected a non-null literal DEFAULT')
 		}
 		if (this.#config.hasDefault) throw new Error('Column already has a default')
-		return new YdbColumnBuilder<T & { hasDefault: true }>(
+		return new YdbColumnBuilder<T & { hasDefault: true; hasLiteralDefault: true }>(
 			...this.#options({ default: input, hasDefault: true })
 		)
 	}

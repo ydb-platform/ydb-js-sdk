@@ -92,7 +92,8 @@ type YdbColumns<
 	Keys extends PropertyKey,
 > = {
 	[K in keyof Fields]: YdbColumn<
-		MakeColumnConfig<Fields[K]['_'] & (K extends Keys ? { isPrimaryKey: true } : {}), Name>
+		MakeColumnConfig<Fields[K]['_'] & (K extends Keys ? { isPrimaryKey: true } : {}), Name> &
+			(Fields[K]['_'] extends { hasLiteralDefault: true } ? { hasLiteralDefault: true } : {})
 	>
 }
 

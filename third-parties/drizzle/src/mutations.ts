@@ -43,10 +43,14 @@ type InsertRow<T extends YdbTable, M extends InsertMode> = Values<WriteModel<T, 
 type SelectedRow<T extends YdbTable, M extends InsertMode> = WriteModel<T, M> & {
 	[
 		K in keyof T['_']['columns'] as T['_']['columns'][K]['_'] extends {
-			hasRuntimeDefault: true
+			hasLiteralDefault: true
 		}
-			? K
-			: never
+			? never
+			: T['_']['columns'][K]['_'] extends {
+						hasRuntimeDefault: true
+				  }
+				? K
+				: never
 	]: GetColumnData<T['_']['columns'][K]>
 }
 type SourceQuery<T extends YdbTable, R> = Operand<R> &
