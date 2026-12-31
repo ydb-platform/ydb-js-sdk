@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module'
 import * as interop from '@ydbjs/query/interop'
 import type { GetColumnData, Simplify } from 'drizzle-orm'
 import type { YdbDatabase } from './index.js'
@@ -83,25 +82,31 @@ export interface YdbSearchCollection<T extends YdbTable> extends AsyncDisposable
 
 type Database = Pick<YdbDatabase, '$client'>
 
+interface SearchPeer {
+	SearchCollection: new <T extends YdbTable>(
+		client: Database['$client'],
+		config: ReturnType<typeof searchDefinition>
+	) => YdbSearchCollection<T>
+}
+
+// Resolve the optional peer through the same ESM loader as the borrowed QueryClient.
+let packageName = '@ydbjs/search'
+let peer: SearchPeer | undefined = Object.hasOwn(interop, 'compileFragment')
+	? await import(packageName)
+	: undefined
+
 /** Reuse the database client. The caller owns the database and disposes the collection independently. */
 export function searchCollection<T extends YdbTable>(
 	db: Database,
 	table: T
 ): YdbSearchCollection<T> {
 	let config = searchDefinition(table)
-	if (!Object.hasOwn(interop, 'compileFragment'))
+	if (!peer)
 		throw new Error(
 			'Install a compatible @ydbjs/query version with compileFragment for @ydbjs/search'
 		)
-	let require = createRequire(import.meta.url)
-	let { SearchCollection } = require('@ydbjs/search') as {
-		SearchCollection: new (
-			client: Database['$client'],
-			config: ReturnType<typeof searchDefinition>
-		) => YdbSearchCollection<T>
-	}
 	// Only mapped fields belong to the search schema. Never expose destructive operations on a partial table.
-	let collection = new SearchCollection(db.$client, config)
+	let collection = new peer.SearchCollection<T>(db.$client, config)
 	return {
 		fulltext: collection.fulltext.bind(collection),
 		ann: collection.ann.bind(collection),
