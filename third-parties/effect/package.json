@@ -47,6 +47,7 @@
 		"test:int": "vitest --run --project int"
 	},
 	"dependencies": {
+		"@ydbjs/abortable": "^7.0.0-alpha.1",
 		"@ydbjs/api": "^7.0.0-alpha.1",
 		"@ydbjs/error": "^7.0.0-alpha.0",
 		"@ydbjs/grpc": "^7.0.0-alpha.0"

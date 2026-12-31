@@ -1,3 +1,4 @@
+import { linkSignals } from '@ydbjs/abortable'
 import type { QueryClient, QueryExecutor, ResultSet } from '@ydbjs/query'
 import { inQueryScope } from '@ydbjs/query/interop'
 import { Effect, Semaphore, Stream } from 'effect'
@@ -91,6 +92,16 @@ type Transaction = {
 
 let transactions = new WeakMap<Connection, Transaction>()
 
+async function runTransaction(
+	client: QueryClient,
+	signal: AbortSignal,
+	commitSignal: AbortSignal,
+	hold: (executor: QueryExecutor) => Promise<void>
+) {
+	using linked = linkSignals(signal, commitSignal)
+	await client.retryTransaction({ signal: linked.signal, retry }, hold)
+}
+
 // QueryClient owns the session until its callback settles. An Effect scope
 // may issue several requests on it and must never replay that callback.
 async function open(client: QueryClient, signal: AbortSignal, kind: LeaseKind) {
@@ -108,10 +119,7 @@ async function open(client: QueryClient, signal: AbortSignal, kind: LeaseKind) {
 	}
 	let controller = kind === 'transaction' ? new AbortController() : undefined
 	let operation = controller
-		? client.retryTransaction(
-				{ signal: AbortSignal.any([signal, controller.signal]), retry },
-				hold
-			)
+		? runTransaction(client, signal, controller.signal, hold)
 		: client.retrySession({ signal, retry }, hold)
 
 	// A failure before the callback must wake the acquirer. Once acquired,
