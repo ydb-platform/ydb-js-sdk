@@ -1,9 +1,29 @@
 import { expect, test } from 'vitest'
+import { Syntax } from '@ydbjs/api/query'
 import { Int32, Int32Type } from '@ydbjs/value/primitive'
 
 import { QueryClient } from './client.ts'
 import { startClientServer } from './client.fixtures.ts'
 import { query } from './index.ts'
+
+test('queries only accept YQL v1 and reject obsolete syntax options before execution', async (tc) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	let sql = query(client)
+	expect(sql`SELECT 1`).not.toHaveProperty('syntax')
+	expect(Syntax).not.toHaveProperty('PG')
+	await client.retrySession({ signal: tc.signal }, async (session) => {
+		// @ts-expect-error JavaScript callers may still pass the removed option.
+		await expect(session.execute('SELECT 1', {}, { syntax: 2 })).rejects.toThrow(
+			/Remove the syntax option/
+		)
+		// @ts-expect-error The syntax is fixed for streams as well.
+		expect(() => session.stream('SELECT 1', {}, { syntax: 1 })).toThrow(
+			/Remove the syntax option/
+		)
+	})
+	expect(server.executions).toHaveLength(0)
+})
 
 test('tagged queries can be cancelled or disposed before execution without starting work', async () => {
 	using server = await startClientServer()

@@ -5,6 +5,7 @@
 Read this in Russian: [README.ru.md](README.ru.md)
 
 The `@ydbjs/query` package provides a tagged template API and a raw SQL client for executing YQL queries and managing transactions in YDB. Both share parameter conversion, session pooling, and retry handling.
+Both APIs use YQL v1. When migrating to v7, remove calls to `.syntax(...)` and the `syntax` statement option.
 
 ## Features
 

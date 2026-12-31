@@ -82,7 +82,6 @@ test('a tagged retry preserves encoded text and options when it replaces a sessi
 	statement.on('retry', () => {
 		statement.parameter('p0', 99)
 		statement.pool('changed')
-		statement.syntax(Syntax.PG)
 	})
 
 	await statement
