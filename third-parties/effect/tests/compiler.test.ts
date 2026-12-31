@@ -1,8 +1,33 @@
-import { Effect } from 'effect'
-import { SqlClient } from 'effect/sql'
+import { Effect, Stream } from 'effect'
+import { SqlClient, Statement } from 'effect/sql'
 import { expect, inject, test } from 'vitest'
 
 import { layer } from '../src/index.js'
+
+test('CurrentTransformer preserves parameter names when rebuilding statements with sql.unsafe', async ({
+	signal,
+}) => {
+	let comment: Statement.Transformer = (self, sql) => {
+		let [text, params] = self.compile()
+		return Effect.succeed(sql.unsafe(text + ' /* app */', params))
+	}
+	let program = Effect.gen(function* () {
+		let sql = yield* SqlClient.SqlClient
+		let statement = sql`$p0 = 7; SELECT ${42} AS id, ${'test'} AS name, $p0 AS local_value`
+		let expected = [{ id: 42, name: 'test', local_value: 7 }]
+		expect(yield* statement).toEqual(expected)
+		expect(yield* Stream.runCollect(statement.stream)).toEqual(expected)
+		let raw = sql.unsafe('SELECT $p0 AS id /* $ydbjs_p0 */', [23])
+		expect(yield* raw.values).toEqual([[23]])
+	})
+	await Effect.runPromise(
+		program.pipe(
+			Effect.provideService(Statement.CurrentTransformer, comment),
+			Effect.provide(layer({ connectionString: inject('connectionString') }))
+		),
+		{ signal }
+	)
+})
 
 test('sql.unsafe binds null and empty collections alongside explicit YQL declarations', async ({
 	signal,

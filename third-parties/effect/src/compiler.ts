@@ -2,8 +2,8 @@ import { type QueryParameters, identifier } from '@ydbjs/query'
 import { parameterName } from '@ydbjs/query/interop'
 import { Statement } from 'effect/sql'
 
-// Effect passes the compiler's parameter array to the connection. Raw SQL
-// and direct calls on reserved connections use caller-written $p0, $p1, … names.
+// A transformer can pass the result of compile() back to sql.unsafe.
+// Propagate the original binding convention when Effect copies a Literal's params.
 let interpolated = new WeakSet<readonly unknown[]>()
 
 export function bind(params: readonly unknown[]): QueryParameters {
@@ -42,7 +42,7 @@ export let compiler: Statement.Compiler = {
 	},
 	compile(statement, withoutTransform) {
 		let segments: Statement.Segment[] | undefined
-		let explicit = 0
+		let explicit: readonly unknown[] | undefined
 		for (let i = 0; i < statement.segments.length; i++) {
 			let segment = statement.segments[i]!
 			// Effect renders empty IN lists as SELECT NULL WHERE 1=0. YQL requires FROM with WHERE.
@@ -54,7 +54,7 @@ export let compiler: Statement.Compiler = {
 			if (segment['_tag'] === 'Literal' && segment.params?.length) {
 				if (explicit)
 					throw new TypeError('Cannot combine parameterized sql.unsafe fragments.')
-				explicit = segment.params.length
+				explicit = segment.params
 			}
 		}
 		let compiled = yql.compile(
@@ -62,10 +62,12 @@ export let compiler: Statement.Compiler = {
 			withoutTransform
 		)
 		let [, params] = compiled
-		if (explicit && explicit !== params.length) {
+		if (explicit && explicit.length !== params.length) {
 			throw new TypeError('Cannot mix sql.unsafe parameters with interpolated values.')
 		}
-		if (!explicit && params.length) interpolated.add(params)
+		if (params.length && (!explicit || interpolated.has(explicit))) {
+			interpolated.add(params)
+		}
 		return compiled
 	},
 }

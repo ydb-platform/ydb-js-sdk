@@ -27,8 +27,10 @@ function unsupportedSavepoint() {
  * shares its existing pool. The layer only closes what it creates.
  *
  * Interpolations reserve $ydbjs_p0, $ydbjs_p1, … for generated parameters.
- * Use $p0, $p1, … in sql.unsafe and on reserved connections. Use .raw for the full
- * QueryResult. For dialect-specific queries check sql.driver === 'ydb' or use
+ * Use $p0, $p1, … in handwritten SQL passed to sql.unsafe or a reserved connection.
+ * When rewriting a compiled statement, pass the parameters returned by .compile()
+ * directly to sql.unsafe to preserve their generated names.
+ * Use .raw for the full QueryResult. For dialect-specific queries check sql.driver === 'ydb' or use
  * onDialectOrElse. Effect's exhaustive onDialect only covers its built-in drivers.
  *
  * Transactions run once and cannot nest.
