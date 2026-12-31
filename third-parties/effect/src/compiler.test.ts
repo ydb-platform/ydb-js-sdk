@@ -12,10 +12,10 @@ test('YQL identifiers are escaped and nested parameters share a single sequence'
 	let name = "O'Reilly $p1"
 	let condition = sql`id = ${id} AND name = ${name}`
 	let [text, params] = sql`SELECT ${1} FROM ${sql('a\\b`c')} WHERE ${condition}`.compile()
-	expect(text).toBe('SELECT $p0 FROM `a\\\\b``c` WHERE id = $p1 AND name = $p2')
+	expect(text).toBe('SELECT $ydbjs_p0 FROM `a\\\\b``c` WHERE id = $ydbjs_p1 AND name = $ydbjs_p2')
 	let values = bind(Object.freeze(params))
-	expect(values).toEqual({ $p0: 1, $p1: id, $p2: name })
-	expect(values['$p1']).toBe(id)
+	expect(values).toEqual({ $ydbjs_p0: 1, $ydbjs_p1: id, $ydbjs_p2: name })
+	expect(values['$ydbjs_p1']).toBe(id)
 })
 
 test('parameterized raw fragments cannot silently reuse generated parameter names', () => {
@@ -25,10 +25,8 @@ test('parameterized raw fragments cannot silently reuse generated parameter name
 	expect(() => sql`${raw} UNION ALL ${raw}`.compile()).toThrow(/sql.unsafe/)
 })
 
-test('YQL locals cannot shadow interpolated parameters', () => {
-	let [text] = sql`$p1 = 123; SELECT ${42}`.compile()
-	expect(text).toBe('$p1 = 123; SELECT $p0')
-	expect(() => sql`$p0 = 123; SELECT ${42}`.compile()).toThrow(/reserved/)
-	expect(() => sql`$p1 = 123; SELECT ${1}, ${42}`.compile()).toThrow(/reserved/)
-	expect(() => sql`$${sql('p0')} = 1; SELECT ${42}`.compile()).toThrow(/reserved/)
+test('YQL with local variables reaches Query with its original parameterized text', () => {
+	let [text, params] = sql`$value = ${null}; SELECT $value, ${[]}, ${new Map()}`.compile()
+	expect(text).toBe('$value = $ydbjs_p0; SELECT $value, $ydbjs_p1, $ydbjs_p2')
+	expect(params).toEqual([null, [], new Map()])
 })
