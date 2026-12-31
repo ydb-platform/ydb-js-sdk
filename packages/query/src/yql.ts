@@ -24,15 +24,7 @@ function validateValue(value: unknown, index: number): void {
 				`  • A variable wasn't initialized\n` +
 				`  • A function returned undefined\n` +
 				`  • An object property doesn't exist\n` +
-				`For intentional null database values, use YDB Optional type.`
-		)
-	}
-
-	if (value === null) {
-		throw new Error(
-			`❌ Null value at position ${index} in yql template. ` +
-				`JavaScript null is not directly supported in YDB queries.\n` +
-				`For null database values, use YDB Optional type instead.`
+				`Use null for an untyped null or Optional for a specific type.`
 		)
 	}
 }
@@ -122,8 +114,11 @@ export function join(fragments: readonly Fragment[], separator: Fragment | strin
 // Query building
 // ──────────────────────────────────────────────────────────────────────────
 
-// Single recursive pass over the template tree. A shared counter assigns
-// `$p0..$pN` in traversal order across nested fragments — no renumbering.
+export function parameterName(index: number) {
+	return `$ydbjs_p${index}`
+}
+
+// All fragments share the same counter in traversal order.
 function flatten(
 	strings: readonly string[],
 	values: readonly unknown[],
@@ -138,12 +133,12 @@ function flatten(
 		let value = values[i]
 		validateValue(value, i)
 
-		if ((value as any)[SymbolUnsafe]) {
+		if ((value as any)?.[SymbolUnsafe]) {
 			text += (value as UnsafeString).toString()
 		} else if (isFragment(value)) {
 			text += flatten(value.strings, value.values, params, counter)
 		} else {
-			let name = `$p${counter.n}`
+			let name = parameterName(counter.n)
 			params[name] = fromJs(value as JSValue)
 			text += name
 			counter.n++

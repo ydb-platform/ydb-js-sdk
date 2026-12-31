@@ -107,8 +107,6 @@ console.log(
 
 Соответствие типов YDB и JavaScript описано в разделе [Типы и значения](./value).
 
-- `syntax(mode)` — синтаксис текста (по умолчанию `YQL_V1`).
-
 - `pool(poolId)` — назначение пула (если сконфигурирован на стороне YDB Query сервисов).
 
 - `parameter(name, value)` / `param(name, value)` — привязать JS-значение или явный YDB Value по имени. Передайте `undefined`, чтобы удалить привязку.

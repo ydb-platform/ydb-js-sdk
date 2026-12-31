@@ -23,7 +23,7 @@ await sql`SELECT * FROM users WHERE id = ${userId}` // safe
 ## Null/undefined
 
 - For an absent value with a known type, use `Optional` from `@ydbjs/value/optional`, for example `new Optional(null, new Int32Type())`.
-- The template rejects bare `null` and `undefined`; a named `null` parameter means YDB `Null`, not a typed absent Optional.
+- The template binds `null` as YDB `Null` and rejects `undefined`.
 - `.parameter(name, undefined)` removes a binding; `undefined` in an `execute()` parameter object is rejected.
 
 ## Limits and validation

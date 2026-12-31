@@ -1,3 +1,4 @@
+import { tracingChannel } from 'node:diagnostics_channel'
 import { runInNewContext } from 'node:vm'
 import { WireType } from '@bufbuild/protobuf/wire'
 import { abortable } from '@ydbjs/abortable'
@@ -9,6 +10,25 @@ import { expect, test } from 'vitest'
 import { resultPart, startClientServer, statusPart } from './client.fixtures.ts'
 import { QueryClient, query } from './index.ts'
 import { encodeParameters } from './parameters.ts'
+
+test('declarations derived from parameter data stay out of query text and tracing', async (tc) => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	let trace = tracingChannel('tracing:ydb:query.execute')
+	let seen: string[] = []
+	let subscriber = (event: unknown) => seen.push((event as { text: string }).text)
+	trace.start.subscribe(subscriber)
+	tc.onTestFinished(() => {
+		trace.start.unsubscribe(subscriber)
+	})
+	let statement = sql`SELECT ${{ privateField: null }} AS row`
+	await statement.signal(tc.signal)
+	expect(statement.text).toBe('SELECT $ydbjs_p0 AS row')
+	expect(seen).toEqual([statement.text])
+	expect(server.executions[0]?.query).toMatchObject({
+		value: { text: 'DECLARE $ydbjs_p0 AS Struct<privateField:Null>;\nSELECT $ydbjs_p0 AS row' },
+	})
+})
 
 test('a tagged query replays foreign-realm bytes and unknown protobuf fields unchanged', async (tc) => {
 	let attempts = 0
@@ -42,7 +62,7 @@ test('a tagged query replays foreign-realm bytes and unknown protobuf fields unc
 	expect(server.executions).toHaveLength(2)
 
 	for (let request of server.executions) {
-		let parameter = request.parameters.$p0!
+		let parameter = request.parameters.$ydbjs_p0!
 		let value = parameter.value!.value
 
 		expect(value.case === 'bytesValue' && Array.from(value.value)).toEqual([1, 2])
@@ -80,9 +100,8 @@ test('a tagged retry preserves encoded text and options when it replaces a sessi
 	let statement = sql`SELECT ${42} AS id`.pool('original').signal(tc.signal)
 
 	statement.on('retry', () => {
-		statement.parameter('p0', 99)
+		statement.parameter('ydbjs_p0', 99)
 		statement.pool('changed')
-		statement.syntax(Syntax.PG)
 	})
 
 	await statement
@@ -93,10 +112,13 @@ test('a tagged retry preserves encoded text and options when it replaces a sessi
 	for (let request of server.executions) {
 		expect(request.query).toMatchObject({
 			case: 'queryContent',
-			value: { text: 'SELECT $p0 AS id', syntax: Syntax.YQL_V1 },
+			value: { text: 'SELECT $ydbjs_p0 AS id', syntax: Syntax.YQL_V1 },
 		})
 		expect(request.poolId).toBe('original')
-		expect(request.parameters.$p0!.value!.value).toEqual({ case: 'int32Value', value: 42 })
+		expect(request.parameters.$ydbjs_p0!.value!.value).toEqual({
+			case: 'int32Value',
+			value: 42,
+		})
 	}
 })
 
@@ -121,7 +143,7 @@ test('a tagged query encodes its inputs before waiting for a session', async (tc
 	})
 
 	payload.fill(9)
-	statement.parameter('p0', Buffer.from([7]))
+	statement.parameter('ydbjs_p0', Buffer.from([7]))
 	release.resolve()
 
 	await busy
@@ -129,7 +151,7 @@ test('a tagged query encodes its inputs before waiting for a session', async (tc
 
 	expect(server.executions).toHaveLength(1)
 
-	let value = server.executions[0]!.parameters.$p0!.value!.value
+	let value = server.executions[0]!.parameters.$ydbjs_p0!.value!.value
 
 	expect(value.case === 'bytesValue' && Array.from(value.value)).toEqual([1, 2, 3])
 })

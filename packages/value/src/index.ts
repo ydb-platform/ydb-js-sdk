@@ -76,7 +76,7 @@ export type JSValue =
 	| Map<JSValue, JSValue>
 	| { [key: string]: JSValue }
 
-export { fromYdb } from './decode.js'
+export { decodeType as typeFromYdb, fromYdb } from './decode.js'
 
 function isValue(value: unknown): value is Value {
 	if (

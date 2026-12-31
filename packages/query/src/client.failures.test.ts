@@ -190,7 +190,7 @@ test('a tagged query preserves bound byte and typed parameters across retries', 
 	statement.on('retry', () => {
 		payload[0] = 9
 		id.encode().value = { case: 'int32Value', value: 9 }
-		statement.parameter('p0', new Int32(42))
+		statement.parameter('ydbjs_p0', new Int32(42))
 	})
 
 	await statement
@@ -200,15 +200,15 @@ test('a tagged query preserves bound byte and typed parameters across retries', 
 	for (let request of server.executions) {
 		expect(request.query).toMatchObject({
 			case: 'queryContent',
-			value: { text: 'SELECT $p0, $p1' },
+			value: { text: 'SELECT $ydbjs_p0, $ydbjs_p1' },
 		})
 
-		let bytes = request.parameters.$p0?.value?.value
+		let bytes = request.parameters.$ydbjs_p0?.value?.value
 
 		expect(bytes?.case === 'bytesValue' ? Array.from(bytes.value) : undefined).toEqual([
 			1, 2, 3,
 		])
-		expect(request.parameters.$p1?.value?.value).toEqual({ case: 'int32Value', value: 1 })
+		expect(request.parameters.$ydbjs_p1?.value?.value).toEqual({ case: 'int32Value', value: 1 })
 	}
 })
 

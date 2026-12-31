@@ -145,3 +145,4 @@ export function transactionOf(tx: TX): Transaction {
 }
 
 export { inQueryScope } from './ctx.js'
+export { parameterName } from './yql.js'

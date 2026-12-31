@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 
 import { linkSignals } from '@ydbjs/abortable'
-import { type QueryStats, StatsMode, Syntax } from '@ydbjs/api/query'
+import { type QueryStats, StatsMode } from '@ydbjs/api/query'
 import type { Metadata } from './wire.js'
 import type { RetryContext } from '@ydbjs/retry'
 import type { Value } from '@ydbjs/value'
@@ -64,7 +64,6 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 	#signal: AbortSignal | undefined
 	#timeout: number | undefined
 
-	#syntax: Exclude<Syntax, Syntax.UNSPECIFIED> = Syntax.YQL_V1
 	#poolId: string | undefined
 
 	#stats: QueryStats | undefined
@@ -134,7 +133,6 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 			let text = this.text
 			let options: StatementOptions = taggedOptions({
 				signal: linked.signal,
-				syntax: this.#syntax,
 				...(!transactional
 					? {
 							isolation: this.#isolation,
@@ -262,12 +260,6 @@ export class Query<T extends TaggedResultTypes = DefaultResultTypes>
 
 	get parameters(): Record<string, Value> {
 		return this.#parameters
-	}
-
-	syntax(syntax: Exclude<Syntax, Syntax.UNSPECIFIED>): Query<T> {
-		this.#syntax = syntax
-
-		return this
 	}
 
 	pool(poolId: string): Query<T> {

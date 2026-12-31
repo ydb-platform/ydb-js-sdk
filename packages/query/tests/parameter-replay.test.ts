@@ -52,7 +52,8 @@ test.for(['interpolated Value', 'named JavaScript record'])(
 		statement.signal(signal)
 		statement.on('retry', () => {
 			view.fill(8)
-			statement.parameter('p0', new Struct({ payload: new Bytes(Buffer.from([9])) }))
+			let name = binding === 'interpolated Value' ? 'ydbjs_p0' : 'p0'
+			statement.parameter(name, new Struct({ payload: new Bytes(Buffer.from([9])) }))
 		})
 
 		view[0] = 3

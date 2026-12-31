@@ -34,7 +34,8 @@ await sql`INSERT INTO users SELECT * FROM AS_TABLE(${users})`
 
 ### Именованные параметры {#examples-named-parameters}
 
-Передайте JS-значение по имени; SDK определит его тип YDB. В V7 тег `sql` больше не добавляет `DECLARE`. Если база или тип параметра требуют объявления, добавьте его в запрос.
+Передайте значение JavaScript по имени. SDK определит его тип YDB и добавит `DECLARE`, если тип содержит `Null`, `EmptyList` или `EmptyDict`.
+Если в базе отключены неявные типы параметров, объявите остальные параметры явно.
 
 ```ts
 let id = 42
@@ -137,12 +138,9 @@ await sql`SELECT COUNT(*) FROM users`.isolation('onlineReadOnly', {
 })
 ```
 
-### Syntax и pool {#examples-syntax-pool}
+### Пул ресурсов {#examples-syntax-pool}
 
 ```ts
-import { Syntax } from '@ydbjs/api/query'
-
-await sql`SELECT 1`.syntax(Syntax.YQL_V1)
 await sql`SELECT 1`.pool('analytics')
 ```
 

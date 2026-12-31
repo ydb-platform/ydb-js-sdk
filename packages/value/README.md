@@ -92,10 +92,10 @@ let nothing = new Void()
 ```
 
 EmptyList and EmptyDict are distinct protocol types; typed empty List/Dict constructors retain their element schemas instead.
-On YDB 26.3.1.20, declare the parameter type in the query for `EmptyList`, `EmptyDict`, `Null` and containers such as `List<Null>`. Its [YQL translator](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/kqp/provider/yql_kikimr_results.cpp#L268-L374) cannot infer those types from the parameter map.
+For YQL parameters whose types contain `EmptyList`, `EmptyDict` or `Null`, including `List<Null>`, `@ydbjs/query` v7 supplies declarations. The YDB 26.3.1.20 [YQL translator](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/kqp/provider/yql_kikimr_results.cpp#L268-L374) cannot infer those types from the parameter map.
 
 ```ts
-await sql`DECLARE $items AS EmptyList; SELECT $items`.parameter('items', emptyList)
+await sql`SELECT $items`.parameter('items', emptyList)
 ```
 
 ### Temporal values
@@ -316,6 +316,7 @@ let rows = new List(
 
 Struct records use `Object.create(null)` recursively, including Structs inside containers. Field names such as `__proto__` and `constructor` are ordinary own properties. Use `Object.hasOwn(record, name)` instead of calling an inherited method. JSON-typed cells still use `JSON.parse`; their object prototypes are not changed.
 
+`typeFromYdb(wireType)` reconstructs the SDK type from a protobuf schema alone.
 `fromYdb(wireValue, wireType)` reconstructs a typed Value from a protobuf value and its schema.
 It restores the supplied schema, including empty containers, absent Optionals, nested Optional presence, Tagged values and Void.
 For supported types, re-encoding produces a semantically equivalent type/value pair.
