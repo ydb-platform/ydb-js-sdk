@@ -26,7 +26,9 @@ test('declarations derived from parameter data stay out of query text and tracin
 	expect(statement.text).toBe('SELECT $ydbjs_p0 AS row')
 	expect(seen).toEqual([statement.text])
 	expect(server.executions[0]?.query).toMatchObject({
-		value: { text: 'DECLARE $ydbjs_p0 AS Struct<privateField:Null>;\nSELECT $ydbjs_p0 AS row' },
+		value: {
+			text: 'DECLARE $ydbjs_p0 AS Struct<`privateField`:Null>;\nSELECT $ydbjs_p0 AS row',
+		},
 	})
 })
 

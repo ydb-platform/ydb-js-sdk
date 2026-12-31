@@ -208,8 +208,8 @@ test('toJs with null', async (t) => {
 test('fromJs with array of objects with different fields', async (t) => {
 	let arrVal = fromJs([{ name: 'Test' }, { age: 99 }])
 
-	t.expect(typeToString(arrVal.type)).toMatchInlineSnapshot(
-		`"List<Struct<age:Optional<Int32>,name:Optional<Utf8>>>"`
+	t.expect(typeToString(arrVal.type)).toBe(
+		'List<Struct<`age`:Optional<Int32>,`name`:Optional<Utf8>>>'
 	)
 
 	t.expect(arrVal).toMatchInlineSnapshot(`

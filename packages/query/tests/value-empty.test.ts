@@ -51,6 +51,16 @@ test('session execution preserves distinct empty parameter types', async (tc) =>
 	])
 })
 
+test('generated declarations preserve reserved and escaped Struct field names', async (tc) => {
+	using driver = createDriver()
+	await using client = new QueryClient(driver)
+	let record = { optional: null, list: [], 'a\\b`c': { dict: new Map() } }
+	let result = await client.retrySession({ signal: tc.signal }, (session) =>
+		session.execute('SELECT $record AS item', { record })
+	)
+	expect(result.resultSets[0]?.rows).toEqual([{ item: record }])
+})
+
 test('transaction streams bind nested nulls alongside an explicitly typed parameter', async (tc) => {
 	using driver = createDriver()
 	await using client = new QueryClient(driver)
