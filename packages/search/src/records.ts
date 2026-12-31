@@ -14,7 +14,8 @@ import {
 	rowKey,
 } from './keys.js'
 import { type Schema, entries, keyType, options, positive } from './schema.js'
-import { checkPrimaryKey, checkVectors, describeTable } from './storage.js'
+import { checkColumns, checkPrimaryKey, checkVectors, describeTable } from './storage.js'
+import { validateDescription } from './validate.js'
 import { batch, encodeField, scalar } from './values.js'
 
 export function patchStatement(schema: Schema, id: unknown, changes: unknown) {
@@ -78,8 +79,14 @@ function replacement(schema: Schema, group: unknown, records: unknown, maxRows: 
 	return { where: join(conditions, ' AND '), rows }
 }
 
-function deleteGroup(schema: Schema, input: unknown, maxRows: number, page: boolean) {
-	let condition = filter(schema, input)
+function deleteGroup(
+	schema: Schema,
+	input: unknown,
+	maxRows: number,
+	page: boolean,
+	fields: Set<string>
+) {
+	let condition = filter(schema, input, { fields })
 	let columns = schema.columnList(schema.primaryKey)
 	let limit = new Uint64(BigInt(page ? maxRows : maxRows + 1))
 	let budget = new Uint64(BigInt(maxRows))
@@ -193,26 +200,24 @@ export function groupWrite(
 	schema: Schema,
 	...[request, kind]:
 		| [request: { filter: unknown; maxRows: number; records: unknown }, kind: 'replace']
-		| [request: { filter: unknown; maxRows: number }, kind: 'delete']
+		| [request: { filter: unknown; maxRows: number }, kind: 'delete' | 'deleteDocument']
 		| [request: { filter: unknown; limit: number }, kind: 'page']
 ) {
+	let fields = new Set<string>()
 	let write: (tx: Transaction, signal: AbortSignal) => Promise<number>
 
-	if (kind === 'page') {
-		options(request, ['filter', 'limit'], 'deletePage')
-		write = deleteGroup(schema, request.filter, positive(request.limit, 'limit', 4096), true)
-	} else {
-		options(
-			request,
-			kind === 'replace' ? ['filter', 'maxRows', 'records'] : ['filter', 'maxRows'],
-			kind + 'Where'
-		)
-
+	if (kind === 'replace') {
+		options(request, ['filter', 'maxRows', 'records'], 'replaceWhere')
 		let maxRows = positive(request.maxRows, 'maxRows', 4096)
-		write =
-			kind === 'replace'
-				? replaceGroup(schema, request.filter, request.records, maxRows)
-				: deleteGroup(schema, request.filter, maxRows, false)
+		write = replaceGroup(schema, request.filter, request.records, maxRows)
+	} else if (kind === 'page') {
+		options(request, ['filter', 'limit'], 'deletePage')
+		let limit = positive(request.limit, 'limit', 4096)
+		write = deleteGroup(schema, request.filter, limit, true, fields)
+	} else {
+		options(request, ['filter', 'maxRows'], 'deleteWhere')
+		let maxRows = positive(request.maxRows, 'maxRows', 4096)
+		write = deleteGroup(schema, request.filter, maxRows, false, fields)
 	}
 
 	return async (tx: Transaction, signal: AbortSignal) => {
@@ -224,7 +229,14 @@ export function groupWrite(
 		}
 
 		let actual = await describeTable(client, schema, signal, tx)
+		if (kind === 'deleteDocument') {
+			validateDescription(schema, actual, [])
+			return write(tx, signal)
+		}
+
 		checkPrimaryKey(schema, actual)
+		checkColumns(schema, actual, kind === 'replace' ? schema.defaults : fields)
+
 		if (kind === 'replace') {
 			checkVectors(schema, actual)
 		}

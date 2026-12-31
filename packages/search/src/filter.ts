@@ -126,14 +126,17 @@ export function keyRange(schema: Schema, input: unknown): Fragment {
 	return join(conditions, ' AND ')
 }
 
+type FilterOptions = {
+	alias?: string
+	excluded?: readonly string[]
+	mode?: 'fulltext' | 'hybrid'
+	fields?: Set<string>
+}
+
 export function filter(
 	schema: Schema,
 	expression: unknown,
-	{
-		excluded = [],
-		alias,
-		mode,
-	}: { excluded?: readonly string[]; alias?: string; mode?: 'fulltext' | 'hybrid' } = {}
+	{ excluded = [], alias, mode, fields }: FilterOptions = {}
 ): Fragment {
 	let qualifier = alias === undefined ? undefined : quote(alias)
 
@@ -181,6 +184,7 @@ export function filter(
 				}
 			}
 
+			fields?.add(name)
 			let column = schema.column(name)
 
 			return comparison(

@@ -12,7 +12,8 @@ import {
 	maxBatchBytes,
 	maxBatchRows,
 } from './budget.js'
-import { Operations, SearchCollection, type SearchRecords } from './collection.js'
+import { Operations, SearchCollection, type SearchRecords, kTableLayout } from './collection.js'
+import { groupWrite } from './records.js'
 import { object, options, positive } from './schema.js'
 import type { JsonData } from './types.js'
 import { jsonObject } from './values.js'
@@ -411,9 +412,11 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 
 			let client = this.#operations.client
 
-			if (store.model) {
-				await store.rows.validateVectors(operation)
+			if (!store.rows[kTableLayout].validated) {
+				await store.rows.validate({ indexes: [] }, operation)
+			}
 
+			if (store.model) {
 				let head = await readHeader(store.rows, document, operation)
 				if (head?.version === version) {
 					return { version, chunkCount, changed: false }
@@ -522,10 +525,15 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 		return this.#operations.run(signal, async (operation) => {
 			checkText(id, 'id')
 
-			let deleted = await this.#store.rows.deleteWhere(
+			let client = this.#operations.client
+			let schema = this.#store.rows[kTableLayout].schema
+			let remove = groupWrite(
+				client,
+				schema,
 				{ filter: { documentId: id }, maxRows: maxChunks },
-				operation
+				'deleteDocument'
 			)
+			let deleted = await client.retryTransaction({ signal: operation }, remove)
 
 			return deleted > 0
 		})

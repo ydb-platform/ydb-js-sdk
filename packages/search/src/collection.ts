@@ -211,7 +211,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 
 		let { text, params } = compileFragment(this.#schema.upsert(rows))
 
-		await this.#layout.check(operation, this.#tx)
+		await this.#layout.checkWrite(operation, this.#tx)
 
 		await this.#execute(operation, false, (executor) => {
 			return executor.execute(
@@ -262,7 +262,10 @@ class Documents<K extends KeySpec, F extends Fields> {
 
 			if (settings !== undefined && !(settings instanceof AbortSignal)) {
 				options(settings, ['filter'], 'count')
-				where = fragment` WHERE ${filter(this.#schema, settings.filter)}`
+				let fields = new Set<string>()
+				where = fragment` WHERE ${filter(this.#schema, settings.filter, { fields })}`
+
+				await this.#layout.checkKey(operation, this.#tx, fields)
 			}
 
 			let { text, params } = compileFragment(
@@ -299,7 +302,9 @@ class Documents<K extends KeySpec, F extends Fields> {
 		return this.#run(signal, async (operation) => {
 			let { text, params } = compileFragment(patchStatement(this.#schema, key, changes))
 
-			await this.#layout.checkFields(operation, Object.keys(changes), undefined, this.#tx)
+			let names = Object.keys(changes)
+
+			await this.#layout.checkFields(operation, names, { tx: this.#tx, inputs: names })
 
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
@@ -437,7 +442,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 			fragment`SELECT ${schema.columnList(names)} FROM ${schema.tableId} ${clause}`
 		)
 
-		await this.#layout.checkFields(operation, names, undefined, this.#tx)
+		await this.#layout.checkFields(operation, names, { tx: this.#tx })
 
 		return this.#execute(operation, true, async (executor) => {
 			let rows: Row<F>[] = []
@@ -566,6 +571,8 @@ export class Operations {
 	}
 }
 
+export const kTableLayout: unique symbol = Symbol('tableLayout')
+
 export class SearchCollection<
 	const K extends KeySpec,
 	const F extends Fields,
@@ -649,7 +656,7 @@ export class SearchCollection<
 				let flush = async () => {
 					let { text, params } = compileFragment(this.#schema.upsert(current.value()))
 
-					await this.#tableLayout.check(operation)
+					await this.#tableLayout.checkWrite(operation)
 
 					await this.#client.retrySession({ signal: operation }, (session) => {
 						return session.execute(text, params, { isolation: 'serializableReadWrite' })
@@ -791,11 +798,9 @@ export class SearchCollection<
 	createIndex(name: keyof I & string, signal?: AbortSignal) {
 		return this.#operations.run(signal, async (operation) => {
 			let index = this.#schema.index(name)
-			if (index.kind === 'vector') {
-				await this.#tableLayout.check(operation, undefined, [index.field])
-			} else {
-				await this.#tableLayout.checkKey(operation)
-			}
+			let fields = [...(index.prefix ?? []), index.field]
+
+			await this.#tableLayout.checkFields(operation, fields, { inputs: fields })
 
 			try {
 				await this.#ddl(this.#schema.createIndex(name), operation)
@@ -840,6 +845,10 @@ export class SearchCollection<
 		}
 
 		return filter(this.#schema, expression, { alias })
+	}
+
+	get [kTableLayout]() {
+		return this.#tableLayout
 	}
 
 	/** Local declaration. No database access. */
@@ -895,14 +904,18 @@ export class SearchCollection<
 				this.#tableLayout.remember(
 					validateDescription(this.#schema, table, names),
 					table,
-					generation
+					generation,
+					true
 				)
 			}
 		)
 	}
 
 	async #search<T>(plan: ReturnType<typeof knn>, signal: AbortSignal): Promise<T[]> {
-		await this.#tableLayout.checkFields(signal, plan.names, plan.vectorField)
+		await this.#tableLayout.checkFields(signal, plan.names, {
+			vectorField: plan.vectorField,
+			inputs: plan.predicateFields,
+		})
 
 		return this.#client.retrySession({ signal, idempotent: true }, async (session) => {
 			let result: T[] = []
