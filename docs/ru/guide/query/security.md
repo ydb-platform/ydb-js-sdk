@@ -23,7 +23,7 @@ await sql`SELECT * FROM users WHERE id = ${userId}` // безопасно
 ## Null/undefined
 
 - Для отсутствующего значения с известным типом используйте `Optional` из `@ydbjs/value/optional`, например `new Optional(null, new Int32Type())`.
-- Шаблон отклоняет обычные `null` и `undefined`; `null` в именованном параметре обозначает YDB `Null`, а не Optional с известным типом.
+- В шаблоне SDK передаёт `null` как YDB `Null` и отклоняет `undefined`.
 - `.parameter(name, undefined)` удаляет привязку; `undefined` в объекте параметров `execute()` отклоняется.
 
 ## Лимиты и валидация

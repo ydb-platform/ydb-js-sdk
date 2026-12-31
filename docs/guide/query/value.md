@@ -38,7 +38,8 @@ let age = new Optional(new Int32(42))
 await sql`SELECT ${middleName} AS middle_name, ${absentAge} AS absent_age, ${age} AS age`
 ```
 
-The tagged template rejects bare `null` and `undefined` interpolations. Named `.parameter()` bindings and plain-SQL parameter objects accept `null` as YDB `Null`, which may require an explicit `DECLARE`; it is not a typed absent Optional. Use `IS NULL` to test a nullable database column for absence rather than comparing it to an absent Optional.
+Template interpolations, named bindings and parameter objects accept JavaScript `null` as YDB `Null`. The SDK adds the YQL declaration automatically.
+Use `IS NULL` to check for a missing column value.
 
 When generating table parameters from an array of objects, every field becomes Optional and missing fields become absent values. Explicit `null` does not acquire the type of another row's field: `fromJs([{ age: null }, { age: 42 }])` rejects the incompatible types.
 

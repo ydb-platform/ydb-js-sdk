@@ -45,7 +45,7 @@ Use `sql.begin()` to group application queries and package operations in one tra
 
 ### Plain SQL and streaming for integrations
 
-V7 exports the raw `QueryClient` class from `@ydbjs/query`. Its execution entry points are `retrySession(options, callback)` and `retryTransaction(options, callback)`, or `retrySession(callback)` and `retryTransaction(callback)` with default options. The callback is always the last argument. The client also owns `close()`, `destroy()` and structured disposal. Each callback receives `(session, signal)` for one attempt. The executor accepts SQL text unchanged, a named parameter object, and statement options. Use explicit YQL `DECLARE` statements when the database does not enable implicit parameter types.
+V7 exports the raw `QueryClient` class from `@ydbjs/query`. Its execution entry points are `retrySession(options, callback)` and `retryTransaction(options, callback)`, or `retrySession(callback)` and `retryTransaction(callback)` with default options. The callback is always the last argument. The client also owns `close()`, `destroy()` and structured disposal. Each callback receives `(session, signal)` for one attempt. The executor accepts SQL text, a named parameter object, and statement options. Use explicit YQL `DECLARE` statements when the database does not enable implicit parameter types.
 
 The previous callable `QueryClient` type is named `SQLClient`. `query(driver)` and `query(client)` provide the convenient tagged API, including `sql.do()`, `sql.begin()` and `sql.transaction()`. `query(client)` shares the raw client's pool and lifecycle.
 
@@ -206,7 +206,8 @@ console.log(resultSets) // [ [ { sum: 2 } ] ]
 
 ### Parameterized Queries
 
-The SQL tag replaces interpolated values with placeholders (`$p0`, `$p1`, …) and sends each value and its YDB type in the request's parameter map. In V7, it no longer generates `DECLARE` statements. YDB 26.3.1.20 covers implicit parameter types in its [Query Service tests](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/kqp/ut/query/kqp_params_ut.cpp#L1196-L1228).
+The SQL tag replaces interpolated values with placeholders (`$ydbjs_p0`, `$ydbjs_p1`, …) and sends each value and its YDB type in the request's parameter map. Reserve `$ydbjs_pN` for generated placeholders. User-supplied names such as `$p0` keep their spelling.
+YDB 26.3.1.20 covers implicit parameter types in its [Query Service tests](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/kqp/ut/query/kqp_params_ut.cpp#L1196-L1228).
 
 ```ts
 const userId = 42n
@@ -227,7 +228,14 @@ let id = 42n
 await sql`SELECT $id AS id`.parameter('id', id)
 ```
 
-If your database has implicit parameter types disabled, add `DECLARE $id AS Int64;` before the `SELECT`. On YDB 26.3.1.20, `Null`, `EmptyList`, `EmptyDict` and containers such as `List<Null>` require a declaration. For an absent value or an empty list with a known element type, bind `Optional<T>` or `List<T>` with a concrete `T`. [Empty values](../value/README.md#empty-values)
+When preparing a YQL request, the SDK adds `DECLARE` statements for parameters whose type contains `Null`, `EmptyList` or `EmptyDict`.
+Remove manual declarations for these parameters. YDB uses the first declaration and can report duplicate declarations as warning 4536.
+This applies to template interpolations, named bindings, `execute()` and `stream()`. The tagged query's `.text` shows the template with placeholders.
+If your database disables implicit parameter types, declare the other parameters explicitly, for example `DECLARE $id AS Int64;`.
+
+JavaScript `null`, `[]` and `new Map()` bind as `Null`, `List<Null>` and `Dict<Null,Null>` respectively.
+An empty `Set` binds as an empty tuple and reads back as `[]`.
+Use `Optional<T>`, `List<T>` or `Dict<K,V>` when the query needs concrete types. [Empty values](../value/README.md#empty-values)
 
 #### Explicit parameter types
 

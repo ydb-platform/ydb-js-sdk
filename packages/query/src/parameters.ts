@@ -2,18 +2,20 @@ import { isUint8Array } from 'node:util/types'
 import { type DescMessage, ScalarType, create } from '@bufbuild/protobuf'
 import { type ReflectMessage, reflect } from '@bufbuild/protobuf/reflect'
 import { type TypedValue, TypedValueSchema, type Type as WireType } from '@ydbjs/api/value'
-import { type JSValue, type Value, fromJs } from '@ydbjs/value'
+import { type JSValue, type Value, fromJs, typeFromYdb } from '@ydbjs/value'
+import { typeToString } from '@ydbjs/value/print'
 
 export type QueryParameters = Readonly<Record<string, Value | JSValue>>
 
 /** @internal Borrow validated wire messages for immediate serialization. */
-export function encodeParameters(parameters: QueryParameters): Record<string, TypedValue> {
+export function encodeParameters(parameters: QueryParameters) {
 	if (parameters === null || typeof parameters !== 'object' || Array.isArray(parameters)) {
 		throw new TypeError('Query parameters must be a named object.')
 	}
 
 	let result: Record<string, TypedValue> = Object.create(null)
 	let validators = new Map<DescMessage, ReflectMessage>()
+	let declarations = ''
 
 	for (let [key, input] of Object.entries(parameters)) {
 		let name = key.startsWith('$') ? key : '$' + key
@@ -34,12 +36,15 @@ export function encodeParameters(parameters: QueryParameters): Record<string, Ty
 		let wire = create(TypedValueSchema, { type: value.type.encode(), value: value.encode() })
 
 		assertWireMessage(reflect(TypedValueSchema, wire), validators)
-		assertParameterType(wire.type!)
+		if (validateParameterType(wire.type!)) {
+			// Render only the validated wire schema, including for custom Values.
+			declarations += `DECLARE ${name} AS ${typeToString(typeFromYdb(wire.type!))};\n`
+		}
 
 		result[name] = wire
 	}
 
-	return result
+	return { declarations, parameters: result }
 }
 
 function assertWireMessage(
@@ -82,28 +87,35 @@ function assertWireMessage(
 	}
 }
 
-function assertParameterType(type: WireType): void {
+// YDB 26.3 cannot infer these types, even when nested in a container.
+// Check every child for unsupported types even after finding one that needs DECLARE.
+function validateParameterType(type: WireType): boolean {
+	let declare = false
 	switch (type.type.case) {
+		case 'nullType':
+		case 'emptyListType':
+		case 'emptyDictType':
+			return true
 		case 'taggedType':
 			throw new TypeError(
 				'YDB does not accept Tagged query parameters; unwrap the value and apply AsTagged in the query'
 			)
 		case 'optionalType':
 		case 'listType':
-			assertParameterType(type.type.value.item!)
-			break
-		case 'dictType':
-			assertParameterType(type.type.value.key!)
-			assertParameterType(type.type.value.payload!)
-			break
+			return validateParameterType(type.type.value.item!)
+		case 'dictType': {
+			let key = validateParameterType(type.type.value.key!)
+			let payload = validateParameterType(type.type.value.payload!)
+			return key || payload
+		}
 		case 'tupleType':
 			for (let item of type.type.value.elements) {
-				assertParameterType(item)
+				if (validateParameterType(item)) declare = true
 			}
 			break
 		case 'structType':
 			for (let item of type.type.value.members) {
-				assertParameterType(item.type!)
+				if (validateParameterType(item.type!)) declare = true
 			}
 			break
 		case 'variantType':
@@ -113,4 +125,5 @@ function assertParameterType(type: WireType): void {
 		case 'pgType':
 			throw new TypeError('PostgreSQL query parameters are not supported')
 	}
+	return declare
 }
