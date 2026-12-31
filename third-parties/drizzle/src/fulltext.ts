@@ -6,7 +6,13 @@ type Terms =
 	| { defaultOperator?: 'and'; minimumShouldMatch?: never }
 	| { defaultOperator: 'or'; minimumShouldMatch?: number | `${number}%` }
 
-export type YdbFulltextMatchOptions = Terms & { mode?: 'keywords' }
+export type YdbFulltextMatchOptions =
+	| (Terms & { mode?: 'keywords' })
+	| {
+			mode: 'keywords' | 'wildcard'
+			defaultOperator?: never
+			minimumShouldMatch?: never
+	  }
 export type YdbFulltextScoreOptions = Terms & { k1?: number; b?: number }
 
 export class SearchTerm extends Text {
@@ -55,14 +61,21 @@ function search(
 	return args
 }
 
-/** Use the named index via indexView(table, name). */
+/**
+ * Use indexView(table, name). A wildcard pattern matches the whole field using
+ * % and _. Use keywords mode on an edge n-gram index for word completion.
+ */
 export function fulltextMatch(
 	field: YdbTextColumn,
 	text: string,
 	options: YdbFulltextMatchOptions = {}
 ) {
 	let args = search(field, text, options, false)
-	if (options.mode !== undefined && options.mode !== 'keywords')
+	if (options.mode === 'wildcard') {
+		if (options.defaultOperator !== undefined)
+			throw new TypeError('defaultOperator requires keywords mode')
+		args.append(sql`, "Wildcard" AS Mode`)
+	} else if (options.mode !== undefined && options.mode !== 'keywords')
 		throw new TypeError('Unsupported full-text match mode')
 	return sql<boolean>`FulltextMatch(${args})`
 }

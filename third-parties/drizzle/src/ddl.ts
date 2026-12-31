@@ -24,6 +24,13 @@ function indexDefinition({ name, kind, columns, covering }: YdbIndex) {
 		)
 		settings.push('tokenizer=standard', 'use_filter_lowercase=' + kind.lowercase)
 		if (kind.stemming) settings.push('use_filter_snowball=true', 'language=' + kind.stemming)
+		if (kind.ngram) {
+			settings.push(
+				kind.ngram.edge ? 'use_filter_edge_ngram=true' : 'use_filter_ngram=true',
+				'filter_ngram_min_length=' + kind.ngram.minLength,
+				'filter_ngram_max_length=' + kind.ngram.maxLength
+			)
+		}
 	} else {
 		result.append(sql`USING vector_kmeans_tree`)
 		let { type, dimensions } = columns.at(-1)!.vector!

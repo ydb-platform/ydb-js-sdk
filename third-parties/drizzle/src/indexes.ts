@@ -5,17 +5,28 @@ export type YdbVectorIndexOptions = { clusters: number; levels: number } & (
 	| { similarity: 'cosine' | 'inner_product'; distance?: never }
 )
 
+export interface YdbNgramOptions {
+	minLength: number
+	maxLength: number
+	/** Index only the beginning of each token for autocomplete. */
+	edge?: boolean
+}
+
 export type YdbFulltextIndexOptions = {
 	tokenizer?: 'standard'
 	lowercase?: boolean
-	stemming?: 'english' | 'russian'
-} & ({ mode?: 'relevance'; ranking?: 'bm25' } | { mode: 'plain'; ranking?: never })
+} & ({ mode?: 'relevance'; ranking?: 'bm25' } | { mode: 'plain'; ranking?: never }) &
+	(
+		| { ngram?: never; stemming?: 'english' | 'russian' }
+		| { ngram: YdbNgramOptions; stemming?: never }
+	)
 
 type TextIndex = Readonly<{
 	mode: 'plain' | 'relevance'
 	tokenizer: 'standard'
 	lowercase: boolean
 	stemming?: 'english' | 'russian' | undefined
+	ngram?: Readonly<YdbNgramOptions> | undefined
 }>
 
 type Kind = 'sync' | 'async' | 'unique' | YdbVectorIndexOptions | TextIndex
@@ -115,7 +126,7 @@ export function fulltextIndex(name: string, options: YdbFulltextIndexOptions = {
 		stemming,
 	} = options
 	for (let key of Object.keys(options)) {
-		if (!['mode', 'ranking', 'tokenizer', 'lowercase', 'stemming'].includes(key))
+		if (!['mode', 'ranking', 'tokenizer', 'lowercase', 'stemming', 'ngram'].includes(key))
 			throw new TypeError(`Unsupported full-text index option "${key}"`)
 	}
 	if (mode !== 'plain' && mode !== 'relevance')
@@ -128,7 +139,26 @@ export function fulltextIndex(name: string, options: YdbFulltextIndexOptions = {
 		(stemming !== undefined && stemming !== 'english' && stemming !== 'russian')
 	)
 		throw new TypeError('Invalid full-text analyzer')
-	let kind = Object.freeze({ mode, tokenizer, lowercase, stemming })
+	let ngram
+	if (options.ngram !== undefined) {
+		for (let key of Object.keys(options.ngram)) {
+			if (!['minLength', 'maxLength', 'edge'].includes(key))
+				throw new TypeError(`Unsupported n-gram option "${key}"`)
+		}
+		let { minLength, maxLength, edge = false } = options.ngram
+		if (stemming !== undefined || typeof edge !== 'boolean')
+			throw new TypeError('N-grams require a boolean edge setting and cannot use stemming')
+		if (
+			!Number.isInteger(minLength) ||
+			!Number.isInteger(maxLength) ||
+			minLength < 1 ||
+			minLength > maxLength ||
+			maxLength > 20
+		)
+			throw new RangeError('Expected 1 <= minLength <= maxLength <= 20 for n-grams')
+		ngram = Object.freeze({ minLength, maxLength, edge })
+	}
+	let kind = Object.freeze({ mode, tokenizer, lowercase, stemming, ngram })
 	return {
 		on(...columns: [...YdbColumn[], YdbTextColumn]) {
 			return new YdbIndex(name, kind, columns)
