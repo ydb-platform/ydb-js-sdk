@@ -93,7 +93,7 @@ test('prints Tuple type', (t) => {
 
 test('prints Struct type', (t) => {
 	let simpleStruct = new StructType(['id', 'name'], [new Int32Type(), new BytesType()])
-	t.expect(typeToString(simpleStruct)).eq('Struct<id:Int32,name:String>')
+	t.expect(typeToString(simpleStruct)).eq('Struct<`id`:Int32,`name`:String>')
 
 	let nestedStruct = new StructType(
 		['person', 'scores'],
@@ -102,8 +102,8 @@ test('prints Struct type', (t) => {
 			new ListType(new DoubleType()),
 		]
 	)
-	t.expect(typeToString(nestedStruct)).toMatchInlineSnapshot(
-		`"Struct<person:Struct<age:Int32,name:String>,scores:List<Double>>"`
+	t.expect(typeToString(nestedStruct)).eq(
+		'Struct<`person`:Struct<`age`:Int32,`name`:String>,`scores`:List<Double>>'
 	)
 })
 

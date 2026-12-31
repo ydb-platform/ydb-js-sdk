@@ -83,9 +83,7 @@ function primitiveTypeToString(pTypeId: PrimitiveTypeId) {
 }
 
 function memberName(name: string): string {
-	return /^[A-Za-z_][A-Za-z_0-9]*$/.test(name)
-		? name
-		: '`' + name.replaceAll('\\', '\\\\').replaceAll('`', '``') + '`'
+	return '`' + name.replaceAll('\\', '\\\\').replaceAll('`', '``') + '`'
 }
 
 export function typeToString(type: Type): string {
