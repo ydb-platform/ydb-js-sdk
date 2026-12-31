@@ -11,6 +11,7 @@ import {
 	isTableAlias,
 	sql,
 } from 'drizzle-orm'
+import { type Casing, getCasingFn } from 'drizzle-orm/casing'
 import type { BuilderConfig, YdbColumn } from './columns.js'
 import { YdbIndex, checkIndexName } from './indexes.js'
 
@@ -74,8 +75,12 @@ export function getTableConfig(table: YdbTable) {
 	}
 }
 
-// Drizzle's public getTableColumns() and defineRelations() read this symbol, omitted from its declarations.
-let tableColumns = (Table as typeof Table & { Symbol: { Columns: symbol } }).Symbol.Columns
+// Drizzle uses these symbols for getTableColumns(), relations and the original table name.
+let symbols = (Table as typeof Table & { Symbol: { Columns: symbol; BaseName: symbol } }).Symbol
+
+export function tableSourceName(table: YdbTable): string {
+	return isTableAlias(table) ? getTableName(table) : Reflect.get(table, symbols.BaseName)
+}
 
 interface Builder {
 	readonly _: BuilderConfig
@@ -97,14 +102,51 @@ type YdbColumns<
 	>
 }
 
-export function ydbTable<
+type Extra<Fields extends Record<string, Builder>, Keys extends keyof Fields> = (
+	columns: KeyFields<Fields>
+) => readonly (YdbPrimaryKey<KeyColumn<Keys>> | YdbIndex)[]
+
+export interface YdbTableFn {
+	<
+		Name extends string,
+		Fields extends Record<string, Builder>,
+		Keys extends keyof Fields = never,
+	>(
+		name: Name,
+		fields: Fields,
+		extra?: Extra<Fields, Keys>
+	): ReturnType<typeof buildTable<Name, Fields, Keys>>
+}
+
+/** Customize physical table names and the spelling of columns without an explicit name. */
+export function ydbTableCreator(
+	customizeName: (name: string) => string,
+	casing?: Casing
+): YdbTableFn {
+	if (typeof customizeName !== 'function') throw new TypeError('Expected a table naming function')
+	if (casing !== undefined && casing !== 'snake_case' && casing !== 'camelCase')
+		throw new TypeError('Expected snake_case or camelCase')
+	let columnName = getCasingFn(casing)
+	return (name, fields, extra) => buildTable(name, customizeName(name), columnName, fields, extra)
+}
+
+function identity(name: string) {
+	return name
+}
+export let ydbTable = ydbTableCreator(identity)
+export let snakeCase = { table: ydbTableCreator(identity, 'snake_case') }
+export let camelCase = { table: ydbTableCreator(identity, 'camelCase') }
+
+function buildTable<
 	Name extends string,
 	Fields extends Record<string, Builder>,
 	Keys extends keyof Fields = never,
 >(
 	name: Name,
+	physicalName: string,
+	columnName: (name: string) => string,
 	fields: Fields,
-	extra?: (columns: KeyFields<Fields>) => readonly (YdbPrimaryKey<KeyColumn<Keys>> | YdbIndex)[]
+	extra?: Extra<Fields, Keys>
 ) {
 	type Config = {
 		name: Name
@@ -113,12 +155,15 @@ export function ydbTable<
 		dialect: 'ydb'
 		isAlias: false
 	}
-	let table = new YdbTable<Config>(name, undefined, name)
+	if (typeof physicalName !== 'string' || !physicalName)
+		throw new TypeError('Expected a non-empty table name')
+	let table = new YdbTable<Config>(physicalName, undefined, name)
 	let columns: Record<string, YdbColumn> = Object.create(null)
 	let names = new Set<string>()
 	let inline: YdbColumn[] = []
 	for (let [key, builder] of Object.entries(fields)) {
-		let field = builder.build(table, key)
+		let field = builder.build(table, columnName(key))
+		if (!field.name) throw new Error(`Provide an explicit name for column "${key}"`)
 		if (names.has(field.name))
 			throw new Error(`Duplicate column "${field.name}" in table "${name}"`)
 		names.add(field.name)
@@ -126,7 +171,7 @@ export function ydbTable<
 		columns[key] = field
 		Object.defineProperty(table, key, { value: field, enumerable: true, configurable: true })
 	}
-	Object.defineProperty(table, tableColumns, { value: columns })
+	Object.defineProperty(table, symbols.Columns, { value: columns })
 	let key = inline.length ? new YdbPrimaryKey(inline) : undefined
 	if (extra) {
 		let configs = extra(columns as KeyFields<Fields>)

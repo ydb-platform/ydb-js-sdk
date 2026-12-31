@@ -29,7 +29,6 @@ import {
 	decoder,
 	relation,
 	sameStorage,
-	sourceName,
 	sourceSQL,
 } from './sources.js'
 import type { ExecuteOptions, Session } from './session.js'
@@ -468,7 +467,8 @@ function updateFrom(
 ) {
 	let key = getTableConfig(table).primaryKeys[0]
 	if (!key) throw new Error('UPDATE FROM requires a declared primary key')
-	if (sourceName(relation(source)) === getTableName(table))
+	let from = relation(source)
+	if ((from instanceof YdbSubquery ? from._.alias : getTableName(from)) === getTableName(table))
 		throw new Error('Use an alias for a self-join in UPDATE FROM')
 	let keys = key.columns
 	let output = keys.map(

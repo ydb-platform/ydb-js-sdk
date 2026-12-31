@@ -10,12 +10,17 @@ import {
 	aliasedTableSQL,
 	entityKind,
 	getTableColumns,
-	getTableName,
 	isTableAlias,
 	sql,
 } from 'drizzle-orm'
 import { YdbColumn, columnConfig } from './columns.js'
-import { YdbIndexView, YdbTable, type YdbTableWithColumns, checkTable } from './table.js'
+import {
+	YdbIndexView,
+	YdbTable,
+	type YdbTableWithColumns,
+	checkTable,
+	tableSourceName,
+} from './table.js'
 
 type AliasedTable<T extends YdbTable, Name extends string> = YdbTableWithColumns<{
 	name: Name
@@ -72,7 +77,7 @@ export type Relation = YdbTable | YdbSubquery
 export type Source = Relation | YdbIndexView
 
 export function sourceName(source: Relation) {
-	return source instanceof YdbSubquery ? source._.alias : getTableName(source)
+	return source instanceof YdbSubquery ? source._.alias : tableSourceName(source)
 }
 
 export function sourceFields(source: Relation) {

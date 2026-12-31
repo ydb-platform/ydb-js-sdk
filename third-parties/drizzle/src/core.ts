@@ -3,8 +3,12 @@ export {
 	YdbIndexView,
 	indexView,
 	type YdbTableWithColumns,
+	type YdbTableFn,
 	type YdbPrimaryKey,
 	getTableConfig,
+	ydbTableCreator,
+	snakeCase,
+	camelCase,
 	primaryKey,
 	ydbTable,
 } from './table.js'
