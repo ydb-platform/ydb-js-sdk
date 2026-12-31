@@ -37,4 +37,9 @@ test('casing rejects ambiguous column names before constructing queries', () => 
 		/Duplicate column/u
 	)
 	expect(() => ydbTableCreator((name) => name, 'unsupported' as never)).toThrow(/snake_case/u)
+	let unnamed = ydbTableCreator(() => '')
+	expect(() => unnamed('users', { id: int32() })).toThrow(/non-empty table name/u)
+	expect(() => snakeCase.table('users', { '': text() })).toThrow(/explicit name/u)
+	// @ts-expect-error A JavaScript caller may provide a prefix instead of a function.
+	expect(() => ydbTableCreator('app_')).toThrow(/naming function/u)
 })
