@@ -4,7 +4,8 @@ import { abortable, linkSignals } from '@ydbjs/abortable'
 import type { QueryClient } from '@ydbjs/query'
 import { inQueryScope } from '@ydbjs/query/interop'
 import { type JsonData, type Metric, type Mmr, SearchCollection, jsonFilter } from '@ydbjs/search'
-import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
+import { OptionalType } from '@ydbjs/value/optional'
+import { Json, JsonType, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import {
@@ -177,31 +178,43 @@ export function metadataFilter(filter: YDBFilter | undefined) {
 	return { filter: { metadata: jsonFilter(metadata) } }
 }
 
-function toDocument(hit: { key: string; fields: { document: string; metadata: JsonData } }) {
+function toDocument(hit: { key: string; fields: { document: string; metadata: JsonData | Json } }) {
 	let {
 		key: id,
-		fields: { document: pageContent, metadata },
+		fields: { document: pageContent, metadata: stored },
 	} = hit
+
+	// Search returns SQL NULL as null and a present JSON null as a Json wrapper.
+	let metadata = stored instanceof Json || stored === null ? {} : stored
 
 	if (
 		typeof id !== 'string' ||
 		!id ||
 		typeof pageContent !== 'string' ||
-		(metadata !== null && (typeof metadata !== 'object' || Array.isArray(metadata)))
+		typeof metadata !== 'object' ||
+		Array.isArray(metadata)
 	) {
 		throw new YDBVectorStoreOperationError('Invalid LangChain document in YDB.')
 	}
 
-	return new Document({ id, pageContent, metadata: metadata ?? {} })
+	return new Document({ id, pageContent, metadata })
 }
 
-function textDefinition(config: Layout) {
+// Reads accept nullable legacy metadata. A writer must never create a nullable column
+// or send an Optional<Json> parameter to a required one.
+type Access = 'read' | 'write'
+
+function textDefinition(config: Layout, access: Access) {
 	let { id, document, metadata } = config.columnMap
 
 	return {
 		table: config.table,
 		primaryKey: ['id'],
-		fields: { id: new Utf8Type(), document: new Utf8Type(), metadata: new JsonType() },
+		fields: {
+			id: new Utf8Type(),
+			document: new Utf8Type(),
+			metadata: access === 'read' ? new OptionalType(new JsonType()) : new JsonType(),
+		},
 		columns: { id, document, metadata },
 		indexes: {
 			lexical: { kind: 'fulltext', field: 'document', name: config.fullTextIndexName },
@@ -210,11 +223,11 @@ function textDefinition(config: Layout) {
 }
 
 function textRows(client: QueryClient, config: Layout) {
-	return new SearchCollection(client, textDefinition(config))
+	return new SearchCollection(client, textDefinition(config, 'read'))
 }
 
-function vectorRows(client: QueryClient, config: Layout, dimensions: number) {
-	let text = textDefinition(config)
+function vectorRows(client: QueryClient, config: Layout, dimensions: number, access: Access) {
+	let text = textDefinition(config, access)
 
 	return new SearchCollection(client, {
 		...text,
@@ -245,7 +258,7 @@ export class DocumentSearch implements AsyncDisposable {
 	#client: QueryClient
 	#layout: Layout
 	#text: ReturnType<typeof textRows> | undefined
-	#vectors: ReturnType<typeof vectorRows> | undefined
+	#vectors: Partial<Record<Access, ReturnType<typeof vectorRows>>> = {}
 
 	constructor(client: QueryClient, config: Layout) {
 		this.#client = client
@@ -256,8 +269,9 @@ export class DocumentSearch implements AsyncDisposable {
 		this.#text?.[Symbol.dispose]()
 		this.#text = undefined
 
-		this.#vectors?.[Symbol.dispose]()
-		this.#vectors = undefined
+		this.#vectors.read?.[Symbol.dispose]()
+		this.#vectors.write?.[Symbol.dispose]()
+		this.#vectors = {}
 	}
 
 	get text() {
@@ -269,13 +283,14 @@ export class DocumentSearch implements AsyncDisposable {
 
 		return (
 			this.#layout.indexVectorDimension ??
-			this.#vectors?.definition.fields.embedding.dimensions
+			this.#vectors.write?.definition.fields.embedding.dimensions ??
+			this.#vectors.read?.definition.fields.embedding.dimensions
 		)
 	}
 
-	vectors(dimensions: number, afterDrop = false) {
+	vectors(dimensions: number, access: Access, afterDrop = false) {
 		// A batch queued behind DROP must capture its values against the next table.
-		let rows = afterDrop ? undefined : this.#vectors
+		let rows = afterDrop ? undefined : this.#vectors[access]
 		let expected = this.vectorDimensions(afterDrop)
 
 		if (expected !== undefined && expected !== dimensions) {
@@ -284,17 +299,20 @@ export class DocumentSearch implements AsyncDisposable {
 			)
 		}
 
-		return rows ?? vectorRows(this.#client, this.#layout, dimensions)
+		return rows ?? vectorRows(this.#client, this.#layout, dimensions, access)
 	}
 
 	async validate(rows: ReturnType<typeof vectorRows>, signal?: AbortSignal) {
-		if (rows === this.#vectors) {
+		let access: Access =
+			rows.definition.fields.metadata instanceof OptionalType ? 'read' : 'write'
+		let vectors = this.#vectors
+		if (rows === vectors[access]) {
 			return
 		}
 
 		// A local query vector or a failed batch cannot establish the table's dimensions.
 		if (await rows.validateVectors(signal)) {
-			this.#vectors ??= rows
+			vectors[access] ??= rows
 		}
 	}
 
@@ -306,7 +324,7 @@ export class DocumentSearch implements AsyncDisposable {
 		signal?: AbortSignal,
 		mmr?: Mmr
 	) {
-		let rows = this.vectors(vector.dimension)
+		let rows = this.vectors(vector.dimension, 'read')
 		await this.validate(rows, signal)
 
 		let request = { vector, limit, fields, ...(mmr && { mmr }) }
@@ -390,7 +408,7 @@ export class DocumentSearch implements AsyncDisposable {
 		let vector = new Float32Vector(coordinates)
 
 		if (mode === 'hybrid') {
-			let rows = this.vectors(vector.dimension)
+			let rows = this.vectors(vector.dimension, 'read')
 			await this.validate(rows, operation)
 
 			let hits = await rows.hybrid(
@@ -414,6 +432,7 @@ export class DocumentSearch implements AsyncDisposable {
 
 	async [Symbol.asyncDispose]() {
 		await this.#text?.[Symbol.asyncDispose]()
-		await this.#vectors?.[Symbol.asyncDispose]()
+		await this.#vectors.read?.[Symbol.asyncDispose]()
+		await this.#vectors.write?.[Symbol.asyncDispose]()
 	}
 }

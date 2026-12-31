@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { Document } from '@langchain/core/documents'
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
+import { SearchCollection } from '@ydbjs/search'
+import { Json, Utf8Type } from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
 import { expect, inject, test, vi } from 'vitest'
 
 import { YDBRetriever, YDBVectorStore } from '../src/index.ts'
@@ -158,6 +161,113 @@ test('an external nullable table supports mapped columns without asserting a mod
 		expect(await sql`SELECT key_id FROM ${name}`.signal(signal)).toEqual([[{ key_id: 'a' }]])
 	} finally {
 		await sql`DROP TABLE IF EXISTS ${name}`.signal(AbortSignal.timeout(15_000))
+	}
+})
+
+test('LangChain reads SQL NULL and JSON null metadata as empty objects without changing the table', async ({
+	signal,
+}) => {
+	using driver = new Driver(inject('connectionString'))
+	await using sql = query(driver)
+
+	let table = tableName()
+	let name = sql.identifier(table)
+	let columnMap = { metadata: 'attrs' }
+	let embeddings = {
+		embedQuery: async () => [1, 0],
+		embedDocuments: async () => [[1, 0]],
+	}
+
+	await sql`CREATE TABLE ${name} (
+		id Utf8, document Utf8, attrs Json, embedding String, PRIMARY KEY (id)
+	)`.signal(signal)
+
+	try {
+		await sql`UPSERT INTO ${name} (id, document, attrs, embedding) VALUES
+			('sql', 'backup', NULL, ${new Float32Vector([1, 0])}),
+			('json', 'backup', ${new Json('null')}, ${new Float32Vector([1, 1])}),
+			('object', 'backup', ${new Json('{"nested":null}')}, ${new Float32Vector([0, 1])})
+		`.signal(signal)
+
+		let source = { sql, table, columnMap }
+		await using store = YDBVectorStore.fromExistingTable(embeddings, source)
+
+		function expectMetadata(results: Document[]) {
+			expect(results).toHaveLength(3)
+			expect(Object.fromEntries(results.map((doc) => [doc.id, doc.metadata]))).toEqual({
+				sql: {},
+				json: {},
+				object: { nested: null },
+			})
+		}
+
+		expectMetadata(await store.similaritySearch('backup', 3))
+
+		let mmr = store.asRetriever({ searchType: 'mmr', k: 3, searchKwargs: { fetchK: 3 } })
+		expectMetadata(await mmr.invoke('backup', { signal }))
+
+		if (process.env.YDB_SEARCH_HYBRID === '1') {
+			await store.createFullTextIndex({ signal })
+
+			await using reader = new YDBRetriever({ ...source, mode: 'fulltext', k: 3 })
+			expectMetadata(await reader.invoke('backup', { signal }))
+
+			await using indexed = YDBVectorStore.fromExistingTable(embeddings, {
+				...source,
+				indexEnabled: true,
+				indexVectorDimension: 2,
+				indexConfigLevels: 1,
+				indexConfigClusters: 2,
+				indexTreeSearchTopSize: 2,
+			})
+
+			await indexed.createVectorIndex({ signal })
+			expectMetadata(await indexed.asRetriever({ k: 3 }).invoke('backup', { signal }))
+
+			let hybrid = indexed.asRetriever({ searchType: 'hybrid', k: 3 })
+			expectMetadata(await hybrid.invoke('backup', { signal }))
+		}
+
+		let [missing] = await sql`SELECT id FROM ${name} WHERE attrs IS NULL`.signal(signal)
+		expect(missing).toEqual([{ id: 'sql' }])
+
+		await sql`UPDATE ${name} SET attrs = ${new Json('[]')} WHERE id = 'sql'`.signal(signal)
+		await expect(store.similaritySearch('backup', 3)).rejects.toThrow(
+			/invalid LangChain document/i
+		)
+	} finally {
+		await sql`DROP TABLE IF EXISTS ${name}`.signal(AbortSignal.timeout(15_000))
+	}
+})
+
+test('stores provision required JSON metadata after a read and a drop', async ({ signal }) => {
+	using driver = new Driver(inject('connectionString'))
+	await using sql = query(driver)
+
+	let table = tableName()
+	let embeddings = {
+		embedQuery: async () => [1, 0],
+		embedDocuments: async () => [[1, 0]],
+	}
+	await using store = new YDBVectorStore(embeddings, { sql, table })
+	await using rows = new SearchCollection(sql, {
+		table,
+		primaryKey: ['id'],
+		fields: { id: new Utf8Type() },
+	})
+
+	try {
+		let doc = { id: 'one', pageContent: 'backup', metadata: {} }
+		await store.addDocuments([doc], { signal })
+		expect(await store.similaritySearch('backup', 1)).toMatchObject([doc])
+
+		await store.drop({ signal })
+		await store.addDocuments([doc], { signal })
+		let { columns } = await rows.describe(signal)
+		expect(columns).toContainEqual({ name: 'metadata', type: 'Json', nullable: false })
+		expect(await store.similaritySearch('backup', 1)).toMatchObject([doc])
+	} finally {
+		await store.drop({ signal: AbortSignal.timeout(15_000) })
 	}
 })
 
