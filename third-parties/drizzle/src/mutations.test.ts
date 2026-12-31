@@ -199,3 +199,29 @@ test('INSERT SELECT validates the projected shape and never runs local defaults'
 	expect(() => insert(session, users, 'insert').select({})).toThrow(/YDB SELECT/u)
 	expect(session.all).not.toHaveBeenCalled()
 })
+
+test('UPDATE FROM rejects unknown sources, missing keys and ambiguous self joins', () => {
+	let posts = ydbTable('posts', { id: uint64().primaryKey(), title: text() })
+	let matches = eq(users.id, posts.id)
+	let keyless = ydbTable('data', { name: text() })
+	expect(() =>
+		update(session, keyless)
+			.set({ name: users.name })
+			.from(users)
+			.where(sql`true`)
+	).toThrow(/primary key/u)
+	expect(() =>
+		update(session, users)
+			.set({ name: posts.title })
+			.where(sql`true`)
+	).toThrow(/FROM source/u)
+	expect(() =>
+		update(session, users)
+			.set({ name: users.name })
+			.from(users)
+			.where(sql`true`)
+	).toThrow(/alias/u)
+	expect(() => update(session, users).set({ name: posts.id }).from(posts).where(matches)).toThrow(
+		/storage/u
+	)
+})

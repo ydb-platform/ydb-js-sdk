@@ -9,12 +9,23 @@ import {
 	entityKind,
 	getColumnTable,
 	getTableColumns,
+	getTableName,
 	sql,
 } from 'drizzle-orm'
-import { YdbColumn, type YdbTable } from './core.js'
+import { YdbColumn, type YdbTable, getTableConfig } from './core.js'
 import { checkPredicate, checkTable, compile } from './dialect.js'
 import { type Operand, YdbSelect, withQueries } from './select.js'
-import { type YdbCTE, YdbSubquery, bindCTEs, decoder, sameStorage, sourceSQL } from './sources.js'
+import {
+	type Source,
+	type YdbCTE,
+	YdbSubquery,
+	bindCTEs,
+	decoder,
+	relation,
+	sameStorage,
+	sourceName,
+	sourceSQL,
+} from './sources.js'
 import type { ExecuteOptions, Session } from './session.js'
 
 type Writer = Pick<Session, 'run' | 'execute'>
@@ -65,10 +76,14 @@ export interface InsertBuilder<T extends YdbTable, M extends InsertMode> {
 	): Mutation<T>
 }
 
+type UpdateColumn<C extends YdbColumn> = YdbColumn & {
+	readonly _: { data: C['_']['data'] } & (C['_']['notNull'] extends true ? { notNull: true } : {})
+}
+
 export type UpdateSet<T extends YdbTable> = {
 	[K in keyof T['_']['columns']]?: T['_']['columns'][K]['_']['isPrimaryKey'] extends true
 		? never
-		: GetColumnData<T['_']['columns'][K]> | SQL | undefined
+		: GetColumnData<T['_']['columns'][K]> | UpdateColumn<T['_']['columns'][K]> | SQL | undefined
 }
 
 type ReturnedFields<T extends YdbTable> = Record<
@@ -360,8 +375,8 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 function filtered<T extends YdbTable>(
 	session: Writer,
 	table: T,
-	query: SQL,
-	ctes: readonly YdbCTE[]
+	ctes: readonly YdbCTE[],
+	statement: (condition: SQL, required: YdbCTE[]) => SQL
 ) {
 	return {
 		// Awaiting a builder without a predicate must not silently succeed.
@@ -372,9 +387,36 @@ function filtered<T extends YdbTable>(
 			if (!(condition instanceof SQL))
 				throw new TypeError('Expected a SQL condition in where()')
 			checkPredicate(condition)
-			return new Mutation(session, table, bindWrite(sql`${query} WHERE ${condition}`, ctes))
+			let required: YdbCTE[] = []
+			let query = statement(condition, required)
+			return new Mutation(session, table, bindWrite(query, ctes, required))
 		},
 	}
+}
+
+function updateFrom(
+	table: YdbTable,
+	columns: YdbColumn[],
+	values: SQL[],
+	source: Source,
+	condition: SQL,
+	required: YdbCTE[]
+) {
+	let key = getTableConfig(table).primaryKeys[0]
+	if (!key) throw new Error('UPDATE FROM requires a declared primary key')
+	if (sourceName(relation(source)) === getTableName(table))
+		throw new Error('Use an alias for a self-join in UPDATE FROM')
+	let keys = key.columns
+	let output = keys.map(
+		(field, i) => sql`s.${sql.identifier('k' + i)} AS ${sql.identifier(field.name)}`
+	)
+	for (let [i, field] of columns.entries())
+		output.push(sql`s.v.${sql.raw(String(i))} AS ${sql.identifier(field.name)}`)
+	let groups = keys.map((field, i) => sql`${field} AS ${sql.identifier('k' + i)}`)
+	// YDB may pick one of several inputs per key. Fail the statement before any update can commit.
+	let tuple = sql`Ensure(Unwrap(SOME(AsTuple(${sql.join(values, sql`, `)}))), COUNT(*) = 1ul, 'Multiple source rows for one UPDATE key')`
+	let matched = sql`SELECT ${sql.join(groups, sql`, `)}, ${tuple} AS v FROM ${table} INNER JOIN ${sourceSQL(source, required)} ON ${condition} GROUP BY ${sql.join([...keys], sql`, `)}`
+	return sql`UPDATE ${table} ON SELECT ${sql.join(output, sql`, `)} FROM (${matched}) AS s`
 }
 
 export function update<T extends YdbTable>(
@@ -385,16 +427,39 @@ export function update<T extends YdbTable>(
 	return {
 		set(values: UpdateSet<T>) {
 			let { columns, cells } = collect(table, [values], 'update')
-			let assignments = columns.map(
-				(column, index) =>
-					sql`${sql.identifier(column.name)} = ${sql.param(cells[index], column)}`
-			)
-			return filtered(
-				session,
-				table,
-				sql`UPDATE ${table} SET ${sql.join(assignments, sql`, `)}`,
-				ctes
-			)
+			function assignments(source?: Source) {
+				return columns.map((target, i) => {
+					let value = cells[i]
+					if (value instanceof SQL) return value
+					if (!(value instanceof YdbColumn)) return sql`${sql.param(value, target)}`
+					let owner = getColumnTable(value)
+					if (
+						value.isAlias ||
+						(owner !== table && (!source || owner !== relation(source)))
+					)
+						throw new Error(
+							`Column "${value.name}" must belong to the update target or FROM source`
+						)
+					if (value.columnType !== 'YdbExpression' && !sameStorage(value, target))
+						throw new TypeError(`Incompatible YDB storage type for "${target.name}"`)
+					return sql`${value}`
+				})
+			}
+			return {
+				...filtered(session, table, ctes, (condition) => {
+					let fields = assignments().map(
+						(value, i) => sql`${sql.identifier(columns[i]!.name)} = ${value}`
+					)
+					return sql`UPDATE ${table} SET ${sql.join(fields, sql`, `)} WHERE ${condition}`
+				}),
+				/** WHERE is the YQL equijoin condition. Each target key must match at most one source row. */
+				from(source: Source) {
+					relation(source)
+					return filtered(session, table, ctes, (condition, required) =>
+						updateFrom(table, columns, assignments(source), source, condition, required)
+					)
+				},
+			}
 		},
 	}
 }
@@ -405,5 +470,10 @@ export function remove<T extends YdbTable>(
 	ctes: readonly YdbCTE[] = []
 ) {
 	checkTable(table)
-	return filtered(session, table, sql`DELETE FROM ${table}`, ctes)
+	return filtered(
+		session,
+		table,
+		ctes,
+		(condition) => sql`DELETE FROM ${table} WHERE ${condition}`
+	)
 }
