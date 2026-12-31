@@ -150,6 +150,7 @@ function storage(column: YdbColumn) {
 export function sameStorage(left: YdbColumn, right: YdbColumn) {
 	return (
 		storage(left) === storage(right) &&
+		left.customCodec === right.customCodec &&
 		left.vector?.type === right.vector?.type &&
 		left.vector?.dimensions === right.vector?.dimensions
 	)
@@ -192,6 +193,8 @@ export function derived<Name extends string, Row, With extends boolean>(
 		let column = new YdbColumn(source as unknown as Table, { ...config, notNull })
 		if (origin instanceof YdbColumn) {
 			if (origin.vector) Object.defineProperty(column, 'vector', { value: origin.vector })
+			if (origin.customCodec)
+				Object.defineProperty(column, 'customCodec', { value: origin.customCodec })
 			column.mapToDriverValue = origin.mapToDriverValue
 			column.mapFromDriverValue = origin.mapFromDriverValue
 		} else {
