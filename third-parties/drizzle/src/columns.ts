@@ -64,6 +64,13 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 		return [{ ...this.#config, ...patch }, this.#encode, this.#decode] as const
 	}
 
+	/** Override the application type only. The column keeps its original codec and runtime checks. */
+	$type<Data>() {
+		return this as unknown as YdbColumnBuilder<
+			ColumnBuilderBaseConfig<ColumnType> & Omit<T, 'data'> & { data: Data }
+		>
+	}
+
 	notNull() {
 		return new YdbColumnBuilder<T & { notNull: true }>(...this.#options({ notNull: true }))
 	}
