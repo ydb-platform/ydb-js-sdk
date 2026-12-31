@@ -9,7 +9,7 @@ type Terms =
 export type YdbFulltextMatchOptions =
 	| (Terms & { mode?: 'keywords' })
 	| {
-			mode: 'keywords' | 'wildcard'
+			mode: 'wildcard'
 			defaultOperator?: never
 			minimumShouldMatch?: never
 	  }

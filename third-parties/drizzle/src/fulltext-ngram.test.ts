@@ -31,4 +31,16 @@ test('wildcards stay inside one bound query parameter', () => {
 	expect(query.sql).toContain('"Wildcard" AS Mode')
 	expect(query.sql).not.toContain(pattern)
 	expect(query.params).toMatchObject([{ value: pattern }])
+	expect(compile(fulltextMatch(docs.body, pattern, { mode: 'keywords' })).sql).not.toContain(
+		'Wildcard'
+	)
+})
+
+test('unsupported index options and mixed keyword and wildcard settings fail early', () => {
+	let docs = ydbTable('docs', { body: text() })
+	let ngram = { minLength: 2, maxLength: 5, prefix: true }
+	expect(() => fulltextIndex('ft', { ngram })).toThrow(/Unsupported n-gram option/u)
+	let mode = { mode: 'wildcard', defaultOperator: 'or' } as const
+	// @ts-expect-error A pattern is a single expression and has no keyword operator.
+	expect(() => fulltextMatch(docs.body, 'term%', mode)).toThrow(/keywords/u)
 })
