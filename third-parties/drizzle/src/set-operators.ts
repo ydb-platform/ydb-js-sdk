@@ -3,18 +3,29 @@ import { YdbColumn } from './columns.js'
 import { ListDecoder } from './list-decoder.js'
 import { type ProjectedField, decoder, sameStorage } from './sources.js'
 
-function compatible(
-	left: DriverValueDecoder<unknown, unknown>,
-	right: DriverValueDecoder<unknown, unknown>
-): boolean {
+type Decoder = DriverValueDecoder<unknown, unknown>
+
+// Drizzle wraps each mapWith(fn) in a fresh object. Other decoders can depend on their receiver.
+function functionWrapper(codec: Decoder) {
+	return (
+		Object.getPrototypeOf(codec) === Object.prototype &&
+		Object.hasOwn(codec, 'mapFromDriverValue') &&
+		Reflect.ownKeys(codec).length === 1
+	)
+}
+
+function compatible(left: Decoder, right: Decoder): boolean {
+	if (left === right) return true
 	if (left instanceof ListDecoder)
 		return right instanceof ListDecoder && left.compatible(right, compatible)
 	if (right instanceof ListDecoder) return false
 
 	if (!(left instanceof YdbColumn && right instanceof YdbColumn)) {
+		if (isNoop(left.mapFromDriverValue) && isNoop(right.mapFromDriverValue)) return true
 		return (
-			left.mapFromDriverValue === right.mapFromDriverValue ||
-			Boolean(isNoop(left.mapFromDriverValue) && isNoop(right.mapFromDriverValue))
+			left.mapFromDriverValue === right.mapFromDriverValue &&
+			functionWrapper(left) &&
+			functionWrapper(right)
 		)
 	}
 	return (

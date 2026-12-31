@@ -168,11 +168,17 @@ export interface ProjectedField {
 	notNull: boolean
 }
 
-export function decoder(field: ProjectedField['field']): DriverValueDecoder<unknown, unknown> {
-	if (field instanceof YdbColumn) return field
-	// SQL.mapWith stores its decoder on the expression, omitted from Drizzle's declarations.
+type Decoder = DriverValueDecoder<unknown, unknown>
+let expressionDecoder = Symbol('expressionDecoder')
+
+export function decoder(field: ProjectedField['field']): Decoder {
 	let expression = field instanceof SQL.Aliased ? field.sql : field
-	return (expression as SQL & { decoder: DriverValueDecoder<unknown, unknown> }).decoder
+	// SQL.mapWith stores its decoder on the expression, omitted from Drizzle's declarations.
+	let origin =
+		expression instanceof YdbColumn
+			? expression
+			: (expression as SQL & { decoder: Decoder }).decoder
+	return (origin as Decoder & { [expressionDecoder]?: Decoder })[expressionDecoder] ?? origin
 }
 
 export function derived<Name extends string, Row, With extends boolean>(
@@ -203,6 +209,8 @@ export function derived<Name extends string, Row, With extends boolean>(
 			column.mapToDriverValue = origin.mapToDriverValue
 			column.mapFromDriverValue = origin.mapFromDriverValue
 		} else {
+			// UNION must compare the original decoder even after repeated projections.
+			Object.defineProperty(column, expressionDecoder, { value: origin })
 			column.mapFromDriverValue = (value) => origin.mapFromDriverValue(value)
 		}
 		columns[key] = column
