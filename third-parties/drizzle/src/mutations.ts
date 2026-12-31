@@ -430,7 +430,10 @@ export function update<T extends YdbTable>(
 			function assignments(source?: Source) {
 				return columns.map((target, i) => {
 					let value = cells[i]
-					if (value instanceof SQL) return value
+					if (value instanceof SQL) {
+						checkPredicate(value)
+						return value
+					}
 					if (!(value instanceof YdbColumn)) return sql`${sql.param(value, target)}`
 					let owner = getColumnTable(value)
 					if (
