@@ -16,7 +16,8 @@ import type {
 	GetSelectTableName as SourceName,
 } from 'drizzle-orm/query-builders/select.types'
 import { YdbColumn } from './columns.js'
-import { type YdbIndexView, YdbTable } from './table.js'
+import { YdbIndexView, YdbTable } from './table.js'
+import { YdbFulltextScore } from './fulltext.js'
 import { combine } from './set-operators.js'
 import { checkPredicate, compile } from './dialect.js'
 import {
@@ -269,7 +270,13 @@ function projection(
 	let next = 0
 	let projected: ProjectedField[] = []
 	let projectedNames =
-		groupBy?.length || distinct || aliases.size ? new Map<Field, string>() : undefined
+		groupBy?.length ||
+		distinct ||
+		aliases.size ||
+		(from instanceof YdbIndexView &&
+			expressions.some((field) => field instanceof YdbFulltextScore))
+			? new Map<Field, string>()
+			: undefined
 	let list = expressions.map((field, index) => {
 		let name: string
 		if (field instanceof SQL.Aliased) name = field.fieldAlias
@@ -501,7 +508,11 @@ export class YdbSelect<
 		if (typeof where === 'function') where = where(callbackFields(this.#config, 'predicate'))
 		if (where !== undefined && !(where instanceof SQL))
 			throw new TypeError('Expected a SQL condition in where()')
-		if (where) checkPredicate(where)
+		if (where)
+			checkPredicate(
+				where,
+				this.#config.from instanceof YdbIndexView ? this.#config.from.table : undefined
+			)
 		return this.#set('where', where)
 	}
 
