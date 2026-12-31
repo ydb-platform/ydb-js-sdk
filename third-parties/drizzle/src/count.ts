@@ -4,10 +4,10 @@ import { select } from './select.js'
 import type { ExecuteOptions, Session } from './session.js'
 import { YdbIndexView, YdbTable } from './table.js'
 
-function rowCount(value: unknown): number {
+export function rowCount(value: unknown): number {
 	if (typeof value !== 'bigint' || value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) {
 		throw new RangeError(
-			'Expected COUNT(*) to fit a safe integer. Select the raw Uint64 for larger counts.'
+			'Expected the row count to fit a safe integer. Select the raw Uint64 for larger counts.'
 		)
 	}
 	return Number(value)
