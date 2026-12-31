@@ -7,7 +7,8 @@ import {
 } from '@ydbjs/query/interop'
 import { type SQL, type TablesRelationalConfig, TransactionRollbackError } from 'drizzle-orm'
 import { $with, type YdbCTE, type YdbSelection, select, withQueries } from './select.js'
-import type { YdbTable } from './core.js'
+import type { YdbIndexView, YdbTable } from './core.js'
+import { YdbCount } from './count.js'
 import { insert, remove, update } from './mutations.js'
 import { type YdbRelationalQueries, relationalQueries } from './relations.js'
 import pkg from '../package.json' with { type: 'json' }
@@ -18,6 +19,7 @@ export type {
 	YdbRelationalQuery,
 	YdbRelationalQueryBuilder,
 } from './relations.js'
+export type { YdbCount } from './count.js'
 export type {
 	InsertBuilder,
 	InsertMutation,
@@ -46,6 +48,11 @@ class Statements<R extends TablesRelationalConfig> {
 	/** Returns native rows from one result set. A statement without results returns an empty array. */
 	execute(query: SQL, options?: ExecuteOptions) {
 		return this.#session.execute(query, options)
+	}
+
+	/** Await a row count or select it as an uncorrelated scalar. For per-key counts use GROUP BY. */
+	$count(table: YdbTable | YdbIndexView, filters?: SQL) {
+		return new YdbCount(this.#session, table, filters)
 	}
 
 	readonly $with = $with
