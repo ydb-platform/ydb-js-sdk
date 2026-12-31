@@ -84,7 +84,11 @@ interface Builder {
 
 // Only the callback needs to distinguish columns with otherwise identical Drizzle types.
 type KeyColumn<Key extends PropertyKey> = YdbColumn & { readonly _: { fieldKey: Key } }
-type KeyFields<Fields> = { readonly [K in keyof Fields]: KeyColumn<K> }
+type KeyFields<Fields extends Record<string, Builder>> = {
+	readonly [K in keyof Fields]: KeyColumn<K> & {
+		readonly _: { dataType: Fields[K]['_']['dataType'] }
+	}
+}
 
 type YdbColumns<
 	Name extends string,
@@ -161,6 +165,12 @@ export function ydbTable<
 			Object.defineProperty(table, YdbTable.Indexes, { value: Object.freeze(indexes) })
 	}
 	if (key) {
+		for (let index of table[YdbTable.Indexes] ?? []) {
+			if (typeof index.kind !== 'object' || !('mode' in index.kind)) continue
+			let prefix = index.columns.slice(0, -1)
+			if (key.columns.every((part) => prefix.includes(part)))
+				throw new Error('A full-text index prefix cannot contain the entire primary key')
+		}
 		if (key.columns.some((field) => field.onUpdateFn))
 			throw new Error('Primary key columns cannot have update functions')
 		Object.defineProperty(table, YdbTable.PrimaryKey, { value: key })

@@ -5,7 +5,20 @@ export type YdbVectorIndexOptions = { clusters: number; levels: number } & (
 	| { similarity: 'cosine' | 'inner_product'; distance?: never }
 )
 
-type Kind = 'sync' | 'async' | 'unique' | YdbVectorIndexOptions
+export type YdbFulltextIndexOptions = {
+	tokenizer?: 'standard'
+	lowercase?: boolean
+	stemming?: 'english' | 'russian'
+} & ({ mode?: 'relevance'; ranking?: 'bm25' } | { mode: 'plain'; ranking?: never })
+
+type TextIndex = Readonly<{
+	mode: 'plain' | 'relevance'
+	tokenizer: 'standard'
+	lowercase: boolean
+	stemming?: 'english' | 'russian' | undefined
+}>
+
+type Kind = 'sync' | 'async' | 'unique' | YdbVectorIndexOptions | TextIndex
 
 export function checkIndexName(name: string) {
 	if (typeof name !== 'string' || name.length === 0)
@@ -28,8 +41,13 @@ export class YdbIndex {
 		if (!columns.length) throw new TypeError('An index requires at least one column')
 		if (new Set(columns).size !== columns.length || new Set(covering).size !== covering.length)
 			throw new Error('Duplicate index column')
-		if (typeof kind === 'object' && !columns.at(-1)?.vector)
-			throw new Error('A vector index must end with a vector column')
+		if (typeof kind === 'object') {
+			if ('mode' in kind) {
+				if (columns.at(-1)?.getSQLType() !== 'Utf8')
+					throw new Error('A full-text index must end with a Utf8 column')
+			} else if (!columns.at(-1)?.vector)
+				throw new Error('A vector index must end with a vector column')
+		}
 		this.name = name
 		this.kind = kind
 		this.columns = Object.freeze([...columns])
@@ -83,4 +101,37 @@ export function vectorIndex(name: string, config: YdbVectorIndexOptions) {
 	)
 		return definition(name, Object.freeze({ similarity, clusters, levels }))
 	throw new TypeError('Choose one supported distance or similarity for the vector index')
+}
+
+export type YdbTextColumn = YdbColumn & { readonly _: { dataType: 'string' } }
+
+/** The last column holds the text. Earlier columns are equality filters for the index. */
+export function fulltextIndex(name: string, options: YdbFulltextIndexOptions = {}) {
+	let {
+		mode = 'relevance',
+		ranking,
+		tokenizer = 'standard',
+		lowercase = true,
+		stemming,
+	} = options
+	for (let key of Object.keys(options)) {
+		if (!['mode', 'ranking', 'tokenizer', 'lowercase', 'stemming'].includes(key))
+			throw new TypeError(`Unsupported full-text index option "${key}"`)
+	}
+	if (mode !== 'plain' && mode !== 'relevance')
+		throw new TypeError('Expected plain or relevance mode')
+	if (ranking !== undefined && (ranking !== 'bm25' || mode !== 'relevance'))
+		throw new TypeError('BM25 ranking requires a relevance index')
+	if (
+		tokenizer !== 'standard' ||
+		typeof lowercase !== 'boolean' ||
+		(stemming !== undefined && stemming !== 'english' && stemming !== 'russian')
+	)
+		throw new TypeError('Invalid full-text analyzer')
+	let kind = Object.freeze({ mode, tokenizer, lowercase, stemming })
+	return {
+		on(...columns: [...YdbColumn[], YdbTextColumn]) {
+			return new YdbIndex(name, kind, columns)
+		},
+	}
 }

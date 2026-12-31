@@ -11,6 +11,9 @@ export {
 export {
 	type YdbIndex,
 	type YdbVectorIndexOptions,
+	type YdbFulltextIndexOptions,
+	type YdbTextColumn,
+	fulltextIndex,
 	index,
 	uniqueIndex,
 	vectorIndex,
