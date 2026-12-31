@@ -33,3 +33,23 @@ add.onConflictDoNothing({ target, where: sql`TRUE` })
 skipped.onConflictDoNothing({ target })
 // @ts-expect-error UPSERT already defines conflict behavior.
 db.upsert(users).values({ tenant: 1n, id: 2n }).onConflictDoNothing({ target })
+
+let updated = add.onConflictDoUpdate({ target, set: { name: 'new' } })
+expectTypeOf(await updated.returning({ id: users.id, name: users.name })).toEqualTypeOf<
+	{ id: bigint | null; name: string | null }[]
+>()
+db.insert(users)
+	.values({ tenant: 1n, id: 2n })
+	.onConflictDoUpdate({ target, set: { name: null } })
+// @ts-expect-error The target must belong to this table.
+add.onConflictDoUpdate({ target: docs.id, set: { name: 'updated' } })
+// @ts-expect-error Only literal assignments are supported.
+add.onConflictDoUpdate({ target, set: { name: sql`excluded.name` } })
+// @ts-expect-error Do not change primary key columns.
+add.onConflictDoUpdate({ target, set: { id: 99n } })
+// @ts-expect-error A patch uses the column's type.
+add.onConflictDoUpdate({ target, set: { name: 42 } })
+// @ts-expect-error Only unconditional updates are supported.
+add.onConflictDoUpdate({ target, set: { name: 'new' }, setWhere: sql`false` })
+// @ts-expect-error An insert has a single conflict action.
+updated.onConflictDoNothing({ target })

@@ -16,16 +16,29 @@ type Key<T extends YdbTable> = {
 
 export type ConflictTarget<T extends YdbTable> = Key<T> | readonly Key<T>[]
 
-function conflictKeys(table: YdbTable, input: InsertValues, options: { target: unknown }) {
+function record(value: unknown): value is Record<string, unknown> {
+	if (!value || typeof value !== 'object') return false
+	let prototype = Object.getPrototypeOf(value)
+	return prototype === Object.prototype || prototype === null
+}
+
+function conflictKeys(
+	table: YdbTable,
+	input: InsertValues,
+	options: { target: unknown },
+	updating: boolean
+) {
 	if (
-		!options ||
-		typeof options !== 'object' ||
-		(Object.getPrototypeOf(options) !== Object.prototype &&
-			Object.getPrototypeOf(options) !== null) ||
+		!record(options) ||
 		!Object.hasOwn(options, 'target') ||
-		Reflect.ownKeys(options).length !== 1
+		(updating && !Object.hasOwn(options, 'set')) ||
+		Reflect.ownKeys(options).length !== (updating ? 2 : 1)
 	) {
-		throw new TypeError('Expected only the primary key target in onConflictDoNothing()')
+		throw new TypeError(
+			updating
+				? 'Expected only target and set in onConflictDoUpdate()'
+				: 'Expected only the primary key target in onConflictDoNothing()'
+		)
 	}
 	let target = options.target
 	let requested = Array.isArray(target) ? target : [target]
@@ -64,12 +77,7 @@ function inputRows({ columns, cells }: InsertValues) {
 	return sql`[${sql.join(rows, sql`, `)}]`
 }
 
-export function ignoreConflicts(
-	table: YdbTable,
-	input: InsertValues,
-	options: { target: unknown }
-) {
-	let keys = conflictKeys(table, input, options)
+function conflictSource(input: InsertValues, keys: readonly YdbColumn[]) {
 	let rows = inputRows(input)
 	let prefix = sql.empty()
 	if (input.cells.length > input.columns.length) {
@@ -83,5 +91,58 @@ export function ignoreConflicts(
 		let name = sql.identifier(key.name)
 		return sql`proposed.${name} = stored.${name}`
 	})
-	return sql`${prefix}INSERT INTO ${table} SELECT proposed.* FROM AS_TABLE(${rows}) AS proposed LEFT ONLY JOIN ${table} AS stored ON ${sql.join(conditions, sql` AND `)}`
+	return { prefix, rows, on: sql.join(conditions, sql` AND `) }
+}
+
+export function ignoreConflicts(
+	table: YdbTable,
+	input: InsertValues,
+	options: { target: unknown }
+) {
+	let keys = conflictKeys(table, input, options, false)
+	let { prefix, rows, on } = conflictSource(input, keys)
+	return sql`${prefix}INSERT INTO ${table} SELECT proposed.* FROM AS_TABLE(${rows}) AS proposed LEFT ONLY JOIN ${table} AS stored ON ${on}`
+}
+
+export function updateConflicts(
+	table: YdbTable,
+	input: InsertValues,
+	options: { target: unknown; set: unknown },
+	collect: (set: Record<string, unknown>) => InsertValues
+) {
+	let keys = conflictKeys(table, input, options, true)
+	let set = options.set
+	if (!record(set)) throw new TypeError('Expected a set object in onConflictDoUpdate()')
+	let changes = collect(set)
+	let assignments = new Map<YdbColumn, unknown>()
+	for (let [index, column] of changes.columns.entries()) {
+		let value = changes.cells[index]
+		if (isSQLWrapper(value))
+			throw new TypeError('Expected literal values in onConflictDoUpdate() set')
+		assignments.set(column, value)
+	}
+
+	let { prefix, rows, on } = conflictSource(input, keys)
+	// Every proposed key is non-null, so this test distinguishes a missing row
+	// from an existing row whose nullable fields happen to be NULL.
+	let missing = sql`stored.${sql.identifier(keys[0]!.name)} IS NULL`
+	let proposed = new Set(input.columns)
+	let columns = new Set([...input.columns, ...changes.columns])
+	let fields = Array.from(columns, (column) => {
+		let name = sql.identifier(column.name)
+		if (column.primary) return sql`proposed.${name} AS ${name}`
+		if (!proposed.has(column) && column.hasDefault) {
+			throw new Error(
+				`Supply "${column.name}" in values() to use it in set with a server default`
+			)
+		}
+		let initial = proposed.has(column) ? sql`proposed.${name}` : sql`NULL`
+		let updated = assignments.has(column)
+			? sql.param(assignments.get(column), column)
+			: sql`stored.${name}`
+		let value = sql`IF(${missing}, ${initial}, ${updated})`
+		if (column.notNull) value = sql`Unwrap(${value})`
+		return sql`${value} AS ${name}`
+	})
+	return sql`${prefix}UPSERT INTO ${table} SELECT ${sql.join(fields, sql`, `)} FROM AS_TABLE(${rows}) AS proposed LEFT JOIN ${table} AS stored ON ${on}`
 }

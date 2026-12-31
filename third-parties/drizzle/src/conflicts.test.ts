@@ -84,3 +84,59 @@ test('conflict handling reuses collected values, preserves the plain insert and 
 	expect(execute).toHaveBeenCalledExactlyOnceWith(expect.anything(), { signal })
 	expect(generate).toHaveBeenCalledTimes(1)
 })
+
+test('onConflictDoUpdate rejects unsupported clauses and patches before execution', () => {
+	let base = insert(writer, users, 'insert').values(first)
+	let set = { name: 'Updated' }
+	expect(() => base.onConflictDoUpdate({ target: users.tenant, set })).toThrow(
+		/full primary key/u
+	)
+	expect(() => base.onConflictDoUpdate({ target, set, setWhere: sql`false` })).toThrow(
+		/target and set/u
+	)
+	expect(() => base.onConflictDoUpdate({ target, set, targetWhere: sql`false` })).toThrow(
+		/target and set/u
+	)
+	expect(() => base.onConflictDoUpdate({ target, set: {} })).toThrow(/No values/u)
+	expect(() => base.onConflictDoUpdate({ target, set: { name: undefined } })).toThrow(
+		/No values/u
+	)
+	expect(() => base.onConflictDoUpdate({ target, set: { tenant: 5n } })).toThrow(/primary key/u)
+	expect(() => base.onConflictDoUpdate({ target, set: { full_name: 'x' } })).toThrow(
+		/Unknown column/u
+	)
+	expect(() =>
+		base.onConflictDoUpdate({ target, set: { name: sql`excluded.full_name` } })
+	).toThrow(/literal/u)
+	expect(() =>
+		insert(writer, users, 'insert')
+			.values({ ...first, id: null })
+			.onConflictDoUpdate({ target, set })
+	).toThrow(/non-null literal/u)
+	expect(writer.run).not.toHaveBeenCalled()
+})
+
+test('onConflictDoUpdate does not replace omitted server defaults or call update hooks', () => {
+	let onUpdate = vi.fn(() => 42n)
+	let table = ydbTable('things', {
+		id: uint64().primaryKey(),
+		version: uint64().default(0n).$onUpdate(onUpdate),
+		serial: serial(),
+		name: text().notNull(),
+	})
+	let base = insert(writer, table, 'insert').values({ id: 3n, name: 'new' })
+	expect(() => base.onConflictDoUpdate({ target: table.id, set: { version: 9n } })).toThrow(
+		/server default/u
+	)
+	expect(() => base.onConflictDoUpdate({ target: table.id, set: { serial: 9 } })).toThrow(
+		/server default/u
+	)
+	expect(() => base.onConflictDoUpdate({ target: table.id, set: { name: null } })).toThrow(
+		/cannot be null/u
+	)
+	let update = base.onConflictDoUpdate({ target: table.id, set: { name: 'existing' } })
+	expect(update.toSQL().sql).not.toContain('version')
+	expect(update.toSQL().params.map((p) => p.value)).toEqual(['existing', 3n, 'new'])
+	expect(onUpdate).not.toHaveBeenCalled()
+	expect(base.toSQL().sql).toContain('INSERT INTO')
+})
