@@ -1,16 +1,14 @@
 import { type QueryParameters, identifier } from '@ydbjs/query'
 import { Statement } from 'effect/sql'
 
-let parameterPrefix = '__ydbjs_p'
-
 function placeholder(index: number) {
-	return '$' + parameterPrefix + index
+	return `$p${index}`
 }
 
 export function bind(params: readonly unknown[]): QueryParameters {
 	let bindings: Record<string, QueryParameters[string]> = {}
 	for (let i = 0; i < params.length; i++) {
-		bindings[placeholder(i + 1)] = params[i] as QueryParameters[string]
+		bindings[placeholder(i)] = params[i] as QueryParameters[string]
 	}
 	return bindings
 }
@@ -18,7 +16,7 @@ export function bind(params: readonly unknown[]): QueryParameters {
 let yql = Statement.makeCompiler({
 	// Effect 4.2 restricts dialect names to its bundled drivers.
 	dialect: 'yql' as Statement.Dialect,
-	placeholder,
+	placeholder: (index) => placeholder(index - 1),
 	onIdentifier: (name) => identifier(name).toString(),
 	onRecordUpdate(placeholders, alias, columns, values, returning) {
 		let text = `(VALUES ${placeholders}) AS ${alias}${columns}`
@@ -42,6 +40,7 @@ export let compiler: Statement.Compiler = {
 	compile(statement, withoutTransform) {
 		let segments: Statement.Segment[] | undefined
 		let explicit = 0
+		let hasVariables = false
 		for (let i = 0; i < statement.segments.length; i++) {
 			let segment = statement.segments[i]!
 			// Effect renders empty IN lists as SELECT NULL WHERE 1=0. YQL requires FROM with WHERE.
@@ -49,8 +48,10 @@ export let compiler: Statement.Compiler = {
 				segments ??= statement.segments.slice()
 				segments[i] = Statement.literal('[]')
 			}
-			// Literal parameters bypass Effect's placeholder counter.
-			if (segment['_tag'] === 'Literal' && segment.params?.length) {
+			if (segment['_tag'] === 'Literal') {
+				hasVariables ||= segment.value.includes('$')
+				// Literal parameters bypass Effect's placeholder counter.
+				if (!segment.params?.length) continue
 				if (explicit)
 					throw new TypeError('Cannot combine parameterized sql.unsafe fragments.')
 				explicit = segment.params.length
@@ -68,23 +69,25 @@ export let compiler: Statement.Compiler = {
 
 		// Local YQL assignments and lambda arguments can silently shadow a wire
 		// parameter, including through a quoted identifier or a nested fragment.
-		let occurrences = 0
-		let offset = text.indexOf(parameterPrefix)
-		while (offset !== -1) {
-			occurrences++
-			offset = text.indexOf(parameterPrefix, offset + parameterPrefix.length)
-		}
-		if (occurrences !== params.length) {
-			throw new TypeError('The __ydbjs_p prefix is reserved for interpolated parameters.')
+		if (hasVariables) {
+			let occurrences = 0
+			for (let match of text.matchAll(/\$\s*`?p(0|[1-9]\d*)\b/g)) {
+				if (Number(match[1]) < params.length) occurrences++
+			}
+			if (occurrences !== params.length) {
+				throw new TypeError(
+					'YQL variable names used for interpolated parameters are reserved.'
+				)
+			}
 		}
 
 		// Query Service cannot infer Null or List<Null> from the wire types alone.
 		let declarations = ''
 		for (let i = 0; i < params.length; i++) {
 			let value = params[i]
-			if (value === null) declarations += `DECLARE ${placeholder(i + 1)} AS Null;\n`
+			if (value === null) declarations += `DECLARE ${placeholder(i)} AS Null;\n`
 			else if (Array.isArray(value) && value.length === 0) {
-				declarations += `DECLARE ${placeholder(i + 1)} AS List<Null>;\n`
+				declarations += `DECLARE ${placeholder(i)} AS List<Null>;\n`
 			}
 		}
 		return declarations ? [declarations + text, params] : compiled

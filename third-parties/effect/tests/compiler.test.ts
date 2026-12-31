@@ -18,7 +18,7 @@ test('YQL values tables support null parameters and empty membership lists', asy
 		expect(none).toEqual([])
 		expect(yield* sql`SELECT ${[]} AS items`).toEqual([{ items: [] }])
 		expect(yield* sql`$p1 = 123; SELECT ${42} AS x`).toEqual([{ x: 42 }])
-		expect(yield* sql.unsafe('SELECT $__ydbjs_p1 AS x', [42])).toEqual([{ x: 42 }])
+		expect(yield* sql.unsafe('SELECT $p0 AS x', [42])).toEqual([{ x: 42 }])
 	})
 	await Effect.runPromise(
 		Effect.provide(program, layer({ connectionString: inject('connectionString') })),
