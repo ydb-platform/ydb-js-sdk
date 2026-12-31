@@ -140,6 +140,51 @@ test('Mastra and native callers share durable vectors, updates, groups and origi
 	expect(await store.listIndexes(signal)).toEqual([])
 })
 
+test('recreating a Mastra index changes its ranking without affecting other indexes', async ({
+	signal,
+}) => {
+	await using store = new YDBVector({
+		id: randomUUID(),
+		connectionString: inject('connectionString'),
+	})
+
+	async function populate(indexName: string, metric: 'cosine' | 'dotproduct') {
+		await store.createIndex({ indexName, dimension: 2, metric, signal })
+		await store.upsert({
+			indexName,
+			ids: ['parallel', 'long'],
+			vectors: [
+				[1, 0],
+				[10, 10],
+			],
+			signal,
+		})
+	}
+
+	async function best(indexName: string) {
+		let hits = await store.query({ indexName, queryVector: [1, 0], topK: 1, signal })
+		return hits[0]?.id
+	}
+
+	try {
+		await populate('docs', 'cosine')
+		await populate('other', 'dotproduct')
+		expect(await best('docs')).toBe('parallel')
+		expect(await best('other')).toBe('long')
+
+		await store.deleteIndex({ indexName: 'docs', signal })
+		await populate('docs', 'dotproduct')
+		expect(await best('docs')).toBe('long')
+		expect(await best('other')).toBe('long')
+	} finally {
+		let cleanup = AbortSignal.timeout(15_000)
+		let names = await store.listIndexes(cleanup)
+		await Promise.all(
+			names.map((indexName) => store.deleteIndex({ indexName, signal: cleanup }))
+		)
+	}
+})
+
 test('an unrelated table cannot be adopted or dropped by matching its path', async ({ signal }) => {
 	using driver = new Driver(inject('connectionString'), { 'ydb.sdk.enable_discovery': false })
 	await driver.ready(signal)

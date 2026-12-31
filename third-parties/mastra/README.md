@@ -75,7 +75,12 @@ Use the same store ID and index name to reopen data in another process. Keep mod
 Each logical Mastra index maps to a row table. `store.tableName(indexName)` gives the physical name for native access with `SearchCollection`.
 The table has a Utf8 key `id`, a packed Float32 vector in `embedding`, JSON `metadata`, and required Utf8 columns `meta_<field>` for explicit `metadataFields`. Keep those columns consistent with metadata in native writes.
 The store ID, dimension, metric and field names persist in a table attribute with a 4,096-byte limit.
-The adapter reads the layout before data operations and performs an exact KNN search. This may scan the table. Creating the logical index does not build an ANN tree.
+The adapter performs exact KNN search, which may scan the table. Creating a logical index does not build an ANN tree.
+
+Keep a `YDBVector` instance open across searches. Each instance caches up to 128 recently used index layouts. It never caches hits.
+`createIndex()` verifies and caches the layout. Without initialization, the first `query()` for an index loads and checks it with one `DescribeTable` request. Concurrent queries share that lookup. A warm query needs only `ExecuteQuery` under normal operation.
+Writes, schema inspection and ownership checks before deletion still read current table metadata. `deleteIndex()` evicts the local entry even if the outcome is uncertain.
+Coordinate schema changes across clients. After another process replaces a table or changes its attributes, reopen the store before searching again. A cached metric can otherwise silently change the ranking.
 
 - `createIndex` checks the existing layout. Omit `metadataFields` to reuse an existing set of required columns. An explicit list, including `[]`, must match the stored layout.
 - `listIndexes()` enumerates managed tables in this store. `describeIndex({ indexName })` includes an exact count. `deleteIndex({ indexName })` drops the managed table and all its data. Coordinate schema changes with other writers. The ownership check and drop are separate RPCs. Use `disableInit: true` or `MASTRA_DISABLE_STORAGE_INIT=true` to validate existing tables without DDL and disallow dropping them.

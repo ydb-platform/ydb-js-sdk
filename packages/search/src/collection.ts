@@ -62,7 +62,7 @@ import {
 	createVectorTable,
 	describeTable,
 } from './storage.js'
-import { checkProjection, describeCollection, validateDescription } from './validate.js'
+import { checkProjection, describeCollection, validateLayout } from './validate.js'
 import { Batch, batch, decode, decodePart, encodeRow, scalar } from './values.js'
 
 /** completed counts only records in acknowledged batches. A failed write may have committed. */
@@ -901,12 +901,7 @@ export class SearchCollection<
 				let generation = this.#tableLayout.invalidate()
 				let table = await describeTable(this.#client, this.#schema, operation)
 
-				this.#tableLayout.remember(
-					validateDescription(this.#schema, table, names),
-					table,
-					generation,
-					true
-				)
+				validateLayout(this.#tableLayout, table, generation, names)
 			}
 		)
 	}
