@@ -1,0 +1,70 @@
+{
+	"name": "@ydbjs/effect",
+	"version": "0.0.0",
+	"description": "YDB driver for Effect SQL with parameterized YQL queries, streams and transactions.",
+	"keywords": [
+		"database",
+		"effect",
+		"sql",
+		"ydb",
+		"yql"
+	],
+	"homepage": "https://github.com/ydb-platform/ydb-js-sdk/tree/main/third-parties/effect#readme",
+	"bugs": {
+		"url": "https://github.com/ydb-platform/ydb-js-sdk/issues"
+	},
+	"license": "Apache-2.0",
+	"author": "YDB Team <team@ydb.tech> (https://ydb.tech)",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/ydb-platform/ydb-js-sdk.git",
+		"directory": "third-parties/effect"
+	},
+	"files": [
+		"dist",
+		"README.md",
+		"CHANGELOG.md"
+	],
+	"type": "module",
+	"sideEffects": false,
+	"main": "dist/index.js",
+	"types": "dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		}
+	},
+	"publishConfig": {
+		"access": "public",
+		"registry": "https://registry.npmjs.org/"
+	},
+	"scripts": {
+		"clean": "rm -rf dist",
+		"build": "tsc",
+		"test": "vitest --run",
+		"test:unit": "vitest --run --project uni",
+		"test:int": "vitest --run --project int"
+	},
+	"dependencies": {
+		"@ydbjs/api": "^7.0.0-alpha.1",
+		"@ydbjs/error": "^7.0.0-alpha.0",
+		"@ydbjs/grpc": "^7.0.0-alpha.0"
+	},
+	"peerDependencies": {
+		"@ydbjs/core": "~7.0.0-alpha.1",
+		"@ydbjs/query": "^7.0.0-alpha.1",
+		"effect": "~4.2.3"
+	},
+	"devDependencies": {
+		"@ydbjs/core": "~7.0.0-alpha.1",
+		"@ydbjs/query": "^7.0.0-alpha.1",
+		"@ydbjs/value": "^7.0.0-alpha.1",
+		"effect": "~4.2.3"
+	},
+	"engines": {
+		"node": "^22.23.5 || ^24.22.3 || >=26.13.1",
+		"npm": ">=10"
+	},
+	"engineStrict": true
+}

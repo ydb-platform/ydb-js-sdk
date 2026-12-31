@@ -20,6 +20,7 @@ Modern, modular SDK for YDB in TypeScript/JavaScript. The `main` branch contains
 
 - [`@ydbjs/core`](./packages/core): Core connection and utilities
 - [`@ydbjs/query`](./packages/query): YQL queries, transactions, parameters
+- [`@ydbjs/effect`](./third-parties/effect) provides Effect SQL's `SqlClient` through a `Layer` backed by `@ydbjs/query`.
 - [`@ydbjs/coordination`](./packages/coordination): Coordination nodes and distributed semaphores
 - [`@ydbjs/value`](./packages/value): YDB types and values
 - [`@ydbjs/api`](./packages/api): gRPC/Protobuf service definitions
