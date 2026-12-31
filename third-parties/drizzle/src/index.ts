@@ -45,7 +45,25 @@ class Statements<R extends TablesRelationalConfig> {
 	readonly $with = $with
 
 	with(...ctes: YdbCTE[]) {
-		return withQueries(this.#session, ctes)
+		let session = this.#session
+		return {
+			...withQueries(session, ctes),
+			insert<T extends YdbTable>(table: T) {
+				return insert(session, table, 'insert', ctes)
+			},
+			upsert<T extends YdbTable>(table: T) {
+				return insert(session, table, 'upsert', ctes)
+			},
+			replace<T extends YdbTable>(table: T) {
+				return insert(session, table, 'replace', ctes)
+			},
+			update<T extends YdbTable>(table: T) {
+				return update(session, table, ctes)
+			},
+			delete<T extends YdbTable>(table: T) {
+				return remove(session, table, ctes)
+			},
+		}
 	}
 
 	select<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {
