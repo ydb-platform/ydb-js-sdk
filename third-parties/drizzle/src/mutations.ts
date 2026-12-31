@@ -250,29 +250,51 @@ function collect(
 	return { columns, cells }
 }
 
-// A SELECT inside IN or a value expression shares the surrounding write's CTE scope.
-function bindWrite(query: SQL, ctes: readonly YdbCTE[], required: YdbCTE[] = []) {
-	if (!ctes.length) return bindCTEs(query, ctes, required)
+function rewrite<T>(items: T[], map: (item: T) => T) {
+	let changed: T[] | undefined
+	for (let i = 0; i < items.length; i++) {
+		let value = map(items[i]!)
+		if (value !== items[i]) {
+			changed ??= items.slice()
+			changed[i] = value
+		}
+	}
+	return changed ?? items
+}
+
+// Drizzle renders a WITH reference as a table name. Resolve every nested reference
+// before rendering, even without with(), or a physical table could shadow the CTE.
+function resolveWrite(query: SQL, required: YdbCTE[]): SQL {
 	function resolve(part: SQLChunk): SQLChunk {
 		if (part instanceof YdbSelect) {
 			let nested = YdbSelect.writeSource(part)
 			if (nested.ctes.length) throw new Error('Declare named expressions on the outer write')
 			required.push(...nested.requires)
-			return sql`(${nested.query})`
+			return sql`(${resolveWrite(nested.query, required)})`
 		}
-		if (part instanceof YdbSubquery && part._.isWith) return sourceSQL(part, required)
-		if (part instanceof SQL) return new SQL(part.queryChunks.map(resolve))
-		if (part instanceof Param && part.value instanceof SQL) return resolve(part.value)
-		if (part instanceof ValueRows)
-			return new ValueRows(
-				part.cells.map((cell) => (cell instanceof SQL ? resolve(cell) : cell)),
-				part.encoders
+		if (part instanceof YdbSubquery) {
+			if (part._.isWith) return sourceSQL(part, required)
+			let body = resolveWrite(part._.sql, required)
+			return body === part._.sql ? part : sql`(${body}) AS ${sql.identifier(part._.alias)}`
+		}
+		if (part instanceof SQL) return resolveWrite(part, required)
+		if (part instanceof Param && part.value instanceof SQL)
+			return resolveWrite(part.value, required)
+		if (part instanceof ValueRows) {
+			let cells = rewrite(part.cells, (cell) =>
+				cell instanceof SQL ? resolveWrite(cell, required) : cell
 			)
-		if (Array.isArray(part)) return part.map(resolve)
+			return cells === part.cells ? part : new ValueRows(cells, part.encoders)
+		}
+		if (Array.isArray(part)) return rewrite(part, resolve)
 		return part
 	}
-	let statement = new SQL(query.queryChunks.map(resolve))
-	return bindCTEs(statement, ctes, required)
+	let chunks = rewrite(query.queryChunks, resolve)
+	return chunks === query.queryChunks ? query : new SQL(chunks)
+}
+
+function bindWrite(query: SQL, ctes: readonly YdbCTE[], required: YdbCTE[] = []) {
+	return bindCTEs(resolveWrite(query, required), ctes, required, resolveWrite)
 }
 
 export function insert<T extends YdbTable, M extends InsertMode>(

@@ -107,7 +107,12 @@ export function sourceSQL(source: Source, requires: YdbCTE[]) {
 	return isTableAlias(source) ? aliasedTableSQL(source) : source
 }
 
-export function bindCTEs(query: SQL, ctes: readonly YdbCTE[], requires: readonly YdbCTE[]) {
+export function bindCTEs(
+	query: SQL,
+	ctes: readonly YdbCTE[],
+	requires: readonly YdbCTE[],
+	resolve?: (expression: SQL, required: YdbCTE[]) => SQL
+) {
 	if (!ctes.length && !requires.length) return query
 	let result = sql.empty()
 	let declared = new Map<string, YdbCTE>()
@@ -119,9 +124,11 @@ export function bindCTEs(query: SQL, ctes: readonly YdbCTE[], requires: readonly
 		if (!(cte instanceof YdbSubquery) || !cte._.isWith)
 			throw new TypeError('Expected a $with() source')
 		if (declared.has(cte._.alias)) throw new Error(`Duplicate CTE "${cte._.alias}"`)
-		cte._.requires.forEach(checkBinding)
+		let dependencies = [...cte._.requires]
+		let body = resolve ? resolve(cte._.sql, dependencies) : cte._.sql
+		dependencies.forEach(checkBinding)
 		declared.set(cte._.alias, cte)
-		result.append(sql`${binding(cte)} = ${cte._.sql};\n`)
+		result.append(sql`${binding(cte)} = ${body};\n`)
 	}
 	requires.forEach(checkBinding)
 	return result.append(query)
