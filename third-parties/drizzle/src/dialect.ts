@@ -1,6 +1,6 @@
 import { identifier } from '@ydbjs/query'
-import { Column, Param, Placeholder, SQL, isTableAlias } from 'drizzle-orm'
-import { YdbTable } from './core.js'
+import { Column, Param, Placeholder, SQL } from 'drizzle-orm'
+export { checkTable } from './table.js'
 
 export function compile(query: SQL) {
 	let bound = 0
@@ -19,12 +19,6 @@ export function compile(query: SQL) {
 		},
 	})
 	return { sql, params: bound === params.length ? params : params.filter((p) => p !== null) }
-}
-
-export function checkTable(table: YdbTable) {
-	if (!(table instanceof YdbTable) || isTableAlias(table)) {
-		throw new TypeError('Expected a YDB table without an alias')
-	}
 }
 
 // A projection alias is rendered as a bare identifier. In a predicate it could
