@@ -37,17 +37,19 @@ test('unsupported relation options never turn into broader reads', () => {
 	expect(() => read({ where: { RAW: eq(users.id.as('name'), 1n) } })).toThrow(/SELECT alias/u)
 	expect(() => read({ where: () => false })).toThrow(/where/u)
 	expect(() => read({ where: new Date(0) })).toThrow(/where/u)
-	expect(() => read({ where: { posts: true } })).toThrow(/posts/u)
+	expect(() => read({ where: { posts: { missing: true } } })).toThrow(/missing/u)
+	expect(() => read({ where: { posts: undefined } })).toThrow(/EmptyFilter/u)
+	expect(() => read({ where: { posts: 0 } })).toThrow(/where/u)
 	expect(() => read({ with: { missing: true } })).toThrow(/missing/u)
 	expect(() => read({ columns: { missing: true } })).toThrow(/missing/u)
 	expect(() => read({ columns: {} })).toThrow(/No fields/u)
-	expect(() => read({ with: { posts: { extras: {} } } })).toThrow(/extras/u)
+	expect(() => read({ with: { posts: { extras: () => ({}) } } })).toThrow(/extras/u)
 	expect(() => read({ with: { posts: { limit: -1 } } })).toThrow(RangeError)
 	expect(() => read({ with: { posts: { orderBy: { missing: 'asc' } } } })).toThrow(/missing/u)
 	expect(() => read({ offset: 1 })).toThrow(/LIMIT/u)
 })
 
-test('junction tables and filters on the reverse side must not be silently omitted', () => {
+test('junction tables and filters on the reverse side are included in relational queries', () => {
 	let links = ydbTable('links', { postId: uint64(), userId: uint64() })
 	let through = defineRelations({ ...schema, links }, (r) => ({
 		users: {
@@ -68,8 +70,12 @@ test('junction tables and filters on the reverse side must not be silently omitt
 		},
 	}))
 	let opts = { with: { posts: true } }
-	expect(() => relationalSQL(through, through.users, opts, false)).toThrow(/through/u)
-	expect(() => relationalSQL(reverse, reverse.users, opts, false)).toThrow(/reversed/u)
+	expect(compile(relationalSQL(through, through.users, opts, false).sql).sql).toContain(
+		'INNER JOIN `links`'
+	)
+	expect(compile(relationalSQL(reverse, reverse.users, opts, false).sql).sql).toContain(
+		'`users`.`full_name` = $p0'
+	)
 })
 
 test('temporal filter values require an explicit operator, including under logical conditions', () => {
@@ -80,6 +86,16 @@ test('temporal filter values require an explicit operator, including under logic
 	expect(() => read({ time })).toThrow(/eq:/u)
 	expect(() => read({ OR: [{ time: { NOT: time } }] })).toThrow(/eq:/u)
 	expect(compile(read({ time: { eq: time } }).sql).params).toHaveLength(1)
+})
+
+test('extras cannot hide selected fields or relations', () => {
+	let read = (config: unknown) => relationalSQL(relations, relations.users, config, false)
+	expect(() => read({ extras: { id: sql`1` } })).toThrow(/Duplicate relational field/u)
+	expect(() => read({ with: { posts: true }, extras: { posts: sql`1` } })).toThrow(
+		/Duplicate relational field/u
+	)
+	expect(() => read({ extras: { invalid: false } })).toThrow(/extras/u)
+	expect(() => read({ columns: {}, extras: { skipped: () => undefined } })).toThrow(/No fields/u)
 })
 
 test('relational SQL cannot refer to an unbound CTE through a raw predicate', () => {

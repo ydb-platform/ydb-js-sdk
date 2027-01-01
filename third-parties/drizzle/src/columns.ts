@@ -24,6 +24,7 @@ export class YdbColumn<
 	static override readonly [entityKind] = 'YdbColumn'
 
 	declare readonly vector?: YdbVectorConfig
+	declare readonly customCodec?: object
 
 	override getSQLType(): string {
 		return this.columnType
@@ -34,6 +35,7 @@ export type BuilderConfig = ColumnBuilderBaseConfig<ColumnType>
 
 type ColumnConfig<Data> = ColumnBuilderRuntimeConfig<Data> & {
 	vector?: YdbVectorConfig | undefined
+	customCodec?: object
 }
 
 type UtcColumn =
@@ -60,8 +62,39 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 		this.#decode = decode
 	}
 
+	static mapped<Data>(
+		base: unknown,
+		codec: {
+			encode: ((input: Data) => unknown) | undefined
+			decode: ((input: unknown) => Data) | undefined
+		}
+	) {
+		if (!(base instanceof YdbColumnBuilder))
+			throw new TypeError('Expected a YDB column builder')
+		let { encode: toDriver, decode: fromDriver } = codec
+		let encode = base.#encode
+		let decode = base.#decode
+		let { columnType, name } = base.#config
+		return new YdbColumnBuilder<{
+			dataType: 'custom'
+			data: Data
+			driverParam: value.Primitive | Decimal
+		}>(
+			{ ...columnConfig('custom', columnType, name), customCodec: codec },
+			toDriver ? (input) => encode(toDriver(input)) : encode,
+			fromDriver ? (input) => fromDriver(decode ? decode(input) : input) : decode
+		)
+	}
+
 	#options(patch: Partial<ColumnConfig<T['data']>>) {
 		return [{ ...this.#config, ...patch }, this.#encode, this.#decode] as const
+	}
+
+	/** Override the application type only. The column keeps its original codec and runtime checks. */
+	$type<Data>() {
+		return this as unknown as YdbColumnBuilder<
+			ColumnBuilderBaseConfig<ColumnType> & Omit<T, 'data'> & { data: Data }
+		>
 	}
 
 	notNull() {
@@ -80,7 +113,7 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 			throw new TypeError('Expected a non-null literal DEFAULT')
 		}
 		if (this.#config.hasDefault) throw new Error('Column already has a default')
-		return new YdbColumnBuilder<T & { hasDefault: true }>(
+		return new YdbColumnBuilder<T & { hasDefault: true; hasLiteralDefault: true }>(
 			...this.#options({ default: input, hasDefault: true })
 		)
 	}
@@ -93,13 +126,14 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 
 	/** Generate one client-side UUIDv4 per omitted INSERT value. */
 	defaultRandom(this: T['driverParam'] extends value.Uuid ? YdbColumnBuilder<T> : never) {
-		if (this.#config.columnType !== 'Uuid')
+		if (this.#config.customCodec || this.#config.columnType !== 'Uuid')
 			throw new TypeError('defaultRandom() requires a UUID column')
 		return this.#runtimeDefault(() => crypto.randomUUID())
 	}
 
 	/** YDB evaluates UTC time in the INSERT statement. This does not add a schema DEFAULT. */
 	defaultNow(this: T['driverParam'] extends UtcColumn ? YdbColumnBuilder<T> : never) {
+		if (this.#config.customCodec) throw new TypeError('Use $defaultFn() for custom columns')
 		let now: SQL
 		switch (this.#config.columnType) {
 			case 'Date':
@@ -164,6 +198,8 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 		})
 		if (this.#config.vector)
 			Object.defineProperty(field, 'vector', { value: this.#config.vector })
+		if (this.#config.customCodec)
+			Object.defineProperty(field, 'customCodec', { value: this.#config.customCodec })
 		field.mapToDriverValue = this.#encode
 		if (this.#decode) field.mapFromDriverValue = this.#decode
 		return field
@@ -171,6 +207,7 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 }
 
 export type { YdbColumnBuilder }
+export let mappedColumn = YdbColumnBuilder.mapped
 
 export function columnConfig(dataType: ColumnType, columnType: string, name?: string) {
 	return {

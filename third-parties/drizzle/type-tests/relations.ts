@@ -84,7 +84,6 @@ db.query.users.findMany({ with: { posts: { columns: { name: true } } } })
 db.query.users.findMany({ where: () => true })
 // @ts-expect-error Unbound tables are unavailable.
 drizzle(connectionString).query.users.findMany()
-// @ts-expect-error Correlated filters on other tables require SQL support absent in YQL.
 db.query.users.findMany({ where: { posts: true } })
 let flat = drizzle(connectionString, { relations: defineRelations({ users }) })
 // @ts-expect-error A schema without declared relations does not accept a 'with' clause.
