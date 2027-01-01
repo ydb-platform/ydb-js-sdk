@@ -106,7 +106,11 @@ test('replacement snapshots the batch and re-reads stale IDs on transaction repl
 
 	using server = await startClientServer({
 		async *executeQuery(req) {
-			if (req.parameters['$rows']) {
+			if (
+				req.query.value &&
+				'text' in req.query.value &&
+				req.query.value.text.startsWith('UPSERT')
+			) {
 				yield statusPart(attempts === 1 ? Status.ABORTED : Status.SUCCESS)
 			} else {
 				input.body = 'later'
@@ -133,13 +137,13 @@ test('replacement snapshots the batch and re-reads stale IDs on transaction repl
 		expect(write.txControl?.txSelector).toEqual(server.executions[i - 1]!.txControl?.txSelector)
 
 		expect(
-			write.parameters['$ids']!.value!.items.map((item) => {
+			write.parameters.$p1!.value!.items.map((item) => {
 				return item.value.value
 			})
 		).toEqual([i === 1 ? 2n : 3n])
 
 		expect(
-			write.parameters['$rows']!.value!.items[0]!.items.map((item) => {
+			write.parameters.$p0!.value!.items[0]!.items.map((item) => {
 				return item.value.value
 			})
 		).toContain('first')
@@ -176,7 +180,11 @@ test('projection and patch share the caller transaction and do not read unselect
 }) => {
 	using server = await startClientServer({
 		async *executeQuery(request) {
-			if (request.parameters['$ids']) {
+			if (
+				request.query.value &&
+				'text' in request.query.value &&
+				request.query.value.text.startsWith('SELECT')
+			) {
 				let result = match([1n])
 				result.resultSet!.columns.pop()
 				result.resultSet!.rows[0]!.items.pop()

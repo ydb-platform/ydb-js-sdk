@@ -3,6 +3,16 @@ import { Driver, type DriverOptions } from '@ydbjs/core'
 import { QueryClient, type Transaction } from './client.js'
 import { clients, transactions } from './ctx.js'
 import type { SQLClient, TX } from './index.js'
+import { Fragment, yql } from './yql.js'
+
+/** Bind a complete fragment for QueryExecutor.execute() or stream() without acquiring a session. */
+export function compileFragment(statement: Fragment) {
+	if (!(statement instanceof Fragment)) {
+		throw new TypeError('Expected a fragment from the shared @ydbjs/query installation')
+	}
+
+	return yql`${statement}`
+}
 
 /** Integrations accept exactly one source. Only a new driver takes driver options. */
 export type QueryClientSource =

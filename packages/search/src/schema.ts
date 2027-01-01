@@ -1,5 +1,7 @@
-import { identifier } from '@ydbjs/query'
+import { type Fragment, type UnsafeString, fragment, identifier, join, unsafe } from '@ydbjs/query'
+import { compileFragment } from '@ydbjs/query/interop'
 import type { Type } from '@ydbjs/value'
+import type { List } from '@ydbjs/value/list'
 import { OptionalType } from '@ydbjs/value/optional'
 import {
 	BoolType,
@@ -29,6 +31,20 @@ export function object(value: unknown, where: string): asserts value is Record<s
 	}
 }
 
+// Dropping a hidden or unsupported term could widen a deleteWhere operation.
+export function entries(input: unknown, where: string): [string, unknown][] {
+	object(input, where)
+
+	return Reflect.ownKeys(input).map((key) => {
+		let property = Object.getOwnPropertyDescriptor(input, key)
+		if (typeof key !== 'string' || !property?.enumerable || !('value' in property)) {
+			throw new TypeError(`Expected enumerable string keys and data properties in ${where}`)
+		}
+
+		return [key, property.value]
+	})
+}
+
 export function options(value: unknown, names: readonly string[], where: string) {
 	object(value, where)
 
@@ -48,11 +64,11 @@ export function positive(value: number, name: string, max = Number.MAX_SAFE_INTE
 }
 
 export function quote(name: string) {
-	if (typeof name !== 'string' || !name.trim() || /\p{Cc}/u.test(name)) {
+	if (typeof name !== 'string' || !name.trim() || !name.isWellFormed() || /\p{Cc}/u.test(name)) {
 		throw new TypeError('Expected a non-empty table, column or index name')
 	}
 
-	return identifier(name).toString()
+	return identifier(name)
 }
 
 export function vectorType(field: VectorField) {
@@ -117,28 +133,39 @@ export function keyType(type: unknown): type is Key {
 	)
 }
 
-function checkedIndex(schema: Schema, name: string, index: Index): Index {
-	// HybridRank takes string literals for index names, unlike VIEW and ADD INDEX.
-	if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name)) {
-		throw new TypeError(`Invalid search index name "${name}"`)
+function checkedIndex(schema: Schema, name: string, input: Index): Index {
+	object(input, name)
+
+	// Validate the snapshot used by HybridRank: index names are embedded as string literals.
+	let index = { ...input }
+	let { name: physical = name } = index
+
+	if (!name || typeof physical !== 'string' || !/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(physical)) {
+		throw new TypeError(`Invalid search index name "${physical}"`)
 	}
 
-	let common = ['kind', 'field', 'prefix']
+	let common = ['kind', 'field', 'prefix', 'name']
 	options(
 		index,
 		common.concat(
-			index?.kind === 'vector'
+			index.kind === 'vector'
 				? ['distance', 'similarity', 'levels', 'clusters']
 				: ['ranking', 'tokenizer', 'lowercase', 'stemming']
 		),
 		name
 	)
 
-	let prefix = index.prefix
-	if (prefix !== undefined) {
-		if (!Array.isArray(prefix) || !prefix.length || new Set(prefix).size !== prefix.length) {
+	if (index.prefix !== undefined) {
+		if (!Array.isArray(index.prefix)) {
 			throw new TypeError(`Invalid prefix for ${name}`)
 		}
+
+		let prefix = Object.freeze([...index.prefix])
+		if (!prefix.length || new Set(prefix).size !== prefix.length) {
+			throw new TypeError(`Invalid prefix for ${name}`)
+		}
+
+		index.prefix = prefix
 
 		for (let key of prefix) {
 			let type = schema.columns.get(key)
@@ -200,12 +227,21 @@ function checkedIndex(schema: Schema, name: string, index: Index): Index {
 		throw new TypeError(`Unknown index kind for ${name}`)
 	}
 
-	return Object.freeze(prefix ? { ...index, prefix: Object.freeze([...prefix]) } : { ...index })
+	return Object.freeze(index)
+}
+
+type Layout = {
+	table: string
+	id: Key
+	fields: Fields
+	columns?: Readonly<Partial<Record<string, string>>>
+	indexes?: Indexes
 }
 
 export class Schema {
-	readonly definition: { table: string; id: Key; fields: Fields; indexes: Indexes }
+	readonly definition: Layout & { indexes: Indexes }
 	readonly table: string
+	readonly tableId: UnsafeString
 
 	readonly columns = new Map<string, Type>()
 	readonly vectors = new Map<string, VectorField>()
@@ -216,30 +252,32 @@ export class Schema {
 
 	readonly row: StructType
 	readonly idPosition: number
-	readonly upsertSql: string
-	readonly scoreAlias: string
+	readonly #upsert: Fragment
+	readonly scoreAlias: UnsafeString
 
 	readonly id: Key
 	readonly defaults: string[] = []
 
-	constructor(definition: { table: string; id: Key; fields: Fields; indexes?: Indexes }) {
-		options(definition, ['id', 'table', 'fields', 'indexes'], 'collection')
+	constructor(definition: Layout) {
+		options(definition, ['id', 'table', 'fields', 'indexes', 'columns'], 'collection')
 		this.table = definition.table
-		quote(this.table)
+		this.tableId = Object.freeze(quote(this.table))
 
-		if (!keyType(definition.id)) {
+		let id = definition.id
+		if (!keyType(id)) {
 			throw new TypeError(
 				'id must be a Utf8 or integer key type from the shared @ydbjs/value installation'
 			)
 		}
 
-		this.id = definition.id
+		this.id = id
 		this.columns.set('id', this.id)
 
 		let fields: Fields = Object.create(null)
-		object(definition.fields, 'fields')
+		let input = definition.fields
+		object(input, 'fields')
 
-		for (let [name, field] of Object.entries(definition.fields)) {
+		for (let [name, field] of Object.entries(input)) {
 			quote(name)
 			if (name === 'id' || name.startsWith('$') || name.startsWith('__ydb_')) {
 				throw new TypeError(`Reserved field "${name}"`)
@@ -295,42 +333,98 @@ export class Schema {
 			throw new TypeError('A collection requires at least one field')
 		}
 
-		if (definition.indexes !== undefined) {
-			object(definition.indexes, 'indexes')
+		let indexes = definition.indexes
+		if (indexes !== undefined) {
+			object(indexes, 'indexes')
 
-			for (let [name, index] of Object.entries(definition.indexes)) {
-				this.indexes.set(name, checkedIndex(this, name, index))
+			let names = new Set<string>()
+
+			for (let [name, index] of Object.entries(indexes)) {
+				let checked = checkedIndex(this, name, index)
+				let physical = checked.name ?? name
+
+				if (names.has(physical)) {
+					throw new TypeError(`Duplicate index name "${physical}"`)
+				}
+
+				names.add(physical)
+				this.indexes.set(name, checked)
 			}
+		}
+
+		let columns = definition.columns
+		if (columns !== undefined) {
+			object(columns, 'columns')
+
+			let mapped: Record<string, string> = Object.create(null)
+
+			for (let [field, name] of Object.entries(columns)) {
+				if (!this.columns.has(field)) {
+					throw new TypeError(`Unknown field "${field}" in column mapping`)
+				}
+
+				if (typeof name !== 'string' || name.startsWith('__ydb_') || !name.isWellFormed()) {
+					throw new TypeError(`Invalid column name for "${field}"`)
+				}
+
+				mapped[field] = name
+			}
+
+			columns = Object.freeze(mapped)
 		}
 
 		this.definition = Object.freeze({
 			table: this.table,
 			id: this.id,
 			fields: Object.freeze(fields),
+			...(columns && { columns }),
 			indexes: Object.freeze(Object.fromEntries(this.indexes)),
 		})
 
 		this.row = new StructType([...this.columns.keys()], [...this.columns.values()])
 		this.idPosition = this.row.names.indexOf('id')
 
+		let physical = columns
+			? new Set(this.row.names.map((field) => this.columnName(field)))
+			: this.columns
+		if (physical.size !== this.columns.size) {
+			throw new TypeError('Duplicate column names in collection')
+		}
+
 		let alias = '_search_score'
-		while (this.columns.has(alias)) {
+		while (physical.has(alias)) {
 			alias += '_'
 		}
 
 		this.scoreAlias = quote(alias)
 
-		let columns = this.row.names.map(quote).join(', ')
-		this.upsertSql = `UPSERT INTO ${quote(this.table)} (${columns})
-			SELECT ${columns} FROM AS_TABLE($rows)`
+		// The parameter struct uses logical names even when the table uses different ones.
+		let source = join(
+			this.row.names.map((name) => fragment`${quote(name)}`),
+			', '
+		)
+		let target = columns ? this.columnList(this.row.names) : source
+		this.#upsert = fragment`UPSERT INTO ${this.tableId} (${target})
+			SELECT ${source} FROM`
+	}
+
+	upsert(rows: List) {
+		return fragment`${this.#upsert} AS_TABLE(${rows})`
 	}
 
 	columnName(field: string) {
-		return field
+		return this.definition.columns?.[field] ?? field
 	}
 
 	column(field: string) {
 		return quote(this.columnName(field))
+	}
+
+	columnList(fields: readonly string[]) {
+		return join(
+			fields.map((field) => fragment`${this.column(field)}`),
+			', '
+		)
 	}
 
 	projection(fields: readonly string[]) {
@@ -358,24 +452,26 @@ export class Schema {
 		return index
 	}
 
-	create() {
+	create(ifNotExists = false) {
 		let columns = Array.from(this.columns, ([name, type]) => {
 			let nullable = type instanceof OptionalType
 
-			return (
-				quote(name) +
-				' ' +
-				typeToString(type instanceof OptionalType ? type.itemType : type) +
-				(nullable ? '' : ' NOT NULL')
-			)
+			let typeName = typeToString(base(type))
+			let required = nullable ? fragment`` : fragment` NOT NULL`
+
+			return fragment`${this.column(name)} ${unsafe(typeName)}${required}`
 		})
 
-		return `CREATE TABLE ${quote(this.table)} (${columns.join(', ')}, PRIMARY KEY (\`id\`))`
+		let clause = ifNotExists ? fragment` IF NOT EXISTS` : fragment``
+
+		return compileFragment(
+			fragment`CREATE TABLE${clause} ${this.tableId} (${join(columns, ', ')}, PRIMARY KEY (${this.column('id')}))`
+		).text
 	}
 
 	createIndex(name: string) {
 		let index = this.index(name)
-		let fields = [...(index.prefix ?? []), index.field].map(quote)
+		let fields = this.columnList([...(index.prefix ?? []), index.field])
 
 		let settings: string[]
 		let kind: string
@@ -406,6 +502,9 @@ export class Schema {
 			}
 		}
 
-		return `ALTER TABLE ${quote(this.table)} ADD INDEX ${quote(name)} GLOBAL USING ${kind} ON (${fields.join(', ')}) WITH (${settings.join(', ')})`
+		// DDL settings are literals validated when the schema is declared.
+		return compileFragment(
+			fragment`ALTER TABLE ${this.tableId} ADD INDEX ${quote(index.name ?? name)} GLOBAL USING ${unsafe(kind)} ON (${fields}) WITH (${unsafe(settings.join(', '))})`
+		).text
 	}
 }

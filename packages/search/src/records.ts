@@ -1,46 +1,35 @@
-import type { QueryClient, Transaction } from '@ydbjs/query'
-import type { Value } from '@ydbjs/value'
+import { type Fragment, type QueryClient, type Transaction, fragment, join } from '@ydbjs/query'
+import { compileFragment } from '@ydbjs/query/interop'
 import { List, ListType } from '@ydbjs/value/list'
 import { BoolType, type Primitive, Uint64 } from '@ydbjs/value/primitive'
 
-import { Parameters, filter } from './filter.js'
-import { type Schema, keyType, object, options, positive, quote } from './schema.js'
+import { filter } from './filter.js'
+import { type Schema, entries, keyType, options, positive } from './schema.js'
 import { checkPrimaryKey, checkVectors, describeTable } from './storage.js'
 import { batch, encodeField, scalar } from './values.js'
 
 export function patchStatement(schema: Schema, id: unknown, changes: unknown) {
-	object(changes, 'patch')
-
-	let params = new Parameters()
-	let columns = [schema.column('id')]
-	let assignments = Object.entries(changes).map(([name, value]) => {
+	let columns = ['id']
+	let assignments = entries(changes, 'patch').map(([name, value]) => {
 		let type = schema.columns.get(name)
 		if (!type || name === 'id' || value === undefined) {
 			throw new TypeError(`Invalid patch field "${name}"`)
 		}
 
-		columns.push(schema.column(name))
-		return params.add(encodeField(schema, name, type, value))
+		columns.push(name)
+		return fragment`${encodeField(schema, name, type, value)}`
 	})
 
 	if (!assignments.length) {
 		throw new TypeError('Expected at least one patch field')
 	}
 
-	let key = params.add(scalar(schema.id, id))
-	let sql = `UPDATE ${quote(schema.table)} ON (${columns.join(', ')}) VALUES (${key}, ${assignments.join(', ')})`
+	let key = scalar(schema.id, id)
 
-	return { sql, parameters: params.values }
+	return fragment`UPDATE ${schema.tableId} ON (${schema.columnList(columns)}) VALUES (${key}, ${join(assignments, ', ')})`
 }
 
-function replacement(
-	schema: Schema,
-	params: Parameters,
-	group: unknown,
-	records: unknown,
-	maxRows: number
-) {
-	object(group, 'replacement filter')
+function replacement(schema: Schema, group: unknown, records: unknown, maxRows: number) {
 	if (!Array.isArray(records) || !records.length || records.length > maxRows) {
 		throw new RangeError(
 			'Expected 1 to maxRows replacement records. Use deleteWhere to remove a group.'
@@ -48,7 +37,7 @@ function replacement(
 	}
 
 	let rows = batch(schema, records)
-	let conditions = Object.entries(group).map(([name, input]) => {
+	let conditions = entries(group, 'replacement filter').map(([name, input]) => {
 		let type = schema.columns.get(name)
 		if (name === 'id' || (!keyType(type) && !(type instanceof BoolType))) {
 			throw new TypeError(
@@ -65,14 +54,14 @@ function replacement(
 			}
 		}
 
-		return `${schema.column(name)} = ${params.add(expected)}`
+		return fragment`${schema.column(name)} = ${expected}`
 	})
 
 	if (!conditions.length) {
 		throw new TypeError('Expected a non-empty replacement filter')
 	}
 
-	return { where: conditions.join(' AND '), rows }
+	return { where: join(conditions, ' AND '), rows }
 }
 
 // Prepare immutable parameters before the first attempt. Only the matched keys vary on retry.
@@ -89,18 +78,16 @@ export function groupWrite(
 	)
 	let maxRows = positive(request.maxRows, 'maxRows', 4096)
 
-	let params = new Parameters()
 	let next =
 		kind === 'replace'
-			? replacement(schema, params, request.filter, request.records, maxRows)
+			? replacement(schema, request.filter, request.records, maxRows)
 			: undefined
 
-	let table = quote(schema.table)
+	let table = schema.tableId
 	let keyColumn = schema.column('id')
-	let scope = next?.where ?? filter(schema, params, request.filter)
-	let criteria = { ...params.values }
-	let limit = params.add(new Uint64(BigInt(maxRows + 1)))
-	let select: string
+	let scope = next?.where ?? filter(schema, request.filter)
+	let limit = new Uint64(BigInt(maxRows + 1))
+	let select: Fragment
 	let retained = new Set<unknown>()
 
 	if (next) {
@@ -111,14 +98,14 @@ export function groupWrite(
 		})
 
 		// Read both the current group and every incoming key in the same serializable attempt.
-		let incoming = params.add(new List(ids, new ListType(schema.id)))
-		select = `SELECT ${keyColumn} AS \`id\`, (${next.where}) AS matchesGroup FROM ${table}
+		let incoming = new List(ids, new ListType(schema.id))
+		select = fragment`SELECT ${keyColumn} AS \`id\`, (${next.where}) AS matchesGroup FROM ${table}
 			WHERE (${next.where}) OR ${keyColumn} IN ${incoming}`
 	} else {
-		select = `SELECT ${keyColumn} FROM ${table} WHERE ${scope}`
+		select = fragment`SELECT ${keyColumn} FROM ${table} WHERE ${scope}`
 	}
 
-	let sql = `${select} LIMIT ${limit}`
+	let lookup = compileFragment(fragment`${select} LIMIT ${limit}`)
 
 	return async (tx: Transaction, signal: AbortSignal) => {
 		if (
@@ -137,7 +124,7 @@ export function groupWrite(
 
 		let {
 			resultSets: [result],
-		} = await tx.execute<[[unknown, boolean?]]>(sql, params.values, {
+		} = await tx.execute<[[unknown, boolean?]]>(lookup.text, lookup.params, {
 			rowMode: 'array',
 			signal,
 		})
@@ -165,23 +152,22 @@ export function groupWrite(
 			throw new RangeError(`Replacement touches more than maxRows (${maxRows}) distinct IDs`)
 		}
 
-		let statements: string[] = []
-		let bindings: Record<string, Value> = {}
-
+		let statements: Fragment[] = []
 		if (next) {
-			statements.push(schema.upsertSql)
-			bindings['rows'] = next.rows
+			statements.push(schema.upsert(next.rows))
 		}
 
 		if (obsolete.length) {
-			statements.push(`DELETE FROM ${table} WHERE ${keyColumn} IN $ids AND ${scope}`)
-			Object.assign(bindings, criteria)
-			bindings['ids'] = new List(obsolete, new ListType(schema.id))
+			let ids = new List(obsolete, new ListType(schema.id))
+			statements.push(
+				fragment`DELETE FROM ${table} WHERE ${keyColumn} IN ${ids} AND ${scope}`
+			)
 		}
 
 		if (statements.length) {
 			// Keep deletion and replacement together in caller-owned transactions.
-			await tx.execute(statements.join('; '), bindings, { signal })
+			let { text, params } = compileFragment(join(statements, '; '))
+			await tx.execute(text, params, { signal })
 		}
 
 		return result.rows.length

@@ -13,6 +13,7 @@ export type {
 	Definition,
 	Filter,
 	JsonData,
+	JsonFilter,
 	Hit,
 	Index,
 	Metric,
@@ -34,5 +35,6 @@ export {
 } from './store.js'
 
 export { jsonObject } from './values.js'
+export { jsonFilter } from './json-path.js'
 
 export { rerank, type ScoreTexts } from './ranking.js'

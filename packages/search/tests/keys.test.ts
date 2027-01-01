@@ -13,6 +13,7 @@ function openByDocumentId(sql: SQLClient, table: string) {
 	return new SearchCollection(sql, {
 		table,
 		id: new Utf8Type(),
+		columns: { id: 'documentId' },
 		fields: { tenantId: new Utf8Type(), title: new Utf8Type() },
 	})
 }
@@ -21,12 +22,12 @@ async function createTenantTable(sql: SQLClient, table: string, signal: AbortSig
 	let path = sql.identifier(table)
 	await sql`CREATE TABLE ${path} (
 		tenantId Utf8 NOT NULL,
-		id Utf8 NOT NULL,
+		documentId Utf8 NOT NULL,
 		title Utf8 NOT NULL,
-		PRIMARY KEY (tenantId, id)
+		PRIMARY KEY (tenantId, documentId)
 	)`.signal(signal)
 
-	await sql`UPSERT INTO ${path} (tenantId, id, title)
+	await sql`UPSERT INTO ${path} (tenantId, documentId, title)
 		VALUES ('A', '42', 'first'), ('B', '42', 'second')`.signal(signal)
 }
 
@@ -65,7 +66,7 @@ test('point writes cannot use a cached partial key after an external table repla
 	await docs.create(signal)
 	await docs.validate(signal)
 
-	await sql`DROP TABLE ${sql.identifier(table)}`.signal(signal)
+	await sql`DROP TABLE ${docs.table}`.signal(signal)
 	await createTenantTable(sql, table, signal)
 
 	await expect.soft(docs.patch('42', { title: 'changed' }, signal)).rejects.toThrow()
@@ -90,7 +91,7 @@ test('MMR rejects a partial key before a lookup can cross tenant boundaries', as
 		},
 	})
 
-	await sql`CREATE TABLE ${sql.identifier(table)} (
+	await sql`CREATE TABLE ${docs.table} (
 		tenantId Utf8 NOT NULL,
 		id Utf8 NOT NULL,
 		title Utf8 NOT NULL,
@@ -99,7 +100,7 @@ test('MMR rejects a partial key before a lookup can cross tenant boundaries', as
 	)`.signal(signal)
 
 	let vector = new Float32Vector([1, 0])
-	await sql`UPSERT INTO ${sql.identifier(table)} (tenantId, id, title, embedding)
+	await sql`UPSERT INTO ${docs.table} (tenantId, id, title, embedding)
 		VALUES ('A', '42', 'public', ${vector}), ('B', '42', 'private', ${vector})`.signal(signal)
 
 	await expect(

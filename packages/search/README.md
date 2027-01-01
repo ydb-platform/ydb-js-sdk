@@ -99,10 +99,87 @@ await using docs = new SearchCollection(sql, {
 ```
 
 Construction checks the definition locally.
-Use a row table with a single primary key named `id`. Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
-`validate()` checks the full read and write contract, including undeclared required columns without defaults. For a read-only projection over an incompatible layout, such as a LangChain table with a nullable embedding, query the table directly with the SQL tag.
+Use a row table with one primary key. The logical key is always `id`.
+Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
+`validate()` checks the full read and write contract, including undeclared required columns without defaults. For a read-only projection over an incompatible layout, such as a table with a nullable embedding, query the table directly with the SQL tag.
 The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
 Supply an optional final `AbortSignal` to bound the operation, including retries.
+
+### Map an existing table
+
+Use `columns` for physical column names and `name` on an index for its physical name.
+Unmapped fields and indexes keep their logical names.
+In this example, the table has a primary key called `doc_id`, a text column called `doc_text` and an index called `doc_text_bm25`.
+
+```ts
+import { JsonType } from '@ydbjs/value/primitive'
+
+let signal = AbortSignal.timeout(5000)
+
+await using articles = new SearchCollection(sql, {
+  table: 'articles',
+  id: new Utf8Type(),
+
+  fields: {
+    body: new Utf8Type(),
+    metadata: new JsonType(),
+  },
+
+  columns: { id: 'doc_id', body: 'doc_text' },
+  indexes: {
+    lexical: { kind: 'fulltext', field: 'body', name: 'doc_text_bm25' },
+  },
+})
+
+await articles.validate({ indexes: ['lexical'] }, signal)
+
+let matches = await articles.fulltext(
+  {
+    index: 'lexical',
+    text: 'backup',
+    filter: { metadata: { 'tenant.id': 'docs' } },
+    fields: ['body'],
+    limit: 5,
+  },
+  signal
+)
+```
+
+Use logical names for filters, projections, writes, validation and `createIndex('lexical', signal)`.
+Read `matches[0]?.id` and `matches[0]?.fields.body` in the application.
+`describe()` returns the physical names reported by YDB.
+
+### Reuse a filter in YQL
+
+Use the same filter object for Search methods and a custom query.
+For example, to list articles in a thread, join the mapped collection above with a table of document permissions.
+The permission check belongs in the application query.
+
+```ts
+let filter = {
+  metadata: {
+    thread_id: threadId,
+    skillScope: { exists: false },
+  },
+}
+
+let [visible] = await sql`
+  SELECT d.doc_id AS id, d.doc_text AS body
+  FROM ${articles.table} AS d
+  INNER JOIN access_list AS a ON a.document_id = d.doc_id
+  WHERE a.user_id = ${userId}
+    AND ${articles.where(filter, { alias: 'd' })}
+  ORDER BY d.doc_id
+  LIMIT 5
+`.signal(signal)
+```
+
+`articles.table` is the quoted table identifier. Use `articles.definition.table` for the path string.
+`articles.where(filter)` returns a parenthesized Query `Fragment` without the `WHERE` keyword.
+Both work locally, including inside `sql.begin()`. The enclosing SQL or transaction tag binds the values and runs the query.
+Use logical names in `filter`. The optional `alias` qualifies each mapped column. Write physical names in the rest of the SQL.
+Pass filter objects directly to Search methods. A fragment belongs in a SQL template.
+The [SQL integration example](../../examples/search/src/sql.ts) reuses the same price filter for `knn` and a join with local inventory.
 
 ### Share a collection with an integration
 
@@ -138,6 +215,12 @@ await docs.createIndex('titles', signal)
 await docs.createIndex('nearby', signal)
 await docs.validate(signal)
 ```
+
+To allow an existing table during initial setup, use `await docs.create({ ifNotExists: true }, signal)`.
+This leaves an existing table and its attributes untouched and skips index creation. The vector layout must be compatible.
+If the first batch must pass validation before schema setup, call `let write = docs.prepareUpsert(records)` before `create()`, then `await write(signal)` after it.
+Preparation checks and copies the batch locally. Keep the collection open until the write finishes.
+Call `await docs.validate({ indexes: [] }, signal)` to check the table before loading data.
 
 Each DDL statement is independent. Cancellation stops waiting and the server may finish the build.
 After a lost response, inspect the table and index state before retrying DDL. There is no background polling or automatic drop.
@@ -231,12 +314,12 @@ The outer callback owns commit and may run again, so prepare external inputs bef
 ```ts
 await sql.begin({ signal }, async (tx) => {
   let records = docs.withTransaction(tx)
-  await tx`UPDATE docs SET language = ${'en'} WHERE language = ${'eng'}`
+  await tx`UPDATE ${docs.table} SET language = ${'en'} WHERE ${docs.where({ language: 'eng' })}`
   await records.upsert([article])
 })
 ```
 
-Standalone collection methods reject calls inside SQL and raw QueryClient callbacks or transaction hooks on the same client to prevent an independent commit or a wait on the session already in use. Independent clients sharing a driver remain independent.
+Standalone operations that access YDB reject calls inside SQL and raw QueryClient callbacks or transaction hooks on the same client to prevent an independent commit or a wait on the session already in use. Independent clients sharing a driver remain independent.
 
 ## Choose a search
 
@@ -284,8 +367,27 @@ The alpha uses [FulltextScore](https://ydb.tech/docs/en/yql/reference/builtins/f
 Logical groups in `filter` apply to other columns. For example, `text: 'query retries'` with `filter: { $or: [{ category: 'sdk' }, { category: 'operations' }] }` still requires both terms.
 For [HybridRank](https://ydb.tech/docs/en/yql/reference/syntax/select/hybrid_search?version=main), a row can also qualify through the vector branch alone.
 
-Filters combine scalar comparisons by AND. Use `$and`, `$or` and `$not` for groups, `in` and `ne` for membership and inequality, and `gt`, `gte`, `lt`, `lte` for ranges.
-Use `null` and `{ ne: null }` to test nullable columns explicitly. Other comparisons follow YQL null semantics.
+### Filter rows and JSON members
+
+Adjacent fields and JSON members combine with `AND`. Use `$and`, `$or` and `$not` to group conditions.
+For scalar columns, use `in` and `ne` for membership and inequality, and `gt`, `gte`, `lt` and `lte` for ranges.
+Use `null` and `{ ne: null }` to test nullable non-JSON scalar columns explicitly. Other comparisons follow YQL null semantics.
+
+For a `JsonType` or `OptionalType<JsonType>` field, specify a nonempty object keyed by relative paths.
+
+| Filter                                               | Matches                                                                                                                        |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `{ metadata: { 'tenant.id': '1' } }`                 | The nested member is the JSON string `"1"`. Numbers and arrays do not match.                                                   |
+| `{ metadata: { 'tenant.id': { textEquals: '1' } } }` | The scalar compares as text under YDB's lax `JSON_VALUE` rules, including implicit array unwrapping. Both `"1"` and `1` match. |
+| `{ metadata: { skillScope: { exists: false } } }`    | The member is absent. JSON `null` counts as present.                                                                           |
+
+Use `'"tenant.id"'` to select a single key containing a dot.
+Paths accept only member names separated by dots, including quoted names. Wildcards, array subscripts, unknown escapes and methods are rejected.
+For a literal key containing quotes or backslashes, use `JSON.stringify(key)` as the path. Quote the key `'"jsonPath"'` when filtering it alongside a string member named `eq` or `stringEquals` to avoid ambiguity with the old predicate shape.
+For early validation before requesting an embedding, import `jsonFilter` from `@ydbjs/search` and use `filter: { metadata: jsonFilter({ thread_id: threadId }) }`.
+
+### Read search results
+
 Search returns up to `limit` hits (1–4,096) in best-first order, with `id` and selected `fields`. Vector and text searches also return the raw `score`. Lower distances and higher similarities or BM25 scores rank first.
 The default projection omits vectors. Pass `fields: []` for IDs and available scores only. For conditional projections use `fields: includeVector ? ['embedding'] as const : undefined` and check `'embedding' in hit.fields` before reading the vector.
 Select only the fields you need because the result is materialized in memory.

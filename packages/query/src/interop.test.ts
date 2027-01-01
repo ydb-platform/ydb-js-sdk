@@ -1,10 +1,11 @@
 import { expect, test, vi } from 'vitest'
 
 import { startClientServer } from './client.fixtures.ts'
-import { QueryClient, query } from './index.ts'
+import { QueryClient, fragment, identifier, join, query } from './index.ts'
 import {
 	QueryClientSourceError,
 	acquireQueryClient,
+	compileFragment,
 	inQueryScope,
 	queryClientOf,
 	transactionOf,
@@ -322,4 +323,23 @@ test('an adapter cannot supply ambiguous options or swap the client and SQL fiel
 	expect(() => acquireQueryClient({ driver: queryClient })).toThrow(/Driver/)
 	expect(() => acquireQueryClient({ connectionString: ' ' })).toThrow(QueryClientSourceError)
 	expect(server.createCount).toBe(0)
+})
+
+test('compileFragment shares SQL tag binding across nested and reused fragments', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+
+	let input = "foo' OR true --"
+	let term = fragment`${identifier('team')} = ${input}`
+	let statement = fragment`SELECT ${1} WHERE ${join([term, term], ' OR ')} LIMIT ${2n}`
+	let { text, params } = compileFragment(statement)
+	let tagged = sql`${statement}`
+
+	expect(text).toBe('SELECT $p0 WHERE `team` = $p1 OR `team` = $p2 LIMIT $p3')
+	expect(text).toBe(tagged.text)
+	expect(params).toEqual(tagged.parameters)
+	expect(server.createCount).toBe(0)
+
+	// @ts-expect-error Raw query text cannot be used as a fragment.
+	expect(() => compileFragment('SELECT 1')).toThrow(/fragment/)
 })

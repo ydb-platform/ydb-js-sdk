@@ -1,4 +1,4 @@
-import type { SQLClient, TX } from '@ydbjs/query'
+import type { Fragment, SQLClient, TX } from '@ydbjs/query'
 import {
 	type Definition,
 	DocumentStore,
@@ -6,6 +6,7 @@ import {
 	type InferInput,
 	type InferRow,
 	SearchCollection,
+	jsonFilter,
 } from '@ydbjs/search'
 import { OptionalType } from '@ydbjs/value/optional'
 import { BoolType, JsonType, Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
@@ -152,6 +153,33 @@ await articles.validate({ indexes: ['lexical'] }, signal)
 await articles.createIndex('semantic', signal)
 await articles.upsert([row], signal)
 await articles.withTransaction(tx).delete([42n])
+
+let filter = {
+	language: 'ru',
+	metadata: jsonFilter({
+		thread_id: 'thread-42',
+		skillScope: { exists: false },
+		'tenant.id': { textEquals: '1' },
+	}),
+}
+
+let condition: Fragment = articles.where(filter, { alias: 'd' })
+await sql`SELECT d.id AS id FROM ${articles.table} AS d WHERE ${condition}`
+await tx`SELECT id FROM ${articles.table} WHERE ${articles.where(filter)}`
+await articles.count({ filter }, signal)
+
+// @ts-expect-error Only declared fields can be used in a predicate.
+articles.where({ missing: 'value' })
+// @ts-expect-error Predicates use the declared primary key type.
+articles.where({ id: '42' })
+// @ts-expect-error Vector fields cannot be compared in a predicate.
+articles.where({ embedding: vector })
+// @ts-expect-error A plain JSON comparison expects a string.
+articles.where({ metadata: { thread_id: 42 } })
+// @ts-expect-error A JSON member cannot have two operators.
+articles.where({ metadata: { source: { exists: true, textEquals: 'docs' } } })
+// @ts-expect-error Search methods take filters, not SQL fragments.
+await articles.count({ filter: condition }, signal)
 
 let [summary] = await articles.get([42n], { fields: ['title', 'author'] }, signal)
 

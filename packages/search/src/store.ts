@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
 
 import { abortable } from '@ydbjs/abortable'
-import type { QueryClient, QueryExecutor, SQLClient } from '@ydbjs/query'
+import { type QueryClient, type QueryExecutor, type SQLClient, fragment } from '@ydbjs/query'
+import { compileFragment } from '@ydbjs/query/interop'
 import { List, ListType } from '@ydbjs/value/list'
 import { JsonType, Uint32Type, Utf8, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import { Operations, SearchCollection } from './collection.js'
-import { object, options, positive, quote } from './schema.js'
+import { object, options, positive } from './schema.js'
 import type { JsonData } from './types.js'
 import { fieldOverheadBytes, jsonObject, maxBatchBytes } from './values.js'
 
@@ -236,14 +237,12 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 {
 	#operations: Operations
 	#store: ReturnType<typeof collection>
-	#table: string
 
 	constructor(source: SQLClient | QueryClient, config: C) {
 		options(config, ['table', 'embedding'], 'document store')
 
 		this.#operations = new Operations(source)
 		this.#store = collection(this.#operations.client, config.table, config.embedding)
-		this.#table = quote(this.#store.rows.definition.table)
 	}
 
 	[Symbol.dispose]() {
@@ -314,12 +313,16 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 	#header(executor: QueryExecutor, id: string, read: true): Promise<FirstChunk | undefined>
 	#header(executor: QueryExecutor, id: string): Promise<Header | undefined>
 	async #header(executor: QueryExecutor, id: string, read = false) {
-		let columns = read ? ', `documentId`, `chunkIndex`, `text`, `metadata`' : ''
-		let sql = `SELECT \`version\`, \`chunkCount\`${columns} FROM ${this.#table} WHERE \`id\` = $id`
+		let columns = read
+			? fragment`, \`documentId\`, \`chunkIndex\`, \`text\`, \`metadata\``
+			: fragment``
+		let { text, params } = compileFragment(
+			fragment`SELECT \`version\`, \`chunkCount\`${columns} FROM ${this.#store.rows.table} WHERE \`id\` = ${new Utf8(key(id, 0))}`
+		)
 
 		let {
 			resultSets: [result],
-		} = await executor.execute<[Header]>(sql, { id: new Utf8(key(id, 0)) })
+		} = await executor.execute<[Header]>(text, params)
 
 		if (!result || result.truncated) {
 			throw new Error('Incomplete document header result')
@@ -454,10 +457,11 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 							new ListType(new Utf8Type())
 						)
 
-						let sql = `SELECT \`documentId\`, \`version\`, \`chunkIndex\`, \`text\` FROM ${this.#table}
-							WHERE \`id\` IN $ids ORDER BY \`chunkIndex\``
+						let { text, params } =
+							compileFragment(fragment`SELECT \`documentId\`, \`version\`, \`chunkIndex\`, \`text\`
+							FROM ${this.#store.rows.table} WHERE \`id\` IN ${ids} ORDER BY \`chunkIndex\``)
 
-						for await (let part of tx.stream<Chunk>(sql, { ids })) {
+						for await (let part of tx.stream<Chunk>(text, params)) {
 							if (part.truncated) {
 								throw new Error('YDB truncated the document')
 							}

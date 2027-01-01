@@ -66,6 +66,8 @@ async function checkQuery(options: QueryClientSource, signal: AbortSignal) {
 С SQL-тегом или клиентом пакет использует пул приложения. Приложению и пакету нужна общая копия SDK.
 `await using` или `await handle.close()` закроет собственный пул, затем собственный драйвер. Прямой вызов `handle.client.close()` закрыл бы и чужой пул.
 
+Чтобы передать готовый `Fragment` в `session.execute(text, params)` или `tx.stream(text, params)`, вызовите `compileFragment(statement)` из `@ydbjs/query/interop`. Функция возвращает `{ text, params }` с той же нумерацией параметров, что и у SQL-тега, и не занимает сессию. Сначала соберите все фрагменты в один запрос.
+
 Используйте `transactionOf(tx)`, чтобы получить исходную транзакцию для одной попытки `sql.begin()` или `sql.transaction()`.
 Метод `client.ownsTransaction(tx)` проверяет, что транзакцию выдал этот клиент.
 При вложенных вызовах `sql.do()` и `sql.begin()` каждый SQL-тег использует ближайшую сессию или транзакцию своего клиента. Явно переданный тег `tx` всегда привязан к исходной транзакции.

@@ -1,20 +1,22 @@
 import { abortable } from '@ydbjs/abortable'
 import { kRegisterLibrary } from '@ydbjs/core'
 import {
+	type Fragment,
 	type QueryClient,
 	type QueryExecutor,
 	type SQLClient,
 	SessionPoolClosedError,
 	type TX,
 	type Transaction,
+	fragment,
 } from '@ydbjs/query'
-import { inQueryScope, queryClientOf, transactionOf } from '@ydbjs/query/interop'
+import { compileFragment, inQueryScope, queryClientOf, transactionOf } from '@ydbjs/query/interop'
 import { List, ListType } from '@ydbjs/value/list'
 
 import pkg from '../package.json' with { type: 'json' }
-import { Parameters as Bindings, filter } from './filter.js'
+import { filter } from './filter.js'
 import { groupWrite, patchStatement } from './records.js'
-import { Schema, options, positive, quote } from './schema.js'
+import { Schema, options, positive } from './schema.js'
 import { ann, fulltext, hybrid, knn } from './search.js'
 import type {
 	Ann,
@@ -136,12 +138,14 @@ class Documents<K extends Key, F extends Fields> {
 			return
 		}
 
+		let { text, params } = compileFragment(this.#schema.upsert(rows))
+
 		await this.#layout.check(operation, this.#tx)
 
 		await this.#execute(operation, false, (executor) => {
 			return executor.execute(
-				this.#schema.upsertSql,
-				{ rows },
+				text,
+				params,
 				this.#tx ? { signal: operation } : { isolation: 'serializableReadWrite' }
 			)
 		})
@@ -167,17 +171,18 @@ class Documents<K extends Key, F extends Fields> {
 				new ListType(schema.id)
 			)
 
-			let key = quote(schema.columnName('id'))
-			let sql = `DELETE FROM ${quote(schema.table)} ON SELECT * FROM AS_TABLE(
-				ListMap($ids, ($key) -> (AsStruct($key AS ${key})))
-			)`
+			let { text, params } = compileFragment(
+				fragment`DELETE FROM ${schema.tableId} ON SELECT * FROM AS_TABLE(
+					ListMap(${keys}, ($key) -> (AsStruct($key AS ${schema.column('id')})))
+				)`
+			)
 
 			await this.#layout.checkKey(operation, this.#tx)
 
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
-					sql,
-					{ ids: keys },
+					text,
+					params,
 					this.#tx ? { signal: operation } : { isolation: 'serializableReadWrite' }
 				)
 			})
@@ -188,8 +193,7 @@ class Documents<K extends Key, F extends Fields> {
 	count(settings: { filter: Filter<F & { id: K }> }, signal?: AbortSignal): Promise<bigint>
 	count(settings?: { filter: unknown } | AbortSignal, signal?: AbortSignal): Promise<bigint> {
 		return this.#run(settings instanceof AbortSignal ? settings : signal, async (operation) => {
-			let params = new Bindings()
-			let where = ''
+			let where = fragment``
 
 			if (settings instanceof AbortSignal && signal !== undefined) {
 				throw new TypeError('Provide only one count signal')
@@ -197,15 +201,17 @@ class Documents<K extends Key, F extends Fields> {
 
 			if (settings !== undefined && !(settings instanceof AbortSignal)) {
 				options(settings, ['filter'], 'count')
-				where = ' WHERE ' + filter(this.#schema, params, settings.filter)
+				where = fragment` WHERE ${filter(this.#schema, settings.filter)}`
 			}
 
-			let sql = `SELECT COUNT(*) FROM ${quote(this.#schema.table)}${where}`
+			let { text, params } = compileFragment(
+				fragment`SELECT COUNT(*) FROM ${this.#schema.tableId}${where}`
+			)
 
 			return this.#execute(operation, true, async (executor) => {
 				let {
 					resultSets: [result],
-				} = await executor.execute<[[bigint]]>(sql, params.values, {
+				} = await executor.execute<[[bigint]]>(text, params, {
 					signal: operation,
 					rowMode: 'array',
 				})
@@ -230,7 +236,7 @@ class Documents<K extends Key, F extends Fields> {
 	/** Update only the supplied fields. Missing IDs stay absent. */
 	patch(id: Input<K>, changes: Patch<F>, signal?: AbortSignal): Promise<void> {
 		return this.#run(signal, async (operation) => {
-			let { sql, parameters } = patchStatement(this.#schema, id, changes)
+			let { text, params } = compileFragment(patchStatement(this.#schema, id, changes))
 
 			if (Object.keys(changes).some((name) => this.#schema.vectors.has(name))) {
 				await this.#layout.check(operation, this.#tx)
@@ -240,8 +246,8 @@ class Documents<K extends Key, F extends Fields> {
 
 			await this.#execute(operation, false, (executor) => {
 				return executor.execute(
-					sql,
-					parameters,
+					text,
+					params,
 					this.#tx ? { signal: operation } : { isolation: 'serializableReadWrite' }
 				)
 			})
@@ -321,7 +327,9 @@ class Documents<K extends Key, F extends Fields> {
 			}
 
 			let keys = new List([...unique.values()], new ListType(schema.id))
-			let sql = `SELECT ${names.map(quote).join(', ')} FROM ${quote(schema.table)} WHERE \`id\` IN $ids`
+			let { text, params } = compileFragment(
+				fragment`SELECT ${schema.columnList(names)} FROM ${schema.tableId} WHERE ${schema.column('id')} IN ${keys}`
+			)
 
 			await this.#layout.checkKey(operation, this.#tx)
 
@@ -333,11 +341,11 @@ class Documents<K extends Key, F extends Fields> {
 						return schema.nullableJson.has(name)
 					})
 
-				let stream = executor.stream<unknown[]>(
-					sql,
-					{ ids: keys },
-					{ rowMode: 'array', signal: operation, raw }
-				)
+				let stream = executor.stream<unknown[]>(text, params, {
+					rowMode: 'array',
+					signal: operation,
+					raw,
+				})
 
 				for await (let part of stream) {
 					if (part.truncated) {
@@ -517,16 +525,12 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 				let current = new Batch(this.#schema)
 
 				let flush = async () => {
-					let rows = current.value()
+					let { text, params } = compileFragment(this.#schema.upsert(current.value()))
 
 					await this.#tableLayout.check(operation)
 
 					await this.#client.retrySession({ signal: operation }, (session) => {
-						return session.execute(
-							this.#schema.upsertSql,
-							{ rows },
-							{ isolation: 'serializableReadWrite' }
-						)
+						return session.execute(text, params, { isolation: 'serializableReadWrite' })
 					})
 
 					completed += current.rows.length
@@ -623,16 +627,35 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 	}
 
 	/** Create the table only. Load representative vectors before building an ANN index. */
-	create(signal?: AbortSignal): Promise<void> {
-		return this.#operations.run(signal, (operation) => {
-			this.#tableLayout.remember(undefined)
+	create(signal?: AbortSignal): Promise<void>
+	create(settings: { ifNotExists: boolean }, signal?: AbortSignal): Promise<void>
+	create(settings?: AbortSignal | { ifNotExists: boolean }, signal?: AbortSignal) {
+		return this.#operations.run(
+			settings instanceof AbortSignal ? settings : signal,
+			(operation) => {
+				if (settings instanceof AbortSignal && signal !== undefined) {
+					throw new TypeError('Provide only one create signal')
+				}
 
-			if (!this.#schema.vectors.size) {
-				return this.#ddl(this.#schema.create(), operation)
+				let ifNotExists = false
+
+				if (settings !== undefined && !(settings instanceof AbortSignal)) {
+					options(settings, ['ifNotExists'], 'create')
+					ifNotExists = settings.ifNotExists
+					if (typeof ifNotExists !== 'boolean') {
+						throw new TypeError('ifNotExists must be a boolean')
+					}
+				}
+
+				this.#tableLayout.remember(undefined)
+
+				if (!this.#schema.vectors.size) {
+					return this.#ddl(this.#schema.create(ifNotExists), operation)
+				}
+
+				return this.#createVectors(ifNotExists, operation)
 			}
-
-			return this.#createVectors(false, operation)
-		})
+		)
 	}
 
 	async #createVectors(ifNotExists: boolean, signal: AbortSignal) {
@@ -652,6 +675,26 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 
 			await this.#ddl(this.#schema.createIndex(name), operation)
 		})
+	}
+
+	/** Quoted physical path for interpolation into SQL and transaction templates. */
+	get table() {
+		return this.#schema.tableId
+	}
+
+	/** Build a parenthesized predicate without WHERE, using logical field names. */
+	where(expression: Filter<F & { id: K }>, settings?: { alias: string }): Fragment {
+		if (settings === undefined) {
+			return filter(this.#schema, expression)
+		}
+
+		options(settings, ['alias'], 'where')
+		let { alias } = settings
+		if (typeof alias !== 'string') {
+			throw new TypeError('Expected a table alias')
+		}
+
+		return filter(this.#schema, expression, { alias })
 	}
 
 	/** Local declaration. No database access. */
@@ -720,7 +763,7 @@ export class SearchCollection<K extends Key, const F extends Fields, const I ext
 					return this.#schema.nullableJson.has(name)
 				})
 
-			let stream = session.stream<unknown[]>(plan.sql, plan.parameters, {
+			let stream = session.stream<unknown[]>(plan.text, plan.params, {
 				rowMode: 'array',
 				raw,
 				isolation: 'snapshotReadOnly',
