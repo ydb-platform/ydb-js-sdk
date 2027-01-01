@@ -1,13 +1,11 @@
 import { createHash } from 'node:crypto'
 
 import { abortable } from '@ydbjs/abortable'
-import { type QueryClient, type QueryExecutor, type SQLClient, fragment } from '@ydbjs/query'
-import { compileFragment } from '@ydbjs/query/interop'
-import { List, ListType } from '@ydbjs/value/list'
-import { JsonType, Uint32Type, Utf8, Utf8Type } from '@ydbjs/value/primitive'
+import type { QueryClient, SQLClient } from '@ydbjs/query'
+import { JsonType, Uint32Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
-import { Operations, SearchCollection } from './collection.js'
+import { Operations, SearchCollection, type SearchRecords } from './collection.js'
 import { object, options, positive } from './schema.js'
 import type { JsonData } from './types.js'
 import { fieldOverheadBytes, jsonObject, maxBatchBytes } from './values.js'
@@ -44,10 +42,6 @@ export type DocumentHit = {
 	score?: number
 }
 
-type Header = { version: string; chunkCount: number }
-type Chunk = { documentId: string; version: string; chunkIndex: number; text: string }
-type FirstChunk = Header & Chunk & { metadata: Metadata }
-
 type Mode = 'fulltext' | 'knn' | 'ann' | 'hybrid'
 
 export class DocumentConflictError extends Error {
@@ -57,21 +51,34 @@ export class DocumentConflictError extends Error {
 	}
 }
 
-function collection(client: QueryClient, table: string, model?: EmbeddingModel) {
-	let id = new Utf8Type()
-	let fields = {
-		documentId: new Utf8Type(),
-		version: new Utf8Type(),
-		chunkIndex: new Uint32Type(),
-		chunkCount: new Uint32Type(),
-		text: new Utf8Type(),
-		metadata: new JsonType(),
-	}
+let maxChunks = 4096
+let primaryKey = ['documentId', 'chunkIndex'] as const
 
+let passageFields = {
+	documentId: new Utf8Type(),
+	chunkIndex: new Uint32Type(),
+	version: new Utf8Type(),
+	chunkCount: new Uint32Type(),
+	text: new Utf8Type(),
+	metadata: new JsonType(),
+}
+
+let passageColumnCount = Object.keys(passageFields).length
+
+type PassageRecords = SearchRecords<typeof primaryKey, typeof passageFields>
+
+function collection(client: QueryClient, table: string, model?: EmbeddingModel) {
 	let lexical = { kind: 'fulltext', field: 'text' } as const
 
 	if (model === undefined) {
-		return { rows: new SearchCollection(client, { table, id, fields, indexes: { lexical } }) }
+		return {
+			rows: new SearchCollection(client, {
+				table,
+				primaryKey,
+				fields: passageFields,
+				indexes: { lexical },
+			}),
+		}
 	}
 
 	options(model, ['model', 'dimensions', 'embed', 'embedQuery'], 'embedding')
@@ -89,8 +96,8 @@ function collection(client: QueryClient, table: string, model?: EmbeddingModel) 
 	let embedding = { vector: Float32Vector, dimensions: model.dimensions, model: model.model }
 	let rows = new SearchCollection(client, {
 		table,
-		id,
-		fields: { ...fields, embedding },
+		primaryKey,
+		fields: { ...passageFields, embedding },
 		indexes: {
 			lexical,
 			semantic: { kind: 'vector', field: 'embedding', similarity: 'cosine' },
@@ -106,14 +113,9 @@ function checkText(value: unknown, name: string): asserts value is string {
 	}
 }
 
-function key(id: string, position: number) {
-	return id + '#' + position
-}
-
-function keys(id: string, start: number, end: number) {
-	return Array.from({ length: end - start }, (_, i) => {
-		return key(id, start + i)
-	})
+function checkHeader(head: { version: string; chunkCount: number }) {
+	positive(head.chunkCount, 'stored chunk count', maxChunks)
+	checkText(head.version, 'stored version')
 }
 
 function prepare(input: DocumentInput, model?: EmbeddingModel) {
@@ -143,7 +145,7 @@ function prepare(input: DocumentInput, model?: EmbeddingModel) {
 		throw new TypeError('Expected an array of chunks')
 	}
 
-	let chunkCount = positive(source.length, 'chunk count', 4096)
+	let chunkCount = positive(source.length, 'chunk count', maxChunks)
 	let chunks = Array.from<string>(source)
 
 	let { metadata: data = {} } = input
@@ -156,15 +158,15 @@ function prepare(input: DocumentInput, model?: EmbeddingModel) {
 	let idBytes = Buffer.byteLength(id)
 	let size =
 		chunkCount *
-		(7 * fieldOverheadBytes +
-			idBytes * 2 +
+		(passageColumnCount * fieldOverheadBytes +
+			idBytes +
 			Buffer.byteLength(serialized) +
 			versionBytes +
 			vectorBytes)
 
-	for (let [index, text] of chunks.entries()) {
+	for (let text of chunks) {
 		checkText(text, 'chunk')
-		size += 1 + String(index).length + Buffer.byteLength(text)
+		size += Buffer.byteLength(text)
 		if (size > maxBatchBytes) {
 			throw new RangeError('Document exceeds the 8 MiB batch payload limit')
 		}
@@ -182,6 +184,60 @@ function prepare(input: DocumentInput, model?: EmbeddingModel) {
 		version,
 		chunkCount,
 	}
+}
+
+type Prepared = ReturnType<typeof prepare>
+
+async function readHeader(
+	rows: Pick<PassageRecords, 'get'>,
+	{ id, expected }: Prepared,
+	signal: AbortSignal
+) {
+	let [head] = await rows.get(
+		[{ documentId: id, chunkIndex: 0 }],
+		{ fields: ['version', 'chunkCount'] },
+		signal
+	)
+
+	if (head) {
+		checkHeader(head)
+	}
+
+	if (expected !== undefined && expected !== (head?.version ?? null)) {
+		throw new DocumentConflictError()
+	}
+
+	return head
+}
+
+async function replace<R>(
+	rows: Pick<PassageRecords, 'get' | 'deleteWhere'> & {
+		upsert(records: readonly R[], signal: AbortSignal): Promise<void>
+	},
+	records: readonly R[],
+	document: Prepared,
+	signal: AbortSignal
+) {
+	let { id, version, chunkCount } = document
+	let head = await readHeader(rows, document, signal)
+
+	if (head?.version === version) {
+		return { version, chunkCount, changed: false }
+	}
+
+	if (head && head.chunkCount > chunkCount) {
+		await rows.deleteWhere(
+			{
+				filter: { documentId: id, chunkIndex: { gte: chunkCount, lt: head.chunkCount } },
+				maxRows: head.chunkCount - chunkCount,
+			},
+			signal
+		)
+	}
+
+	await rows.upsert(records, signal)
+
+	return { version, chunkCount, changed: true }
 }
 
 function encodeEmbedding(value: Embedding, dimensions: number) {
@@ -310,110 +366,46 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 		)
 	}
 
-	#header(executor: QueryExecutor, id: string, read: true): Promise<FirstChunk | undefined>
-	#header(executor: QueryExecutor, id: string): Promise<Header | undefined>
-	async #header(executor: QueryExecutor, id: string, read = false) {
-		let columns = read
-			? fragment`, \`documentId\`, \`chunkIndex\`, \`text\`, \`metadata\``
-			: fragment``
-		let { text, params } = compileFragment(
-			fragment`SELECT \`version\`, \`chunkCount\`${columns} FROM ${this.#store.rows.table} WHERE \`id\` = ${new Utf8(key(id, 0))}`
-		)
-
-		let {
-			resultSets: [result],
-		} = await executor.execute<[Header]>(text, params)
-
-		if (!result || result.truncated) {
-			throw new Error('Incomplete document header result')
-		}
-
-		let head = result.rows[0]
-		if (head) {
-			positive(head.chunkCount, 'stored chunk count', 4096)
-			checkText(head.version, 'stored version')
-		}
-
-		return head
-	}
-
 	/** Replace one document atomically. An identical version skips embedding and writes. */
 	add(input: DocumentInput, signal?: AbortSignal) {
 		return this.#operations.run(signal, async (operation) => {
 			let store = this.#store
-			let { id, expected, chunks, chunkCount, metadata, version } = prepare(
-				input,
-				store.model
-			)
+			let document = prepare(input, store.model)
+			let { id, chunks, chunkCount, metadata, version } = document
+
+			function record(text: string, chunkIndex: number) {
+				return { documentId: id, chunkIndex, chunkCount, metadata, version, text }
+			}
 
 			let client = this.#operations.client
-			let vectors: Float32Vector[] | undefined
 
 			if (store.model) {
 				await store.rows.validateVectors(operation)
 
-				let head = await client.retrySession(
-					{ signal: operation, idempotent: true },
-					(session) => {
-						return this.#header(session, id)
-					}
-				)
-
-				if (expected !== undefined && expected !== (head?.version ?? null)) {
-					throw new DocumentConflictError()
-				}
-
+				let head = await readHeader(store.rows, document, operation)
 				if (head?.version === version) {
 					return { version, chunkCount, changed: false }
 				}
 
 				// Do not hold a session across a provider call or overwrite an intervening edit.
-				expected = head?.version ?? null
-				vectors = await embed(store.model, chunks, operation)
+				document.expected = head?.version ?? null
+
+				let vectors = await embed(store.model, chunks, operation)
+				let records = chunks.map((text, i) => ({
+					...record(text, i),
+					embedding: vectors[i]!,
+				}))
+
+				return client.retryTransaction({ signal: operation }, (tx) =>
+					replace(store.rows.withTransaction(tx), records, document, operation)
+				)
 			}
 
-			let records = chunks.map((text, chunkIndex) => {
-				return {
-					id: key(id, chunkIndex),
-					documentId: id,
-					chunkIndex,
-					chunkCount,
-					metadata,
-					version,
-					text,
-				}
-			})
+			let records = chunks.map(record)
 
-			return client.retryTransaction({ signal: operation }, async (tx) => {
-				let head = await this.#header(tx, id)
-
-				if (expected !== undefined && expected !== (head?.version ?? null)) {
-					throw new DocumentConflictError()
-				}
-
-				if (head?.version === version) {
-					return { version, chunkCount, changed: false }
-				}
-
-				if (head && head.chunkCount > chunkCount) {
-					await store.rows
-						.withTransaction(tx)
-						.delete(keys(id, chunkCount, head.chunkCount), operation)
-				}
-
-				if (store.model) {
-					await store.rows.withTransaction(tx).upsert(
-						records.map((record, i) => {
-							return { ...record, embedding: vectors![i]! }
-						}),
-						operation
-					)
-				} else {
-					await store.rows.withTransaction(tx).upsert(records, operation)
-				}
-
-				return { version, chunkCount, changed: true }
-			})
+			return client.retryTransaction({ signal: operation }, (tx) =>
+				replace(store.rows.withTransaction(tx), records, document, operation)
+			)
 		})
 	}
 
@@ -424,51 +416,45 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 			return this.#operations.client.retryTransaction(
 				{ signal: operation, isolation: 'snapshotReadOnly', idempotent: true },
 				async (tx) => {
-					let head = await this.#header(tx, id, true)
+					let rows: Pick<PassageRecords, 'get' | 'getRange'> =
+						this.#store.rows.withTransaction(tx)
+
+					let [head] = await rows.get(
+						[{ documentId: id, chunkIndex: 0 }],
+						{ fields: ['version', 'chunkCount', 'text', 'metadata'] },
+						operation
+					)
 
 					if (!head) {
 						return undefined
 					}
 
+					checkHeader(head)
 					let { version, chunkCount, metadata } = head
 					object(metadata, 'stored metadata')
-					let chunks: string[] = []
-
-					let append = (row: Chunk) => {
-						if (
-							row.documentId !== id ||
-							row.version !== version ||
-							row.chunkIndex !== chunks.length
-						) {
-							throw new Error('Inconsistent document passage')
-						}
-
-						chunks.push(row.text)
-					}
-
-					append(head)
+					let chunks = [head.text]
 
 					if (chunkCount > 1) {
 						// Only the first passage needs metadata. Never fetch embeddings to read a document.
-						let ids = new List(
-							Array.from({ length: chunkCount - 1 }, (_, i) => {
-								return new Utf8(key(id, i + 1))
-							}),
-							new ListType(new Utf8Type())
+						let tail = await rows.getRange(
+							{
+								filter: { documentId: id, chunkIndex: { gte: 1, lt: chunkCount } },
+								fields: ['version', 'text'],
+								limit: chunkCount - 1,
+							},
+							operation
 						)
 
-						let { text, params } =
-							compileFragment(fragment`SELECT \`documentId\`, \`version\`, \`chunkIndex\`, \`text\`
-							FROM ${this.#store.rows.table} WHERE \`id\` IN ${ids} ORDER BY \`chunkIndex\``)
-
-						for await (let part of tx.stream<Chunk>(text, params)) {
-							if (part.truncated) {
-								throw new Error('YDB truncated the document')
+						for (let row of tail) {
+							if (
+								row.documentId !== id ||
+								row.version !== version ||
+								row.chunkIndex !== chunks.length
+							) {
+								throw new Error('Inconsistent document passage')
 							}
 
-							for (let row of part.rows) {
-								append(row)
-							}
+							chunks.push(row.text)
 						}
 
 						if (chunks.length !== chunkCount) {
@@ -483,22 +469,15 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 	}
 
 	delete(id: string, signal?: AbortSignal) {
-		return this.#operations.run(signal, (operation) => {
+		return this.#operations.run(signal, async (operation) => {
 			checkText(id, 'id')
 
-			return this.#operations.client.retryTransaction({ signal: operation }, async (tx) => {
-				let head = await this.#header(tx, id)
+			let deleted = await this.#store.rows.deleteWhere(
+				{ filter: { documentId: id }, maxRows: maxChunks },
+				operation
+			)
 
-				if (!head) {
-					return false
-				}
-
-				await this.#store.rows
-					.withTransaction(tx)
-					.delete(keys(id, 0, head.chunkCount), operation)
-
-				return true
-			})
+			return deleted > 0
 		})
 	}
 
@@ -519,7 +498,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 			positive(limit, 'limit', 4096)
 
 			let store = this.#store
-			let fields = ['documentId', 'chunkIndex', 'text', 'metadata', 'version'] as const
+			let fields = ['text', 'metadata', 'version'] as const
 
 			if (mode === 'fulltext') {
 				let query = { text, limit, fields }
@@ -558,16 +537,16 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 }
 
 function passage(hit: {
+	id: { documentId: string; chunkIndex: number }
 	fields: {
-		documentId: string
-		chunkIndex: number
 		text: string
 		metadata: JsonData
 		version: string
 	}
 	score?: number
 }): DocumentHit {
-	let { documentId: id, chunkIndex, text, metadata, version } = hit.fields
+	let { documentId: id, chunkIndex } = hit.id
+	let { text, metadata, version } = hit.fields
 	object(metadata, 'stored metadata')
 
 	let result = { id, chunkIndex, text, metadata: metadata as Metadata, version }

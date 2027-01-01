@@ -670,6 +670,77 @@ test.runIf(main)(
 	}
 )
 
+let passageFields = {
+	documentId: new Utf8Type(),
+	chunkIndex: new Uint32Type(),
+	chunkCount: new Uint32Type(),
+	version: new Utf8Type(),
+	text: new Utf8Type(),
+	metadata: new JsonType(),
+}
+
+let passagesDefinition = {
+	fields: passageFields,
+	primaryKey: ['documentId', 'chunkIndex'],
+} as const
+
+test('document operations reject a table keyed by a synthetic string without changing it', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	await using legacy = new SearchCollection(sql, {
+		table,
+		id: new Utf8Type(),
+		fields: passageFields,
+	})
+	await legacy.create(signal)
+
+	let original = {
+		id: 'guide#0',
+		documentId: 'guide',
+		chunkIndex: 0,
+		chunkCount: 1,
+		version: 'v1',
+		text: 'original',
+		metadata: {},
+	}
+
+	await legacy.upsert([original], signal)
+
+	await using store = new DocumentStore(sql, { table })
+	await expect
+		.soft(store.search({ text: 'original', limit: 1 }, signal))
+		.rejects.toThrow(/primary key/i)
+	await expect.soft(store.validate(signal)).rejects.toThrow(/primary key/i)
+	await expect.soft(store.get('guide', signal)).rejects.toThrow(/primary key/i)
+	await expect
+		.soft(store.add({ id: 'guide', text: 'updated' }, signal))
+		.rejects.toThrow(/primary key/i)
+	await expect.soft(store.delete('guide', signal)).rejects.toThrow(/primary key/i)
+
+	expect(await legacy.get([original.id], signal)).toEqual([original])
+})
+
+test('document reads reject mixed versions and missing passages', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	await using passages = new SearchCollection(sql, { table, ...passagesDefinition })
+	await passages.create(signal)
+
+	await using store = new DocumentStore(sql, { table })
+	let id = 'guide'
+	let tail = { documentId: id, chunkIndex: 2 }
+
+	await store.add({ id, chunks: ['first', 'second', 'last'] }, signal)
+
+	await passages.patch(tail, { version: 'different' }, signal)
+	await expect(store.get(id, signal)).rejects.toThrow(/Inconsistent document passage/)
+
+	await passages.delete([tail], signal)
+	await expect(store.get(id, signal)).rejects.toThrow(/Missing document passages/)
+})
+
 test.runIf(main)(
 	'replacing a document removes obsolete passages and preserves adjacent IDs',
 	async ({ db: { sql, table }, signal }) => {
@@ -677,10 +748,22 @@ test.runIf(main)(
 		await store.create(signal)
 		await store.validate(signal)
 
+		await using passages = new SearchCollection(sql, { table, ...passagesDefinition })
+		let actual = await passages.describe(signal)
+		expect(actual.primaryKey).toEqual(['documentId', 'chunkIndex'])
+		expect(actual.columns.map((column) => column.name)).not.toContain('id')
+
 		let id = 'guide#0'
-		let chunks = ['one', 'two', 'three', 'obsolete', 'stale']
+		let chunks = [
+			'one',
+			'two',
+			'three',
+			'obsolete',
+			...Array.from({ length: 9 }, (_, i) => 'part ' + i),
+		]
 		let first = await store.add({ id, chunks, createOnly: true }, signal)
 		await store.add({ id: 'guide', text: 'unrelated' }, signal)
+		await store.add({ id: 'guide#0#1', text: 'neighbor' }, signal)
 
 		expect(await store.add({ id, chunks }, signal)).toEqual({ ...first, changed: false })
 		expect(await store.search({ text: 'obsolete', limit: 5 }, signal)).toMatchObject([
@@ -689,6 +772,7 @@ test.runIf(main)(
 
 		let edit = await store.get(id, signal)
 		expect(edit?.version).toBe(first.version)
+		expect(edit?.chunks).toEqual(chunks)
 
 		let metadata = { language: 'en' }
 		let update = await store.add(
@@ -707,12 +791,15 @@ test.runIf(main)(
 			chunks: chunks.slice(0, 3),
 		})
 		expect(await store.search({ text: 'obsolete', limit: 5 }, signal)).toEqual([])
+		expect(await passages.count({ filter: { documentId: id } }, signal)).toBe(3n)
 
 		expect(await store.delete(id, signal)).toBe(true)
 		expect(await store.delete(id, signal)).toBe(false)
 		expect(await store.get(id, signal)).toBeUndefined()
 		expect(await store.search({ text: 'one', limit: 5 }, signal)).toEqual([])
+		expect(await passages.count({ filter: { documentId: id } }, signal)).toBe(0n)
 		expect(await store.get('guide', signal)).toMatchObject({ chunks: ['unrelated'] })
+		expect(await store.get('guide#0#1', signal)).toMatchObject({ chunks: ['neighbor'] })
 	}
 )
 
@@ -757,22 +844,24 @@ test.runIf(main)(
 		)
 
 		let id = 'manual'
+		let chunks = ['overview', 'recovery']
+		let passage = { id, chunkIndex: 1, text: 'recovery' }
 		let pending = store.add({ id, text: 'slow' }, signal)
 
 		try {
 			await abortable(signal, Promise.race([entered.promise, pending]))
-			await store.add({ id, text: 'recovery' }, signal)
+			await store.add({ id, chunks }, signal)
 		} finally {
 			resume.resolve()
 		}
 
 		await expect(pending).rejects.toBeInstanceOf(DocumentConflictError)
-		expect((await store.add({ id, text: 'recovery' }, signal)).changed).toBe(false)
+		expect((await store.add({ id, chunks }, signal)).changed).toBe(false)
 		expect(calls).toBe(2)
 
 		let hits = await store.search({ mode: 'knn', text: 'recover', limit: 1 }, signal)
-		expect(hits).toMatchObject([{ id, text: 'recovery', score: 1 }])
-		expect(await store.get(id, signal)).toMatchObject({ chunks: ['recovery'] })
+		expect(hits).toMatchObject([{ ...passage, score: 1 }])
+		expect(await store.get(id, signal)).toMatchObject({ chunks })
 
 		await store.add({ id: 'other', chunks: ['snapshots', 'storage'] }, signal)
 		await store.createVectorIndex(signal)
@@ -780,10 +869,10 @@ test.runIf(main)(
 		await store.validate({ mode: 'hybrid' }, signal)
 
 		let nearest = await store.search({ mode: 'ann', text: 'recover', limit: 1 }, signal)
-		expect(nearest).toMatchObject([{ id, text: 'recovery' }])
+		expect(nearest).toMatchObject([passage])
 
 		let hybrid = await store.search({ mode: 'hybrid', text: 'recover', limit: 1 }, signal)
-		expect(hybrid).toMatchObject([{ id, text: 'recovery' }])
+		expect(hybrid).toMatchObject([passage])
 		expect(hybrid[0]).not.toHaveProperty('score')
 
 		await sql`ALTER TABLE ${sql.identifier(table)} DROP INDEX lexical`.signal(signal)
@@ -799,7 +888,6 @@ test('an index cannot establish which embedding model produced the stored vector
 }) => {
 	let name = sql.identifier(table)
 	await sql`CREATE TABLE ${name} (
-		id Utf8 NOT NULL,
 		documentId Utf8 NOT NULL,
 		version Utf8 NOT NULL,
 		chunkIndex Uint32 NOT NULL,
@@ -807,19 +895,14 @@ test('an index cannot establish which embedding model produced the stored vector
 		text Utf8 NOT NULL,
 		metadata Json NOT NULL,
 		embedding String NOT NULL,
-		PRIMARY KEY (id)
+		PRIMARY KEY (documentId, chunkIndex)
 	)`.signal(signal)
 
 	await using external = new SearchCollection(sql, {
 		table,
-		id: new Utf8Type(),
+		primaryKey: passagesDefinition.primaryKey,
 		fields: {
-			documentId: new Utf8Type(),
-			version: new Utf8Type(),
-			chunkIndex: new Uint32Type(),
-			chunkCount: new Uint32Type(),
-			text: new Utf8Type(),
-			metadata: new JsonType(),
+			...passageFields,
 			embedding: { vector: Float32Vector, dimensions: 2 },
 		},
 		indexes: {
@@ -837,12 +920,12 @@ test('an index cannot establish which embedding model produced the stored vector
 	let passage = { version: 'v1', chunkIndex: 0, chunkCount: 1, text: 'test', metadata: {} }
 	await external.upsert(
 		[
-			{ ...passage, id: 'one#0', documentId: 'one', embedding: [1, 0] },
-			{ ...passage, id: 'two#0', documentId: 'two', embedding: [0, 1] },
+			{ ...passage, documentId: 'one', embedding: [1, 0] },
+			{ ...passage, documentId: 'two', embedding: [0, 1] },
 		],
 		signal
 	)
-	await external.createIndex('semantic', signal)
+	await external.indexes.semantic.create(signal)
 	await external.validate(signal)
 	expect(await external.validateVectors(signal)).toBe(true)
 

@@ -8,12 +8,16 @@ import {
 	DescribeTableResultSchema,
 	TableServiceDefinition,
 } from '@ydbjs/api/table'
-import { BytesType, Utf8Type } from '@ydbjs/value/primitive'
+import { BytesType, Uint32Type, Utf8Type } from '@ydbjs/value/primitive'
 
 import type { startClientServer } from '../../query/src/client.fixtures.ts'
 
 // The fixture can represent a table supplied by the app or a model-bound vector table.
-export function mockTables(server: Awaited<ReturnType<typeof startClientServer>>, model?: string) {
+export function mockTables(
+	server: Awaited<ReturnType<typeof startClientServer>>,
+	model?: string,
+	primaryKey: string[] = ['id']
+) {
 	let tables = new Map<string, DescribeTableResult>()
 	let existing = create(DescribeTableResultSchema, {
 		attributes:
@@ -24,9 +28,12 @@ export function mockTables(server: Awaited<ReturnType<typeof startClientServer>>
 							fields: { embedding: { type: 'float', dimensions: 2, model } },
 						}),
 					},
-		primaryKey: ['id'],
+		primaryKey,
 		columns: [
-			{ name: 'id', type: new Utf8Type().encode() },
+			...primaryKey.map((name) => ({
+				name,
+				type: name === 'chunkIndex' ? new Uint32Type().encode() : new Utf8Type().encode(),
+			})),
 			{ name: 'embedding', type: new BytesType().encode() },
 		],
 	})

@@ -30,6 +30,12 @@ let first = await manuals.add(
 	signal
 )
 
+let original = await manuals.get(id, signal)
+assert.deepEqual(original?.chunks, [
+	'Create a database backup.',
+	'Restore a backup from the archive.',
+])
+
 let matches = await manuals.search({ text: 'restore backup', limit: 5 }, signal)
 
 assert.equal(matches[0]?.id, id)
@@ -50,4 +56,5 @@ await manuals.add(
 assert.deepEqual(await manuals.search({ text: 'archive', limit: 5 }, signal), [])
 assert.deepEqual((await manuals.get(id, signal))?.chunks, ['Create a scheduled backup.'])
 
-await manuals.delete(id, signal)
+assert.equal(await manuals.delete(id, signal), true)
+assert.equal(await manuals.get(id, signal), undefined)
