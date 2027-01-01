@@ -330,11 +330,14 @@ await client.dropNode('/local/my-app')
 
 ## Session options
 
+The client uses `recoveryWindow` as its total retry budget after a disconnect and sends it to YDB as the timeout for a detached session.
+When the client stops retrying, YDB may still hold the session's locks.
+
 | Option           | Type          | Default  | Description                                                   |
 | ---------------- | ------------- | -------- | ------------------------------------------------------------- |
-| `recoveryWindow` | `number` (ms) | `30_000` | How long the server preserves the session during a disconnect |
+| `recoveryWindow` | `number` (ms) | `30_000` | Total time to recover, including retry backoff and handshakes |
 | `description`    | `string`      | `''`     | Human-readable label visible in server diagnostics            |
-| `startTimeout`   | `number` (ms) | `3_000`  | Timeout for the initial session handshake                     |
+| `startTimeout`   | `number` (ms) | `3_000`  | Timeout for each session handshake                            |
 | `retryBackoff`   | `number` (ms) | `30`     | Base delay between reconnect attempts                         |
 
 ---
@@ -346,7 +349,7 @@ All error classes are exported from `@ydbjs/coordination` and can be checked wit
 | Error                   | When                                                      | Found in                                |
 | ----------------------- | --------------------------------------------------------- | --------------------------------------- |
 | `SessionClosedError`    | Session was closed (gracefully or destroyed)              | `session.signal.reason`                 |
-| `SessionExpiredError`   | Recovery window expired — server dropped the session      | `session.signal.reason`                 |
+| `SessionExpiredError`   | The client exhausted its recovery window                  | `session.signal.reason`                 |
 | `LeaseReleasedError`    | Semaphore lease was released                              | `lease.signal.reason`                   |
 | `LeaderChangedError`    | A new leader replaced the previous one during `observe()` | `LeaderState.signal.reason`             |
 | `ObservationEndedError` | The `observe()` async iterator finished                   | `LeaderState.signal.reason`             |

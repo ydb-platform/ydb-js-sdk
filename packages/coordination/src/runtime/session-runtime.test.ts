@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { createRuntime } from './session-runtime.ts'
 import { CoordinationSession } from '../session.ts'
+import { SessionExpiredError } from '../errors.ts'
 import {
 	makeFakeDriver,
 	sessionStartedResponse,
@@ -325,37 +326,44 @@ test('session signal aborts when session is destroyed', async () => {
 	expect(runtime.signal.aborted).toBe(true)
 })
 
-test('session signal aborts when recovery window expires', async () => {
-	// Use real timers with short durations so the test stays fast.
-	let { driver, waitForNextStream } = makeFakeDriver()
+test.for([
+	{ retryBackoff: 60, state: 'reconnecting' },
+	{ retryBackoff: 40, state: 'connecting' },
+])(
+	'the original recovery window expires while $state',
+	async ({ retryBackoff, state }, { signal }) => {
+		vi.useFakeTimers()
+		let { driver, waitForNextStream } = makeFakeDriver()
+		let recoveryWindow = 100
+		using session = new CoordinationSession(
+			driver,
+			{ path: '/test', retryBackoff, recoveryWindow },
+			signal
+		)
+		let first = await waitForNextStream()
+		first.respond(sessionStartedResponse(1n))
+		await session.waitReady(signal)
 
-	let firstStreamP = waitForNextStream()
+		first.disconnect()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(session.status).toBe('reconnecting')
+		let ready = session.waitReady(signal).catch((error: unknown) => error)
 
-	let runtime = createRuntime(driver, {
-		path: '/test',
-		startTimeout: 999_999,
-		retryBackoff: 999_999,
-		recoveryWindow: 20,
-	})
+		await vi.advanceTimersByTimeAsync(retryBackoff)
+		let retry = await waitForNextStream()
+		retry.disconnect()
 
-	let firstStream = await firstStreamP
-	firstStream.respond(sessionStartedResponse(1n))
-	await waitForStatus(runtime, 'ready')
+		await vi.advanceTimersByTimeAsync(recoveryWindow - retryBackoff - 1)
+		expect(session.status).toBe(state)
+		expect(session.signal.aborted).toBe(false)
 
-	expect(runtime.status).toBe('ready')
-	expect(runtime.signal.aborted).toBe(false)
-
-	// Disconnect — starts recovery window timer (20 ms real time).
-	firstStream.disconnect()
-	await waitForStatus(runtime, 'reconnecting')
-	expect(runtime.status).toBe('reconnecting')
-
-	// Wait for the recovery window to elapse and the session to expire.
-	await waitForStatus(runtime, 'expired', 2000)
-
-	expect(runtime.status).toBe('expired')
-	expect(runtime.signal.aborted).toBe(true)
-}, 10_000)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(session.status).toBe('expired')
+		expect(session.signal.reason).toBeInstanceOf(SessionExpiredError)
+		expect(await ready).toBe(session.signal.reason)
+		expect(vi.getTimerCount()).toBe(0)
+	}
+)
 
 test('session signal does NOT abort on transport reconnect', async () => {
 	let { driver, waitForNextStream } = makeFakeDriver()

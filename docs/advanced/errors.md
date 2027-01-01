@@ -16,7 +16,7 @@ This guide outlines error classes and handling patterns used by the SDK.
 ### Coordination errors (`@ydbjs/coordination`)
 
 - `SessionClosedError` — session was closed gracefully or destroyed.
-- `SessionExpiredError` — recovery window expired, server dropped the session.
+- `SessionExpiredError` — the client could not restore the session within its recovery window. Server-side cleanup may still be pending.
 - `LeaseReleasedError` — semaphore lease was released (found in `lease.signal.reason`).
 - `LeaderChangedError` — leader changed during `observe()` (found in `LeaderState.signal.reason`).
 - `ObservationEndedError` — the `observe()` iterator finished.
