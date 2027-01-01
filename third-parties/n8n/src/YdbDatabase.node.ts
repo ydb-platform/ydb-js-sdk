@@ -7,7 +7,7 @@ import type {
 	INodeTypeDescription,
 } from 'n8n-workflow'
 
-import { connect, operationSignal, ydbMethods, ydbNode } from './connection.js'
+import { connect, linkOperation, ydbMethods, ydbNode } from './connection.js'
 import { object } from './database-values.js'
 import {
 	describe,
@@ -141,7 +141,8 @@ export class YdbDatabase implements INodeType {
 		let count = this.getInputData().length
 		if (!count) return [[]]
 		let operation = this.getNodeParameter('operation', 0) as string
-		let signal = operationSignal(this)
+		using linked = linkOperation(this)
+		let { signal } = linked
 		using driver = await connect(this, signal)
 		await using client = new QueryClient(driver)
 		if (operation === 'listTables') {

@@ -13,7 +13,7 @@ import type {
 	SupplyData,
 } from 'n8n-workflow'
 
-import { connect, operationSignal } from './connection.js'
+import { connect, linkOperation } from './connection.js'
 
 export type Context = IExecuteFunctions | ISupplyDataFunctions
 export type Lookup = (
@@ -171,7 +171,8 @@ export async function executeSearch(
 	let tool = ctx.getNodeParameter('mode', 0) === 'retrieve-as-tool'
 	let items = ctx.getInputData()
 	let result: INodeExecutionData[] = []
-	let signal = operationSignal(ctx)
+	using linked = linkOperation(ctx)
+	let { signal } = linked
 	using driver = await connect(ctx, signal)
 	await using client = new QueryClient(driver)
 	for (let [i, item] of items.entries()) {
@@ -193,11 +194,10 @@ export function supplySearch(ctx: ISupplyDataFunctions, lookup: Lookup): SupplyD
 	let run = async (text: string, signal?: AbortSignal) => {
 		if (typeof text !== 'string' || !text.trim())
 			throw new TypeError('Expected a non-empty search query.')
-		let budget = operationSignal(ctx)
-		if (signal) budget = AbortSignal.any([budget, signal])
-		using driver = await connect(ctx, budget)
+		using linked = linkOperation(ctx, signal)
+		using driver = await connect(ctx, linked.signal)
 		await using client = new QueryClient(driver)
-		return await lookup(ctx, client, text, 0, budget)
+		return await lookup(ctx, client, text, 0, linked.signal)
 	}
 	let mode = ctx.getNodeParameter('mode', 0)
 	if (mode === 'retriever') {

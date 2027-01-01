@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 
-import { connect, driverSettings, operationSignal, ydbMethods } from './connection.js'
+import { connect, driverSettings, linkOperation, ydbMethods } from './connection.js'
 
 test('credentials reject secrets in URLs and do not echo malformed keys', async ({ signal }) => {
 	let samples = [
@@ -30,7 +30,7 @@ test('credentials reject secrets in URLs and do not echo malformed keys', async 
 
 test('propagates execution cancellation before opening a driver', async () => {
 	let controller = new AbortController()
-	let signal = operationSignal({ getExecutionCancelSignal: () => controller.signal })
+	using operation = linkOperation({ getExecutionCancelSignal: () => controller.signal })
 	let reason = new Error('Workflow stopped')
 	controller.abort(reason)
 	await expect(
@@ -40,53 +40,49 @@ test('propagates execution cancellation before opening a driver', async () => {
 					throw new Error('No credentials expected')
 				},
 			},
-			signal
+			operation.signal
 		)
 	).rejects.toBe(reason)
 })
 
-test('metadata uses only the worker database and needs no stored secret', async () => {
-	let endpoint = 'grpcs://db.example.org:2135/production'
-	vi.stubEnv('N8N_YDB_METADATA_CONNECTION_STRING', endpoint)
-	// Exercise the SDK provider without accessing an instance metadata service.
+test('metadata uses the SDK default unless this credential supplies a token endpoint', async () => {
+	// No instance metadata service is available in CI.
 	using fetch = vi
 		.spyOn(globalThis, 'fetch')
 		.mockImplementation(async () =>
-			Response.json({ access_token: 'test-instance', expires_in: 3600 })
+			Response.json({ access_token: 'instance', expires_in: 3600 })
 		)
-	try {
-		let configuration = driverSettings({ auth: 'metadata' })
-		expect(configuration.connectionString).toBe(endpoint)
-		expect(configuration.options.secureOptions).toBeUndefined()
-		expect(fetch).not.toHaveBeenCalled()
-		expect(await configuration.options.credentialsProvider.getToken()).toBe('test-instance')
-		expect(fetch).toHaveBeenCalledOnce()
-		let stale = driverSettings({
-			auth: 'metadata',
-			connectionString: 'grpc://other.example.org/test',
-			ca: 'old CA',
-			token: 'old',
-		})
-		expect(stale.connectionString).toBe(endpoint)
-		expect(stale.options.secureOptions).toBeUndefined()
-	} finally {
-		vi.unstubAllEnvs()
-	}
+	let primary = driverSettings({
+		auth: 'metadata',
+		connectionString: 'grpcs://db.example.org/one',
+		metadataEndpoint: '',
+	})
+	let endpoint = 'http://localhost:8080/token'
+	let other = driverSettings({
+		auth: 'metadata',
+		connectionString: 'grpcs://other.example.org/two',
+		ca: 'test CA',
+		metadataEndpoint: endpoint,
+	})
+	expect(primary.connectionString).toBe('grpcs://db.example.org/one')
+	expect(other.connectionString).toBe('grpcs://other.example.org/two')
+	expect(other.options.secureOptions).toEqual({ ca: 'test CA' })
+	expect(fetch).not.toHaveBeenCalled()
+	expect(await primary.options.credentialsProvider.getToken()).toBe('instance')
+	expect(await other.options.credentialsProvider.getToken()).toBe('instance')
+	expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+		'http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token',
+		endpoint,
+	])
 })
 
-test('metadata requires a trusted TLS connection configured on the worker', () => {
-	try {
-		vi.stubEnv('N8N_YDB_METADATA_CONNECTION_STRING', undefined)
-		expect(() => driverSettings({ auth: 'metadata' })).toThrow(
-			'N8N_YDB_METADATA_CONNECTION_STRING'
-		)
-		vi.stubEnv('N8N_YDB_METADATA_CONNECTION_STRING', 'grpc://localhost:2136/local')
-		expect(() => driverSettings({ auth: 'metadata' })).toThrow('grpcs://')
-		expect(
-			driverSettings({ auth: 'anonymous', connectionString: 'grpc://localhost:2136/local' })
-				.connectionString
-		).toBe('grpc://localhost:2136/local')
-	} finally {
-		vi.unstubAllEnvs()
-	}
+test('metadata requires the database connection string and rejects an invalid token endpoint', () => {
+	expect(() => driverSettings({ auth: 'metadata' })).toThrow('connection string')
+	expect(() =>
+		driverSettings({
+			auth: 'metadata',
+			connectionString: 'grpcs://db.example.org/one',
+			metadataEndpoint: 'invalid',
+		})
+	).toThrow('Metadata Endpoint')
 })

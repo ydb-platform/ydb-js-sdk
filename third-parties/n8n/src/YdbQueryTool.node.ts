@@ -6,7 +6,7 @@ import type {
 	INodeTypeDescription,
 } from 'n8n-workflow'
 
-import { connect, operationSignal, ydbMethods, ydbNode } from './connection.js'
+import { connect, linkOperation, ydbMethods, ydbNode } from './connection.js'
 import { executeQuery, limit, maxRowsField, queryFields, statement } from './database.js'
 
 export class YdbQueryTool implements INodeType {
@@ -37,7 +37,8 @@ export class YdbQueryTool implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		let request = statement(this, 0)
 		let maxRows = limit(this.getNode().parameters.maxRows ?? maxRowsField.default, 10000)
-		let signal = operationSignal(this)
+		using linked = linkOperation(this)
+		let { signal } = linked
 		using driver = await connect(this, signal)
 		await using client = new QueryClient(driver)
 		let { rows } = await executeQuery(client, request, maxRows, signal, true)

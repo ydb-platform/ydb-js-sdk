@@ -6,7 +6,7 @@ import type {
 	INodeTypeDescription,
 } from 'n8n-workflow'
 
-import { connect, operationSignal, ydbMethods, ydbNode } from './connection.js'
+import { connect, linkOperation, ydbMethods, ydbNode } from './connection.js'
 
 function metadata(value: unknown): Record<string, Uint8Array> {
 	if (typeof value === 'string') {
@@ -140,7 +140,8 @@ export class YdbTopic implements INodeType {
 		if (typeof topic !== 'string' || !topic.trim()) throw new TypeError('Specify a topic path')
 		if (format !== 'json' && format !== 'text') throw new TypeError('Select a payload format')
 		let route = routing(this)
-		let signal = operationSignal(this)
+		using linked = linkOperation(this)
+		let { signal } = linked
 		using driver = await connect(this, signal)
 		using writer = createTopicWriter(driver, { topic, ...route })
 		let confirmed = 0
