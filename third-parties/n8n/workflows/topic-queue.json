@@ -1,0 +1,112 @@
+{
+	"name": "Publish and inspect YDB document jobs",
+	"active": false,
+	"nodes": [
+		{
+			"id": "manual",
+			"name": "Start",
+			"type": "n8n-nodes-base.manualTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"id": "set",
+			"name": "Prepare job",
+			"type": "n8n-nodes-base.set",
+			"typeVersion": 3.4,
+			"position": [240, 0],
+			"parameters": {
+				"assignments": {
+					"assignments": [
+						{
+							"id": "jobId",
+							"name": "jobId",
+							"value": "guide-42-v1",
+							"type": "string"
+						},
+						{
+							"id": "documentId",
+							"name": "documentId",
+							"value": "guide-42",
+							"type": "string"
+						}
+					]
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "publisher",
+			"name": "Queue job",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbTopic",
+			"typeVersion": 1,
+			"position": [480, 0],
+			"parameters": {
+				"topic": "n8n_jobs",
+				"format": "json",
+				"metadata": "{\"source\":\"n8n-demo\"}",
+				"routing": "auto"
+			}
+		},
+		{
+			"id": "queue",
+			"name": "Read jobs",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbTrigger",
+			"typeVersion": 1,
+			"position": [0, 240],
+			"parameters": {
+				"topic": "n8n_jobs",
+				"consumer": "n8n_worker",
+				"format": "json",
+				"batchSize": 1
+			}
+		},
+		{
+			"id": "inspect",
+			"name": "Inspect job",
+			"type": "n8n-nodes-base.noOp",
+			"typeVersion": 1,
+			"position": [240, 240],
+			"parameters": {}
+		}
+	],
+	"connections": {
+		"Start": {
+			"main": [
+				[
+					{
+						"node": "Prepare job",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Prepare job": {
+			"main": [
+				[
+					{
+						"node": "Queue job",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Read jobs": {
+			"main": [
+				[
+					{
+						"node": "Inspect job",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	}
+}
