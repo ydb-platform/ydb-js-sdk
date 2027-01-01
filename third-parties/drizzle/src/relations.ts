@@ -7,7 +7,7 @@ import type {
 	DBQueryConfigOrderBy,
 	EmptyFilter,
 	GetTableViewFieldSelection,
-	TableFilter,
+	RelationsFilter,
 	TableRelationalConfig,
 	TablesRelationalConfig,
 } from 'drizzle-orm/relations'
@@ -23,7 +23,7 @@ type QueryOptions<
 > = {
 	columns?: DBQueryConfigColumns<Fields>
 	extras?: DBQueryConfigExtras<T['table']>
-	where?: TableFilter<T['table']> | EmptyFilter
+	where?: RelationsFilter<T, R> | EmptyFilter
 	orderBy?: DBQueryConfigOrderBy<T['table'], Fields>
 	offset?: number
 	limit?: Kind extends 'many' ? number : never
