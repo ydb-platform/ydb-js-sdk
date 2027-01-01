@@ -14,6 +14,9 @@ let users = ydbTable('users', {
 })
 let row = { id: 1n, name: "Ann's" }
 let session = {
+	execute: async () => {
+		throw new Error('Unexpected query execution')
+	},
 	run: async () => {
 		throw new Error('Unexpected query execution')
 	},
@@ -96,7 +99,7 @@ test('UPDATE and DELETE require an explicit predicate even when dynamic filters 
 
 test('await and execute run one mutation and propagate execution errors', async ({ signal }) => {
 	let run = vi.fn<Session['run']>().mockResolvedValueOnce(undefined)
-	let deletion = remove({ run }, users).where(eq(users.id, 3n))
+	let deletion = remove({ ...session, run }, users).where(eq(users.id, 3n))
 	expect(run).not.toHaveBeenCalled()
 	await deletion
 	expect(run).toHaveBeenCalledTimes(1)
@@ -139,4 +142,42 @@ test('a projection alias cannot redirect DELETE or UPDATE to another column', ()
 			.set({ note: 'ok' })
 			.where(and(eq(users.name, 'Ada'), collision))
 	).toThrow(/SELECT alias/u)
+})
+
+test('returning() uses one native write and maps fields by physical name regardless of result order', async ({
+	signal,
+}) => {
+	let execute = vi.fn<Session['execute']>().mockResolvedValue([{ id: 1n, display_name: 'Ada' }])
+	let base = insert({ ...session, execute }, users, 'insert').values(row)
+	let selected = base.returning({ label: users.name, key: users.id, alsoLabel: users.name })
+	expect(selected.toSQL().sql).toMatch(/ RETURNING `display_name`, `id`$/u)
+	expect(base.toSQL().sql).not.toContain('RETURNING')
+	expect(execute).not.toHaveBeenCalled()
+	expect(await selected.execute({ signal, timeout: 500 })).toEqual([
+		{ label: 'Ada', key: 1n, alsoLabel: 'Ada' },
+	])
+	expect(execute).toHaveBeenCalledExactlyOnceWith(expect.anything(), { signal, timeout: 500 })
+})
+
+test('returning() rejects expressions, ambiguous column aliases and foreign columns before writing', () => {
+	let execute = vi.fn<Session['execute']>()
+	let sameName = ydbTable('users', { id: uint64().primaryKey() })
+	let base = remove({ ...session, execute }, users).where(eq(users.id, 1n))
+	expect(() => base.returning({})).toThrow(/at least one column/u)
+	expect(() => base.returning({ id: sameName.id })).toThrow(/target table column/u)
+	expect(() => base.returning({ label: users.id.as('display_name') })).toThrow(
+		/target table column/u
+	)
+	expect(() => base.returning({ id: sql`1ul` })).toThrow(/target table column/u)
+	expect(execute).not.toHaveBeenCalled()
+})
+
+test('awaiting returning() does not retry failed writes', async () => {
+	let failure = new Error('unknown write outcome')
+	let execute = vi.fn<Session['execute']>().mockRejectedValue(failure)
+	let query = update({ ...session, execute }, users)
+		.set({ note: null })
+		.where(eq(users.id, 9n))
+	await expect(query.returning()).rejects.toBe(failure)
+	expect(execute).toHaveBeenCalledTimes(1)
 })

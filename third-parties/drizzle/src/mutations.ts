@@ -4,14 +4,15 @@ import {
 	SQL,
 	ValueRows,
 	entityKind,
+	getColumnTable,
 	getTableColumns,
 	sql,
 } from 'drizzle-orm'
-import type { YdbColumn, YdbTable } from './core.js'
+import { YdbColumn, type YdbTable } from './core.js'
 import { checkPredicate, checkTable, compile } from './dialect.js'
 import type { ExecuteOptions, Session } from './session.js'
 
-type Writer = Pick<Session, 'run'>
+type Writer = Pick<Session, 'run' | 'execute'>
 let commands = {
 	insert: sql`INSERT INTO`,
 	upsert: sql`UPSERT INTO`,
@@ -24,7 +25,7 @@ type InsertRow<T extends YdbTable, M extends InsertMode> = Values<
 >
 
 export interface InsertBuilder<T extends YdbTable, M extends InsertMode> {
-	values(input: InsertRow<T, M> | readonly InsertRow<T, M>[]): Mutation
+	values(input: InsertRow<T, M> | readonly InsertRow<T, M>[]): Mutation<T>
 }
 
 export type UpdateSet<T extends YdbTable> = {
@@ -33,15 +34,84 @@ export type UpdateSet<T extends YdbTable> = {
 		: GetColumnData<T['_']['columns'][K]> | SQL | undefined
 }
 
-export class Mutation extends QueryPromise<void> {
-	static override readonly [entityKind] = 'YdbMutation'
+type ReturnedFields<T extends YdbTable> = Record<
+	string,
+	T['_']['columns'][keyof T['_']['columns'] & string]
+>
+
+export class ReturningMutation<Row> extends QueryPromise<Row[]> {
+	static override readonly [entityKind] = 'YdbReturningMutation'
 	#session: Writer
 	#query: SQL
+	#fields: [string, YdbColumn][]
 
-	constructor(session: Writer, query: SQL) {
+	constructor(session: Writer, query: SQL, fields: [string, YdbColumn][]) {
 		super()
 		this.#session = session
 		this.#query = query
+		this.#fields = fields
+	}
+
+	toSQL() {
+		return compile(this.#query)
+	}
+
+	override async execute(options?: ExecuteOptions): Promise<Row[]> {
+		let rows = await this.#session.execute(this.#query, options)
+		return rows.map((row) => {
+			let result: Record<string, unknown> = Object.create(null)
+			for (let [key, column] of this.#fields) {
+				let value = row[column.name]
+				result[key] = value === null ? null : column.mapFromDriverValue(value)
+			}
+			return result as Row
+		})
+	}
+}
+
+export class Mutation<T extends YdbTable = YdbTable> extends QueryPromise<void> {
+	static override readonly [entityKind] = 'YdbMutation'
+	#session: Writer
+	#table: T
+	#query: SQL
+
+	constructor(session: Writer, table: T, query: SQL) {
+		super()
+		this.#session = session
+		this.#table = table
+		this.#query = query
+	}
+
+	returning(): ReturningMutation<T['$inferSelect']>
+	returning<Fields extends ReturnedFields<T>>(
+		fields: keyof Fields extends never ? never : Fields
+	): ReturningMutation<{ [K in keyof Fields]: GetColumnData<Fields[K]> }>
+	returning(
+		fields: Record<string, YdbColumn> = getTableColumns(this.#table)
+	): ReturningMutation<unknown> {
+		if (!fields || typeof fields !== 'object' || Array.isArray(fields))
+			throw new TypeError('Expected an object of columns in returning()')
+		let entries = Object.entries(fields)
+		if (!entries.length) throw new Error('returning() requires at least one column')
+		let selected = new Set<YdbColumn>()
+		for (let [key, field] of entries) {
+			if (
+				!(field instanceof YdbColumn) ||
+				field.isAlias ||
+				getColumnTable(field) !== this.#table
+			) {
+				throw new TypeError(
+					`Expected an original target table column for "${key}" in returning()`
+				)
+			}
+			selected.add(field)
+		}
+		// YQL RETURNING accepts each unqualified column only once. Apply aliases in the row mapper.
+		let names = sql.join(
+			Array.from(selected, (field) => sql.identifier(field.name)),
+			sql`, `
+		)
+		return new ReturningMutation(this.#session, sql`${this.#query} RETURNING ${names}`, entries)
 	}
 
 	toSQL() {
@@ -118,13 +188,14 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 			let values = new ValueRows(cells, columns)
 			return new Mutation(
 				session,
+				table,
 				sql`${commands[mode]} ${table} (${names}) VALUES ${values}`
 			)
 		},
 	}
 }
 
-function filtered(session: Writer, query: SQL) {
+function filtered<T extends YdbTable>(session: Writer, table: T, query: SQL) {
 	return {
 		// Awaiting a builder without a predicate must not silently succeed.
 		then(): never {
@@ -134,7 +205,7 @@ function filtered(session: Writer, query: SQL) {
 			if (!(condition instanceof SQL))
 				throw new TypeError('Expected a SQL condition in where()')
 			checkPredicate(condition)
-			return new Mutation(session, sql`${query} WHERE ${condition}`)
+			return new Mutation(session, table, sql`${query} WHERE ${condition}`)
 		},
 	}
 }
@@ -148,12 +219,16 @@ export function update<T extends YdbTable>(session: Writer, table: T) {
 				if (value instanceof SQL) checkPredicate(value)
 				return sql`${sql.identifier(column.name)} = ${sql.param(value, column)}`
 			})
-			return filtered(session, sql`UPDATE ${table} SET ${sql.join(assignments, sql`, `)}`)
+			return filtered(
+				session,
+				table,
+				sql`UPDATE ${table} SET ${sql.join(assignments, sql`, `)}`
+			)
 		},
 	}
 }
 
-export function remove(session: Writer, table: YdbTable) {
+export function remove<T extends YdbTable>(session: Writer, table: T) {
 	checkTable(table)
-	return filtered(session, sql`DELETE FROM ${table}`)
+	return filtered(session, table, sql`DELETE FROM ${table}`)
 }
