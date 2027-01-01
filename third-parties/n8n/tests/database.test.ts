@@ -104,6 +104,27 @@ test('Database maps actual table types and preserves item links, nulls and omitt
 	}
 })
 
+test('Bulk Upsert accepts column names that are YQL type names', async ({ signal }) => {
+	let table = 'n8n_table_' + randomUUID().replaceAll('-', '')
+	using driver = new Driver(inject('connectionString'))
+	await using sql = query(driver)
+	let path = sql.identifier(table)
+	await sql`CREATE TABLE ${path} (
+		id Uint32 NOT NULL, \`list\` Utf8 NOT NULL, \`optional\` Utf8, PRIMARY KEY (id)
+	)`.signal(signal)
+	try {
+		let rows = [
+			{ id: 1, list: 'first', optional: null },
+			{ id: 2, list: 'second', optional: 'value' },
+		]
+		let node = new YdbDatabase()
+		await node.execute.call(context(signal, { operation: 'bulkUpsert', table }, rows))
+		expect(await sql`SELECT * FROM ${path} ORDER BY id`.signal(signal)).toEqual([rows])
+	} finally {
+		await sql`DROP TABLE ${path}`.signal(AbortSignal.timeout(10_000))
+	}
+})
+
 test('Query Tool binds parameters as values and rejects dynamic query text', async ({ signal }) => {
 	let text = 'SELECT $id AS id, $note AS note'
 	let note = "O'Reilly"

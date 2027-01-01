@@ -255,7 +255,12 @@ export async function write(
 
 	async function flush() {
 		let rows = new List(...batch)
-		let query = `DECLARE $rows AS ${typeToString(rows.type)}; ${target} SELECT * FROM AS_TABLE($rows)`
+		// DECLARE is required without implicit parameter types. YQL type names can also be columns.
+		let fields = Array.from(
+			batch[0]!.type,
+			([name, type]) => `${identifier(name)}:${typeToString(type)}`
+		)
+		let query = `DECLARE $rows AS List<Struct<${fields.join(',')}>>; ${target} SELECT * FROM AS_TABLE($rows)`
 		await client.retrySession({ signal }, (session) => session.execute(query, { rows }))
 		output.push({
 			json: { acknowledged: batch.length },
