@@ -11,16 +11,21 @@ import {
 	sql,
 } from 'drizzle-orm'
 import { YdbColumn, type YdbTable, getTableConfig } from './core.js'
-import { type ConflictTarget, type InsertValues, ignoreConflicts } from './conflicts.js'
+import {
+	type ConflictTarget,
+	type InsertValues,
+	ignoreConflicts,
+	updateConflicts,
+} from './conflicts.js'
 import { checkPredicate, checkTable, compile } from './dialect.js'
 import { type Operand, YdbSelect, bindQuery, withQueries } from './select.js'
 import {
 	type Source,
 	type YdbCTE,
+	YdbSubquery,
 	decoder,
 	relation,
 	sameStorage,
-	sourceName,
 	sourceSQL,
 } from './sources.js'
 import type { ExecuteOptions, Session } from './session.js'
@@ -32,6 +37,7 @@ let commands = {
 	replace: sql`REPLACE INTO`,
 }
 type InsertMode = keyof typeof commands
+type WriteMode = InsertMode | 'update' | 'conflict'
 type Values<Model> = { [K in keyof Model]: Model[K] | SQL }
 type UpsertModel<T extends YdbTable> = T['$inferInsert'] & {
 	[
@@ -79,11 +85,15 @@ type UpdateColumn<C extends YdbColumn> = YdbColumn & {
 	readonly _: { data: C['_']['data'] } & (C['_']['notNull'] extends true ? { notNull: true } : {})
 }
 
-export type UpdateSet<T extends YdbTable> = {
+type Assignments<T extends YdbTable, Expressions extends boolean> = {
 	[K in keyof T['_']['columns']]?: T['_']['columns'][K]['_']['isPrimaryKey'] extends true
 		? never
-		: GetColumnData<T['_']['columns'][K]> | UpdateColumn<T['_']['columns'][K]> | SQL | undefined
+		: | GetColumnData<T['_']['columns'][K]>
+			| (Expressions extends true ? UpdateColumn<T['_']['columns'][K]> | SQL : never)
+			| undefined
 }
+
+export type UpdateSet<T extends YdbTable> = Assignments<T, true>
 
 type ReturnedFields<T extends YdbTable> = Record<
 	string,
@@ -201,9 +211,25 @@ export class InsertMutation<T extends YdbTable> extends Mutation<T> {
 			bindQuery(ignoreConflicts(table, this.#input, options), this.#ctes)
 		)
 	}
+
+	/** Insert new rows unchanged and apply the literal patch only to matching keys. */
+	onConflictDoUpdate(options: {
+		target: ConflictTarget<T>
+		set: Assignments<T, false>
+	}): Mutation<T> {
+		return this.withStatement((table) =>
+			bindQuery(
+				updateConflicts(table, this.#input, options, (set) =>
+					collect(table, [set], 'conflict')
+				),
+				this.#ctes
+			)
+		)
+	}
 }
 
-function omitted(field: YdbColumn, mode: InsertMode | 'update', key: string) {
+function omitted(field: YdbColumn, mode: WriteMode, key: string) {
+	if (mode === 'conflict') return undefined
 	if (mode === 'update') return field.onUpdateFn
 	if (mode === 'insert') {
 		if (field.defaultFn) return field.defaultFn
@@ -225,11 +251,7 @@ function omitted(field: YdbColumn, mode: InsertMode | 'update', key: string) {
 	return undefined
 }
 
-function collect(
-	table: YdbTable,
-	rows: readonly Record<string, unknown>[],
-	mode: InsertMode | 'update'
-) {
+function collect(table: YdbTable, rows: readonly Record<string, unknown>[], mode: WriteMode) {
 	checkTable(table)
 	if (!rows.length) throw new Error('Expected at least one row')
 	let schema = getTableColumns(table)
@@ -260,7 +282,7 @@ function collect(
 				pending.push({ index: cells.length, generate })
 			}
 			if (value === null && column.notNull) throw new Error(`Column "${key}" cannot be null`)
-			if (mode === 'update' && column.primary) {
+			if ((mode === 'update' || mode === 'conflict') && column.primary) {
 				throw new Error(`Cannot update primary key column "${key}"`)
 			}
 			if (index === 0) columns.push(column)
@@ -395,7 +417,8 @@ function updateFrom(
 ) {
 	let key = getTableConfig(table).primaryKeys[0]
 	if (!key) throw new Error('UPDATE FROM requires a declared primary key')
-	if (sourceName(relation(source)) === getTableName(table))
+	let from = relation(source)
+	if ((from instanceof YdbSubquery ? from._.alias : getTableName(from)) === getTableName(table))
 		throw new Error('Use an alias for a self-join in UPDATE FROM')
 	let keys = key.columns
 	let output = keys.map(

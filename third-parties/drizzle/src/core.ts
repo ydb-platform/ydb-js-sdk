@@ -1,10 +1,24 @@
 export {
+	aggregateList,
+	aggregateListDistinct,
+	countIf,
+	sumIf,
+	maxBy,
+	minBy,
+	percentile,
+	top,
+} from './aggregates.js'
+export {
 	YdbTable,
 	YdbIndexView,
 	indexView,
 	type YdbTableWithColumns,
+	type YdbTableFn,
 	type YdbPrimaryKey,
 	getTableConfig,
+	ydbTableCreator,
+	snakeCase,
+	camelCase,
 	primaryKey,
 	ydbTable,
 } from './table.js'
@@ -59,6 +73,7 @@ export {
 	yson,
 } from './columns.js'
 
+export { customType, type YdbCustomTypeValues, type YdbCustomTypeParams } from './custom-type.js'
 export { decimal, type YdbDecimalConfig } from './decimal.js'
 export { date, date32, datetime, datetime64, timestamp, timestamp64 } from './temporal-modes.js'
 export { createIndex, createTable } from './ddl.js'
