@@ -8,7 +8,7 @@ npm install @ydbjs/mastra @ydbjs/search @ydbjs/core @ydbjs/query @ydbjs/value @m
 
 ## Run the examples
 
-Run the [vector store](../../examples/mastra/src/vector.ts), [search tool](../../examples/mastra/src/tool.ts) and [semantic memory](../../examples/mastra/src/memory.ts) against a test database with schema write access. They create and drop a uniquely named table and need no external model or API key. From a repository checkout with dependencies installed, run
+Run the [vector store](../../examples/mastra/src/vector.ts), [search tool](../../examples/mastra/src/tool.ts), [semantic memory](../../examples/mastra/src/memory.ts) and [Workspace search](../../examples/mastra/src/workspace.ts) against a test database with schema write access. They create and drop a uniquely named table and need no external model or API key. From a repository checkout with dependencies installed, run
 
 ```sh
 npm run build -- --filter=@ydbjs/examples-mastra...
@@ -84,16 +84,14 @@ The adapter reads the layout before data operations and performs an exact KNN se
 - `updateVector({ indexName, id, update })` changes the supplied vector or replaces the full metadata object on an existing row. `deleteVector` accepts an ID. `deleteVectors` accepts IDs or a nonempty filter.
 - Set `maxGroupRows` from 1 to 4096 to enable atomic application deletes by filter and atomic source replacement. For example, pass `deleteFilter: { source: 'manual' }` in the same upsert as a complete new batch. All replacement rows must match this equality group. A conflicting ID outside the group or a union of old and new IDs over budget aborts the operation.
 
-## Use Mastra Memory and Workspace
+## Use Mastra Memory
 
 The [Memory example](../../examples/mastra/src/memory.ts) uses `@mastra/memory` with local embeddings and an in-memory message store. It checks that a closer vector owned by another user cannot hide the matching message, then waits for deletion to finish.
 Run it with `npm run memory --workspace=examples/mastra` after setting `YDB_CONNECTION_STRING`.
 
-Pass `YDBVector` as `vector` to Mastra Memory or as `vectorStore` to Workspace, alongside your embedder. Memory still needs its own message storage.
+Pass `YDBVector` as `vector` to Mastra Memory alongside your embedder. Memory still needs its own message storage.
 Mastra Memory's `metadataIndexes` are optional hints. YDB can filter these JSON fields without creating physical indexes or requiring every message to have a resource ID.
 `SemanticRecall` applies the thread or resource scope and your metadata filter in YDB before selecting the nearest hits.
-Workspace vector search (`mode: 'vector'`) uses `skillScope: { $exists: false }` to exclude scoped documents before `topK`.
-Unset top-level metadata properties are omitted on write. JSON `null` counts as present.
 
 ```ts
 import { SemanticRecall } from '@mastra/core/processors'
@@ -112,7 +110,6 @@ let recall = new SemanticRecall({
 
 Use the same processor for input and output and keep the vector store open while the agent runs.
 When using `@mastra/memory`, wait for `await memory.settled()` before closing the store so that background cleanup can finish.
-Use `maxGroupRows` for Workspace deletion by `sourceFile`. Set the bound high enough for all chunks of a file.
 
 Reserve `memory_messages` (1536 dimensions), `memory_messages_<dimension>` (other dimensions) and `memory_observations_<dimension>` for Memory.
 On these indexes, `deleteVectors` with exactly `{ thread_id: threadId }` or, for messages only, `{ message_id: { $in: ids } }` runs paged cleanup regardless of `maxGroupRows`.
@@ -120,8 +117,68 @@ The adapter checks the stored dimension and commits up to 256 rows at a time, us
 A failure or cancellation can leave committed pages and an uncertain last page. The adapter warns with the confirmed row count and rethrows. Memory can catch background errors, so `settled()` alone does not confirm deletion.
 To finish interrupted cleanup, stop writes to the affected scope and repeat the same filter through `deleteVectors`.
 
-### Metadata filters
+## Search application-managed files with Workspace
 
+Use Workspace for vector search over a dedicated YDB index. The application owns the list of files, prepares chunks and updates the index on confirmed file changes.
+Run the [Workspace example](../../examples/mastra/src/workspace.ts) with `npm run workspace --workspace=examples/mastra` to replace a two-chunk file with one chunk and remove it.
+
+Keep `autoIndexPaths`, `workspace.index()` and `workspace.rebuildSearchIndex()` off this index. [Mastra auto-indexing](https://mastra.ai/docs/sandbox/search) can skip unreadable files and retain deleted ones. It also removes old chunks before embedding their replacements.
+Create a dedicated index with `metadataFields: ['sourceFile']`. If a previous Workspace index lacks that column, populate a fresh index from the original files and switch `searchIndexName` after verification.
+Keep manual documents, Skills and local BM25 indexing separate. The tool configuration below exposes only search to the agent. The application still has write access through the store.
+
+```ts
+import { WORKSPACE_TOOLS, Workspace } from '@mastra/core/workspace'
+import { YDBVector } from '@ydbjs/mastra'
+
+await using store = new YDBVector({ id: 'knowledge', connectionString, maxGroupRows: 128 })
+let indexName = 'files'
+
+await store.createIndex({ indexName, dimension, metadataFields: ['sourceFile'], signal })
+
+let workspace = new Workspace({
+  filesystem,
+  vectorStore: store,
+  searchIndexName: indexName,
+  embedder,
+  tools: {
+    enabled: false,
+    [WORKSPACE_TOOLS.SEARCH.SEARCH]: { enabled: true },
+  },
+})
+
+try {
+  let hits = await workspace.search('restore a backup', { mode: 'vector', topK: 5 })
+
+  for (let hit of hits) {
+    console.log(hit.metadata?.['sourceFile'], hit.content)
+  }
+} finally {
+  await workspace.destroy()
+}
+```
+
+Use the same model for queries and chunks. For each file, compute all embeddings first, then replace the entire file in one call. Supply `sourceFile` and `text` even for a single chunk.
+
+```ts
+await store.upsert({
+  indexName,
+  deleteFilter: { sourceFile },
+  ids: chunks.map((_, i) => JSON.stringify([sourceFile, i])),
+  metadata: chunks.map((text) => ({ sourceFile, text })),
+  vectors,
+  signal,
+})
+```
+
+Keep a stable relative path and process events in order for each file. A failed read or embedding leaves the old rows intact.
+The union of old and new IDs must fit `maxGroupRows`, and the new rows must fit the 8 MiB Search budget. Splitting a replacement into several calls would discard earlier chunks.
+When a file is deleted or a successful read yields no chunks, call `await store.deleteVectors({ indexName, filter: { sourceFile }, signal })`. For a rename, index the new path before deleting the old path. These two writes commit independently.
+A failed directory scan cannot establish which files disappeared. If changes can happen outside the application, reconcile against a complete listing or a durable change feed.
+Filesystem changes and YDB writes commit separately. If a write is interrupted, check the stored rows and retry with the latest file state.
+
+## Metadata filters
+
+Workspace vector search uses `skillScope: { $exists: false }` to exclude scoped documents before `topK`. Unset top-level metadata properties are omitted on write. JSON `null` counts as present.
 Filters support string equality, `$eq`, `$ne`, `$in`, `$exists`, `$and`, `$or` and `$not` on top-level keys. Keys start with an ASCII letter followed by up to 62 letters, digits or underscores.
 String comparisons on declared `metadataFields` use the required columns. Other keys use strict JSON comparisons. The string `'1'` does not match a number or array. A missing key fails equality and satisfies `$ne`.
 For `deleteVectors`, JSON fields support only positive string equality and `$in` under `$and` or `$or`. Negative deletion predicates require declared fields. Deletion by `$exists` is disabled.
