@@ -19,7 +19,7 @@ import { Document } from '@langchain/core/documents'
 import type { BaseRetriever, BaseRetrieverInput } from '@langchain/core/retrievers'
 
 import { acquireClient } from './connection.js'
-import { SearchRetriever } from './retriever.js'
+import { SearchRetriever, assertQuery } from './retriever.js'
 import { DocumentSearch, metadataFilter, searchLayout } from './search.js'
 import {
 	YDBVectorStoreArgumentError,
@@ -259,7 +259,7 @@ function validateIds(ids: string[]): void {
 	}
 }
 
-function documentIds(documents: Document[], options: YDBVectorStoreAddOptions, batchSize: number) {
+function documentIds(documents: Document[], options: YDBVectorStoreAddOptions) {
 	let ids =
 		options.ids === undefined
 			? documents.map(({ id }) => (id === undefined ? crypto.randomUUID() : id))
@@ -268,19 +268,8 @@ function documentIds(documents: Document[], options: YDBVectorStoreAddOptions, b
 	validateIds(ids)
 	assertSameLength('ids', ids.length, 'documents', documents.length)
 
-	let unique = new Set<string>()
-
-	for (let i = 0; i < ids.length; i++) {
-		if (i % batchSize === 0) {
-			unique.clear()
-		}
-
-		let id = ids[i]!
-		if (unique.has(id)) {
-			throw new YDBVectorStoreArgumentError('Duplicate document ids in a batch.')
-		}
-
-		unique.add(id)
+	if (new Set(ids).size !== ids.length) {
+		throw new YDBVectorStoreArgumentError('Duplicate document ids in a single call.')
 	}
 
 	return options.ids === undefined ? ids : ids.slice()
@@ -531,7 +520,7 @@ export class YDBVectorStore extends VectorStore {
 	): Promise<string[]> {
 		return this.#run(options, async (operation) => {
 			assertSameLength('vectors', vectors.length, 'documents', documents.length)
-			let ids = documentIds(documents, options, this.#batchSize)
+			let ids = documentIds(documents, options)
 			this.#validateDimensions(vectors)
 
 			for (let i = 0; i < vectors.length; i += this.#batchSize) {
@@ -623,19 +612,26 @@ export class YDBVectorStore extends VectorStore {
 	/**
 	 * Embed and upsert documents in batches of at most `batchSize`.
 	 * Each batch commits separately; completed batches remain if a later batch fails.
-	 * IDs are resolved once, before embedding. Supply stable IDs when retrying a failed call.
+	 * IDs must be unique across the call and are resolved before embedding.
+	 * Supply stable IDs when retrying a failed call.
 	 */
 	async addDocuments(
 		documents: Document[],
 		options: YDBVectorStoreAddOptions = {}
 	): Promise<string[]> {
 		return this.#run(options, async (operation) => {
-			let ids = documentIds(documents, options, this.#batchSize)
+			let ids = documentIds(documents, options)
 			let dimension = this.#dimension
 
 			for (let i = 0; i < documents.length; i += this.#batchSize) {
 				operation.signal?.throwIfAborted()
 				let batch = documents.slice(i, i + this.#batchSize).map(documentFields)
+
+				if (i === 0 && this.#dimension !== undefined) {
+					// oxlint-disable-next-line no-await-in-loop
+					await this.#checkIndex(operation, 'write')
+				}
+
 				// oxlint-disable-next-line no-await-in-loop
 				let vectors = await abortable(
 					operation.signal,
@@ -682,7 +678,7 @@ export class YDBVectorStore extends VectorStore {
 			}
 
 			let conditions = this.#conditions(k, filter)
-			let vector = await abortable(operation.signal, this.embeddings.embedQuery(query))
+			let vector = await this.#embedQuery(query, operation)
 
 			return this.#searchVector(vector, k, conditions, operation)
 		})
@@ -710,7 +706,7 @@ export class YDBVectorStore extends VectorStore {
 			}
 
 			let conditions = this.#conditions(fetchK, filter)
-			let coordinates = await abortable(operation.signal, this.embeddings.embedQuery(query))
+			let coordinates = await this.#embedQuery(query, operation)
 			let vector = await this.#prepareVector(coordinates, operation)
 
 			return this.#search.diverse(vector, conditions, { k, fetchK, lambda }, operation.signal)
@@ -738,6 +734,30 @@ export class YDBVectorStore extends VectorStore {
 
 			return this.#searchVector(query, k, this.#conditions(k, filter), operation)
 		})
+	}
+
+	async #checkIndex(operation: Abortable, mode: 'read' | 'write') {
+		if (this.#dimension === undefined) return
+
+		await this.#ensureTable(operation)
+		let rows = this.#search.vectors(this.#dimension)
+
+		// A new store needs the first valid batch to create the table.
+		if (mode === 'read' || this.#initialization) {
+			await this.#search.validate(rows, operation.signal)
+		}
+
+		operation.signal?.throwIfAborted()
+	}
+
+	async #embedQuery(query: string, operation: Abortable) {
+		assertQuery(query)
+
+		if (this.#dimension !== undefined) {
+			await this.#checkIndex(operation, 'read')
+		}
+
+		return abortable(operation.signal, this.embeddings.embedQuery(query))
 	}
 
 	#conditions(k: number, filter: YDBFilter | undefined) {
@@ -976,7 +996,11 @@ export class YDBVectorStore extends VectorStore {
 
 			return new SearchRetriever((text, signal) => {
 				return this.#run({ signal }, async (operation) => {
-					await this.#ensureTable(operation)
+					if (searchType === 'hybrid') {
+						await this.#checkIndex(operation, 'read')
+					} else {
+						await this.#ensureTable(operation)
+					}
 
 					return this.#search.retrieve(
 						searchType,
@@ -1025,6 +1049,10 @@ export class YDBVectorStore extends VectorStore {
 		embeddings: EmbeddingsInterface,
 		config: YDBVectorStoreConfig
 	): Promise<YDBVectorStore> {
+		if (Array.isArray(metadatas)) {
+			assertSameLength('metadatas', metadatas.length, 'texts', texts.length)
+		}
+
 		let docs = texts.map(
 			(text, i) =>
 				new Document({

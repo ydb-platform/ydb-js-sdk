@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { FakeEmbeddings } from '@langchain/core/utils/testing'
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
-import { expect, inject, test } from 'vitest'
+import { expect, inject, test, vi } from 'vitest'
 
 import { YDBRetriever, YDBVectorStore } from '../src/index.ts'
 
@@ -132,6 +132,26 @@ test('separate stores and retrievers check the persisted dimension and model bef
 		await using other = new YDBVectorStore(embeddings, { ...base, embeddingModel: 'model-v2' })
 		let doc = { id: 'bad', pageContent: 'invalid', metadata: {} }
 		await expect(other.addVectors([[1, 0]], [doc], { signal })).rejects.toThrow(/model/i)
+
+		let provider = {
+			embedDocuments: vi.fn(embeddings.embedDocuments),
+			embedQuery: vi.fn(embeddings.embedQuery),
+		}
+		await using indexed = YDBVectorStore.fromExistingTable(provider, {
+			...base,
+			embeddingModel: 'model-v2',
+			indexEnabled: true,
+			indexVectorDimension: 2,
+		})
+
+		await expect(indexed.addDocuments([doc], { signal })).rejects.toThrow(/model/i)
+		await expect(indexed.asRetriever().invoke('test', { signal })).rejects.toThrow(/model/i)
+		await expect(
+			indexed.asRetriever({ searchType: 'hybrid' }).invoke('test', { signal })
+		).rejects.toThrow(/model/i)
+
+		expect(provider.embedDocuments).not.toHaveBeenCalled()
+		expect(provider.embedQuery).not.toHaveBeenCalled()
 
 		await using reopened = YDBVectorStore.fromExistingTable(embeddings, base)
 		await expect(reopened.addVectors([[1, 0, 0]], [doc], { signal })).rejects.toThrow(

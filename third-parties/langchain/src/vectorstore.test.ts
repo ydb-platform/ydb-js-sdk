@@ -430,6 +430,80 @@ test.each(['false', 1, null])(
 	}
 )
 
+test('fromTexts requires one metadata entry per text when given an array', async () => {
+	let { client, create } = fakeClient()
+	let embedDocuments = vi.fn(embeddings.embedDocuments)
+	let fromTexts = (metadata: object[]) =>
+		YDBVectorStore.fromTexts(
+			['a', 'b'],
+			metadata,
+			{ ...embeddings, embedDocuments },
+			{ queryClient: client }
+		)
+
+	await expect(fromTexts([{}])).rejects.toThrow(/metadatas.length/)
+	await expect(fromTexts([{}, {}, {}])).rejects.toThrow(/metadatas.length/)
+
+	expect(embedDocuments).not.toHaveBeenCalled()
+	expect(create).not.toHaveBeenCalled()
+})
+
+test('duplicate IDs across batches fail before the first embedding or write', async () => {
+	let { client, create, execute } = fakeClient()
+	let embedDocuments = vi.fn(embeddings.embedDocuments)
+	await using store = new YDBVectorStore(
+		{ ...embeddings, embedDocuments },
+		{ queryClient: client, batchSize: 1 }
+	)
+	let docs = ['first', 'second'].map((pageContent) => ({ id: 'same', pageContent, metadata: {} }))
+
+	await expect(store.addDocuments(docs)).rejects.toThrow(/Duplicate/)
+	await expect(
+		store.addVectors(
+			[
+				[1, 0],
+				[0, 1],
+			],
+			docs,
+			{ ids: ['a', 'a'] }
+		)
+	).rejects.toThrow(/Duplicate/)
+
+	expect(embedDocuments).not.toHaveBeenCalled()
+	expect(create).not.toHaveBeenCalled()
+	expect(execute).not.toHaveBeenCalled()
+})
+
+test('invalid cluster counts fail before requesting embeddings or creating a table', async () => {
+	let { client, create } = fakeClient()
+	let embedDocuments = vi.fn(embeddings.embedDocuments)
+	await using store = new YDBVectorStore(
+		{ ...embeddings, embedDocuments },
+		{ queryClient: client, indexEnabled: true, indexVectorDimension: 4, indexConfigClusters: 1 }
+	)
+
+	await expect(store.addDocuments([{ pageContent: 'guide', metadata: {} }])).rejects.toThrow(
+		/cluster/i
+	)
+
+	expect(embedDocuments).not.toHaveBeenCalled()
+	expect(create).not.toHaveBeenCalled()
+})
+
+test('blank queries fail before embedding in direct and retriever searches', async () => {
+	let { client, execute } = fakeClient()
+	let embedQuery = vi.fn(embeddings.embedQuery)
+	await using store = new YDBVectorStore({ ...embeddings, embedQuery }, { queryClient: client })
+
+	await expect(store.similaritySearch('   ')).rejects.toThrow(/query/)
+	await expect(store.maxMarginalRelevanceSearch('', { k: 1 })).rejects.toThrow(/query/)
+	await expect(store.asRetriever().invoke('   ')).rejects.toThrow(/query/)
+	await expect(store.asRetriever({ searchType: 'mmr' }).invoke('   ')).rejects.toThrow(/query/)
+
+	expect(embedQuery).not.toHaveBeenCalled()
+	expect(execute).not.toHaveBeenCalled()
+})
+
 test('rejects invalid document and delete IDs before schema setup', async () => {
 	let { client, execute } = fakeClient()
 	let embedDocuments = vi.fn(embeddings.embedDocuments)

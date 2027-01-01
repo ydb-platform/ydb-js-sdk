@@ -8,4 +8,6 @@ Remove `dropExistingTable`. Use `await store.drop()` for explicit deletion. Only
 
 Metadata filters keep comparing JSON scalars as text. Use enumerable string keys and string values. Hidden properties, symbols and accessors now fail before embedding.
 
-Capture each batch's text and metadata before requesting embeddings. Use distinct IDs per write batch and at most 4,096 results per search. A batch can contain up to 4,096 rows and 8 MiB of estimated payload. LangChain cleanup can delete more than 4,096 IDs in a single transaction.
+Capture each batch's text and metadata before requesting embeddings. Use distinct IDs across each write call and at most 4,096 results per search. A batch can contain up to 4,096 rows and 8 MiB of estimated payload. LangChain cleanup can delete more than 4,096 IDs in a single transaction.
+
+Reject blank queries, mismatched metadata counts in `fromTexts()` and invalid index settings before requesting embeddings. Indexed stores opened with `fromExistingTable()` also check the stored vector layout before calling the embedding provider.
