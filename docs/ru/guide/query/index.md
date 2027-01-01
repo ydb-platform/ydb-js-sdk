@@ -137,12 +137,9 @@ await sql`SELECT COUNT(*) FROM users`.isolation('onlineReadOnly', {
 })
 ```
 
-### Syntax и pool {#examples-syntax-pool}
+### Пул ресурсов {#examples-syntax-pool}
 
 ```ts
-import { Syntax } from '@ydbjs/api/query'
-
-await sql`SELECT 1`.syntax(Syntax.YQL_V1)
 await sql`SELECT 1`.pool('analytics')
 ```
 

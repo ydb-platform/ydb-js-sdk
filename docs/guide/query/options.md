@@ -107,8 +107,6 @@ console.log(
 
 See [Types and values](./value) for the JavaScript types returned by a query.
 
-- `syntax(mode)` — text syntax (default `YQL_V1`).
-
 - `pool(poolId)` — target pool (if configured server‑side by YDB Query services).
 
 - `parameter(name, value)` / `param(name, value)` — bind a JavaScript value or an explicit YDB Value by name. Pass `undefined` to remove the binding.

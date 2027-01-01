@@ -65,7 +65,6 @@ export interface OperationOptions {
 }
 
 export interface StatementOptions extends Pick<OperationOptions, 'signal' | 'timeout'> {
-	syntax?: Exclude<Syntax, Syntax.UNSPECIFIED> | undefined
 	isolation?: Isolation | undefined
 	allowInconsistentReads?: boolean | undefined
 	statsMode?: StatsMode | undefined
@@ -229,14 +228,6 @@ export function prepareQuery(
 	}
 
 	if (
-		options.syntax !== undefined &&
-		options.syntax !== Syntax.YQL_V1 &&
-		options.syntax !== Syntax.PG
-	) {
-		throw new TypeError('Unsupported query syntax.')
-	}
-
-	if (
 		options.responsePartLimitBytes !== undefined &&
 		(!Number.isSafeInteger(options.responsePartLimitBytes) ||
 			options.responsePartLimitBytes < 0 ||
@@ -273,7 +264,7 @@ export function prepareQuery(
 	let bytes = executeMethod.requestSerialize({
 		query: {
 			case: 'queryContent',
-			value: { syntax: options.syntax ?? Syntax.YQL_V1, text },
+			value: { syntax: Syntax.YQL_V1, text },
 		},
 		parameters: encoded,
 		execMode: ExecMode.EXECUTE,
@@ -335,6 +326,9 @@ function validateOperation(options: OperationOptions): void {
 }
 
 function validateStatement(options: StatementOptions): void {
+	if ('syntax' in options) {
+		throw new TypeError('YDB queries use YQL v1. Remove the syntax option.')
+	}
 	for (let name of ['idempotent', 'retry', 'onRetry']) {
 		if (name in options)
 			throw new TypeError(
