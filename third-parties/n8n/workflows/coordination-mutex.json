@@ -1,0 +1,78 @@
+{
+	"name": "Serialize catalog imports with YDB",
+	"active": false,
+	"nodes": [
+		{
+			"id": "manual",
+			"name": "Start",
+			"type": "n8n-nodes-base.manualTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"id": "mutex",
+			"name": "Run import",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbCoordination",
+			"typeVersion": 1,
+			"position": [240, 0],
+			"parameters": {
+				"path": "/local/n8n_jobs_lock",
+				"resource": "mutex",
+				"key": "catalog",
+				"waitMs": 0,
+				"workflowId": ""
+			}
+		},
+		{
+			"id": "done",
+			"name": "Completed",
+			"type": "n8n-nodes-base.noOp",
+			"typeVersion": 1,
+			"position": [480, -100],
+			"parameters": {}
+		},
+		{
+			"id": "busy",
+			"name": "Busy",
+			"type": "n8n-nodes-base.noOp",
+			"typeVersion": 1,
+			"position": [480, 100],
+			"parameters": {}
+		}
+	],
+	"connections": {
+		"Start": {
+			"main": [
+				[
+					{
+						"node": "Run import",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Run import": {
+			"main": [
+				[
+					{
+						"node": "Completed",
+						"type": "main",
+						"index": 0
+					}
+				],
+				[
+					{
+						"node": "Busy",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	}
+}

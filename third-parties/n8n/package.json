@@ -46,7 +46,8 @@
 			"dist/YdbDatabase.node.js",
 			"dist/YdbQueryTool.node.js",
 			"dist/YdbTopic.node.js",
-			"dist/YdbTrigger.node.js"
+			"dist/YdbTrigger.node.js",
+			"dist/YdbCoordination.node.js"
 		]
 	},
 	"publishConfig": {
@@ -66,6 +67,7 @@
 		"@ydbjs/api": "^7.0.0-alpha.2",
 		"@ydbjs/auth": "^7.0.0-alpha.1",
 		"@ydbjs/auth-yandex-cloud": "^0.3.0-alpha.1",
+		"@ydbjs/coordination": "^7.0.0-alpha.1",
 		"@ydbjs/core": "~7.0.0-alpha.2",
 		"@ydbjs/error": "^7.0.0-alpha.1",
 		"@ydbjs/langchain": "^0.3.0-alpha.2",
