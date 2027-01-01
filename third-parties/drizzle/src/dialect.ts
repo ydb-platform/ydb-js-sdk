@@ -1,5 +1,5 @@
 import { identifier } from '@ydbjs/query'
-import { Column, Name, Param, Placeholder, SQL } from 'drizzle-orm'
+import { Column, Name, Param, Placeholder, SQL, getColumnTable, getTableName } from 'drizzle-orm'
 import { SearchTerm } from './fulltext.js'
 import { YdbTable } from './table.js'
 export { checkTable } from './table.js'
@@ -53,7 +53,12 @@ export function checkPredicate(condition: SQL, view?: YdbTable) {
 		for (let part of chunks) {
 			if (key) {
 				if (part instanceof SearchTerm) fulltext = true
-				if (part === key || (part instanceof Name && part.value === key.name))
+				if (
+					(part instanceof Name && part.value === key.name) ||
+					(part instanceof Column &&
+						part.name === key.name &&
+						getTableName(getColumnTable(part)) === getTableName(getColumnTable(key)))
+				)
 					filteredKey = true
 			}
 			if (part instanceof SQL.Aliased || (part instanceof Column && part.isAlias))
@@ -61,6 +66,8 @@ export function checkPredicate(condition: SQL, view?: YdbTable) {
 					'Use the original expression instead of a SELECT alias in a predicate'
 				)
 			if (part instanceof SQL) visit(part.queryChunks)
+			else if (part instanceof Param && part.value instanceof SQL)
+				visit(part.value.queryChunks)
 			else if (Array.isArray(part)) visit(part)
 		}
 	}
