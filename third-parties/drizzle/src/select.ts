@@ -276,20 +276,24 @@ export interface WithBuilder<Name extends string> {
 		From extends Relation,
 		Joined extends Record<string, Relation>,
 		Nullable extends string,
+		Used extends string,
 	>(
-		query: YdbSelect<Fields, From, Joined, Nullable>
+		query: YdbSelect<Fields, From, Joined, Nullable, Used>
 	): Derived<Name, Row<Fields, From, Joined, Nullable>, true>
 }
 
 export class YdbSelect<
-	Fields extends YdbSelection | undefined,
-	From extends Relation,
+	Fields extends YdbSelection | undefined = {},
+	From extends Relation = Relation,
 	Joined extends Record<string, Relation> = {},
 	Nullable extends string = never,
+	Used extends string = 'dynamic',
 > extends QueryPromise<Row<Fields, From, Joined, Nullable>[]> {
 	static override readonly [entityKind] = 'YdbSelect'
+	declare readonly _: { dynamic: 'dynamic' extends Used ? true : false }
 	#session: Pick<Session, 'all'>
 	#config: SelectConfig
+	#dynamic = false
 
 	constructor(session: Pick<Session, 'all'>, config: SelectConfig) {
 		super()
@@ -308,12 +312,14 @@ export class YdbSelect<
 		) {
 			throw new Error(`Duplicate table "${name}" in JOIN`)
 		}
-		return new YdbSelect<
+		joins.push({ table, kind, on })
+		return this as unknown as YdbSelect<
 			Fields,
 			From,
 			Joined & Record<SourceName<FromSource<T>>, FromSource<T>>,
-			Nullable | (Kind extends 'left' ? SourceName<FromSource<T>> : never)
-		>(this.#session, { ...this.#config, joins: [...joins, { table, kind, on }] })
+			Nullable | (Kind extends 'left' ? SourceName<FromSource<T>> : never),
+			Used
+		>
 	}
 
 	innerJoin<T extends Source>(table: T, on: SQL | undefined) {
@@ -324,44 +330,53 @@ export class YdbSelect<
 		return this.#join(table, 'left', on)
 	}
 
-	#with(options: Partial<SelectConfig>) {
-		return new YdbSelect<Fields, From, Joined, Nullable>(this.#session, {
-			...this.#config,
-			...options,
-		})
+	/** Subsequent calls replace the same clause, including a previous WHERE or HAVING. */
+	$dynamic() {
+		this.#dynamic = true
+		return this as unknown as YdbSelect<Fields, From, Joined, Nullable, 'dynamic'>
 	}
 
-	where(where: SQL | undefined) {
-		if (this.#config.where)
+	#set<K extends 'where' | 'having' | 'groupBy' | 'orderBy' | 'limit' | 'offset'>(
+		key: K,
+		value: SelectConfig[K]
+	) {
+		this.#config[key] = value
+		return this as unknown as 'dynamic' extends Used
+			? this
+			: YdbSelect<Fields, From, Joined, Nullable, Used | K>
+	}
+
+	where(this: 'where' extends Used ? never : this, where: SQL | undefined) {
+		if (!this.#dynamic && this.#config.where)
 			throw new Error('Combine multiple where() conditions with and() or or().')
 		if (where !== undefined && !(where instanceof SQL))
 			throw new TypeError('Expected a SQL condition in where()')
 		if (where) checkPredicate(where)
-		return this.#with({ where })
+		return this.#set('where', where)
 	}
 
-	groupBy(...groupBy: Field[]) {
-		return this.#with({ groupBy })
+	groupBy(this: 'groupBy' extends Used ? never : this, ...groupBy: Field[]) {
+		return this.#set('groupBy', groupBy)
 	}
 
-	having(having: SQL | undefined) {
-		if (this.#config.having)
+	having(this: 'having' extends Used ? never : this, having: SQL | undefined) {
+		if (!this.#dynamic && this.#config.having)
 			throw new Error('Combine multiple having() conditions with and() or or().')
 		if (having !== undefined && !(having instanceof SQL))
 			throw new TypeError('Expected a SQL condition in having()')
-		return this.#with({ having })
+		return this.#set('having', having)
 	}
 
-	orderBy(...orderBy: Field[]) {
-		return this.#with({ orderBy })
+	orderBy(this: 'orderBy' extends Used ? never : this, ...orderBy: Field[]) {
+		return this.#set('orderBy', orderBy)
 	}
 
-	limit(limit: number) {
-		return this.#with({ limit })
+	limit(this: 'limit' extends Used ? never : this, limit: number) {
+		return this.#set('limit', limit)
 	}
 
-	offset(offset: number) {
-		return this.#with({ offset })
+	offset(this: 'offset' extends Used ? never : this, offset: number) {
+		return this.#set('offset', offset)
 	}
 
 	#as<Name extends string, With extends boolean>(
@@ -454,7 +469,7 @@ export class YdbSelect<
 }
 
 export interface YdbSelectBuilder<Fields extends YdbSelection | undefined> {
-	from<From extends Source>(from: From): YdbSelect<Fields, FromSource<From>>
+	from<From extends Source>(from: From): YdbSelect<Fields, FromSource<From>, {}, never, never>
 }
 
 export function select<Fields extends YdbSelection | undefined = undefined>(
@@ -468,7 +483,7 @@ export function select<Fields extends YdbSelection | undefined = undefined>(
 	return {
 		from<From extends Source>(from: From) {
 			relation(from)
-			return new YdbSelect<Fields, FromSource<From>>(session, {
+			return new YdbSelect<Fields, FromSource<From>, {}, never, never>(session, {
 				from,
 				fields,
 				joins: [],
