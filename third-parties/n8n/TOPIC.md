@@ -1,4 +1,9 @@
-# YDB Topic and YDB Trigger
+# YDB Topic Writer and YDB Topic Reader
+
+Use **YDB Topic Writer** to send messages from a workflow to a topic.
+Use **YDB Topic Reader** to start a workflow when a consumer receives messages.
+For table changes, select **Message Format → Table Changes (CDC)** in the reader and enter the changefeed path.
+YDB publishes changes to the changefeed automatically, so this workflow needs only the reader.
 
 ## Send and inspect a job
 
@@ -14,14 +19,14 @@ Test **Read jobs** to preview the item with `payload.jobId` equal to `guide-42-v
 Activating the workflow reads the same job again and commits its offset after **Inspect job** succeeds.
 Replace **Inspect job** with your handler before using this pattern with real data.
 
-**YDB Topic** sends one message per input item on a single writer.
+**YDB Topic Writer** sends one message per input item on a single writer.
 Use the entire JSON item or a UTF-8 text expression and optional metadata with string values.
 Select **Automatic** to let YDB choose the partition, or **Partition** to send the entire batch to a specific partition ID.
 Each returned item links to its input and confirms acknowledgement.
 The operation can commit a prefix of the batch before an error.
 A lost response or cancellation leaves outstanding writes uncertain. Include a stable job ID and handle duplicates when retrying.
 
-**YDB Trigger** reads one batch at a time from an existing consumer.
+**YDB Topic Reader** reads one batch at a time from an existing consumer.
 Each item has the topic, partition, offset, producer, sequence number (`seqNo`), UTF-8 metadata and decoded `payload`.
 Partition IDs, offsets, sequence numbers and JSON integers outside the safe JavaScript range are strings.
 Use an independent preview consumer on a live topic to prevent a test session from taking partitions from active workers.
