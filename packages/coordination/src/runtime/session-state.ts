@@ -149,6 +149,24 @@ export let sessionTransition = function sessionTransition(
 		}
 	}
 
+	// One recovery window spans backoff and every handshake until sessionStarted.
+	if (event.type === 'session.timer.recovery_window_expired' && ctx.recoveryScheduled) {
+		clearAllScheduling(ctx)
+
+		return {
+			state: 'expired',
+			effects: [
+				{ type: 'session.effect.timer.clear_start_timeout' },
+				{ type: 'session.effect.timer.clear_retry_backoff' },
+				{ type: 'session.effect.timer.clear_recovery_window' },
+				{
+					type: 'session.effect.runtime.mark_expired',
+					reason: new SessionExpiredError('Recovery window expired'),
+				},
+			],
+		}
+	}
+
 	// State-specific handlers.
 
 	switch (state) {
@@ -348,25 +366,6 @@ export let sessionTransition = function sessionTransition(
 					effects: [
 						{ type: 'session.effect.transport.connect' },
 						{ type: 'session.effect.timer.schedule_start_timeout' },
-					],
-				}
-			}
-
-			if (event.type === 'session.timer.recovery_window_expired') {
-				ctx.recoveryScheduled = false
-				ctx.retryScheduled = false
-				ctx.startTimeoutScheduled = false
-
-				return {
-					state: 'expired',
-					effects: [
-						{ type: 'session.effect.timer.clear_start_timeout' },
-						{ type: 'session.effect.timer.clear_retry_backoff' },
-						{ type: 'session.effect.timer.clear_recovery_window' },
-						{
-							type: 'session.effect.runtime.mark_expired',
-							reason: new SessionExpiredError('Recovery window expired'),
-						},
 					],
 				}
 			}

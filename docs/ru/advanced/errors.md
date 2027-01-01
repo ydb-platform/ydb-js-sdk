@@ -16,7 +16,7 @@ title: Обработка ошибок
 ### Ошибки координации (`@ydbjs/coordination`)
 
 - `SessionClosedError` — сессия закрыта штатно или уничтожена.
-- `SessionExpiredError` — окно восстановления истекло, сервер удалил сессию.
+- `SessionExpiredError` — клиент не успел восстановить сессию за отведённое время. На сервере сессия ещё может существовать.
 - `LeaseReleasedError` — аренда семафора освобождена (в `lease.signal.reason`).
 - `LeaderChangedError` — лидер сменился во время `observe()` (в `LeaderState.signal.reason`).
 - `ObservationEndedError` — итератор `observe()` завершился.
