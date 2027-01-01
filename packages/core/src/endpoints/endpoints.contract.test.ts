@@ -482,7 +482,7 @@ test('reaps a closed retired connection during idle sweep', async (tc) => {
 test('keeps a ready retired connection during idle sweep', async (tc) => {
 	let discovery = makeFakeDiscovery()
 	let connections = makeFakeConnectionFactory()
-	using h = setup([endpoint(1), endpoint(2)], { discovery, connections })
+	using h = setup([endpoint(1), endpoint(2)], { discovery, connections, retiredGraceMs: 0 })
 	await h.pool.ready(tc.signal)
 	await retireNode2(h, discovery)
 
@@ -708,7 +708,7 @@ test('close rejects readiness and queued pins before discovery completes', async
 	expect(() => h.pool.acquireNode(9n, { hard: true })).toThrow(EndpointsUnavailableError)
 })
 
-test('keeps a retired connection while its GOAWAY session drains a live RPC', async (tc) => {
+test('keeps a retired connection while its GOAWAY session drains the last of two RPCs', async (tc) => {
 	let discovery = makeFakeDiscovery()
 	let connections = makeFakeConnectionFactory()
 	using h = setup([endpoint(1), endpoint(2)], { discovery, connections, retiredGraceMs: 0 })
@@ -716,6 +716,8 @@ test('keeps a retired connection while its GOAWAY session drains a live RPC', as
 	await retireNode2(h, discovery)
 	connections.byNode(2n)!.driveState('idle')
 	h.pool.callStarted(2n)
+	h.pool.callStarted(2n)
+	h.pool.callEnded(2n)
 
 	h.machine.dispatch({ type: 'endpoints.timer.idle_sweep' })
 	await settle()
@@ -792,3 +794,42 @@ test.for([false, true])(
 		expect(completed.events).toHaveLength(1)
 	}
 )
+
+test('retirement keeps idle channels until the grace period expires', async (tc) => {
+	using clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+	using h = setup([endpoint(1), endpoint(2)], { retiredGraceMs: 500 })
+	await h.pool.ready(tc.signal)
+	await retireNode2(h, h.discovery)
+	let connection = h.connections.byNode(2n)!
+
+	clock.mockReturnValue(1499)
+	h.machine.dispatch({ type: 'endpoints.timer.idle_sweep' })
+	await settle()
+	expect(connection.closed).toBe(false)
+
+	clock.mockReturnValue(1500)
+	h.machine.dispatch({ type: 'endpoints.timer.idle_sweep' })
+	await settle()
+	expect(connection.closed).toBe(true)
+})
+
+test('rediscovery replaces a channel when only the port changes', async (tc) => {
+	using h = setup([endpoint(1)])
+	await h.pool.ready(tc.signal)
+	h.pool.acquire(1n)
+	h.discovery.push(discoveryResult([endpoint(1, { port: 2137 })]))
+	h.pool.forceRediscovery()
+	await settle()
+	expect(h.pool.acquire(1n).endpoint.address).toBe('node-1:2137')
+	expect(h.connections.materialized[0]!.closed).toBe(true)
+})
+
+test('a new generation replaces a pinned channel even at the same address', async (tc) => {
+	using h = setup([endpoint(1)])
+	await h.pool.ready(tc.signal)
+	await h.pool.pin(2n, 'direct', 2136, { generation: 1 })
+	let first = h.pool.acquireNode(2n, { hard: true })
+	await h.pool.pin(2n, 'direct', 2136, { generation: 2 })
+	expect(h.pool.acquireNode(2n, { hard: true })).not.toBe(first)
+	expect(h.connections.materialized[0]!.closed).toBe(true)
+})

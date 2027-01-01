@@ -414,3 +414,20 @@ test.for([false, true])(
 		expect(receivedCallers).toEqual(['sibling'])
 	}
 )
+
+test('cancelling one ready waiter leaves discovery available to other callers', async (tc) => {
+	using server = new Server()
+	let endpoint = await listenWithDiscovery(server)
+	let credentials = Promise.withResolvers<string>()
+	using driver = new Driver(endpoint, {
+		credentialsProvider: { getToken: () => credentials.promise },
+	})
+	let controller = new AbortController()
+	let cancelled = driver.ready(controller.signal)
+	let other = driver.ready(tc.signal)
+	controller.abort(new Error('stop waiting'))
+	credentials.resolve('token')
+
+	await expect(cancelled).rejects.toBe(controller.signal.reason)
+	await other
+})
