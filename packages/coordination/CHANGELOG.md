@@ -1,5 +1,15 @@
 # @ydbjs/coordination
 
+## 7.0.0-alpha.2
+
+### Patch Changes
+
+- [#990](https://github.com/ydb-platform/ydb-js-sdk/pull/990) [`d19be8d`](https://github.com/ydb-platform/ydb-js-sdk/commit/d19be8d3c36204d8ad0c43576609c1e06fa3f4b4) Thanks [@polRk](https://github.com/polRk)! - Withdraw cancelled semaphore, mutex and election requests so they cannot silently acquire ownership later. Acknowledged acquisitions still return their lease. A new claim on the same session and name waits for any in-flight release.
+
+- [#988](https://github.com/ydb-platform/ydb-js-sdk/pull/988) [`b6e7720`](https://github.com/ydb-platform/ydb-js-sdk/commit/b6e77202602f3f4954aa625d355faf4c3e891e22) Thanks [@polRk](https://github.com/polRk)! - Fix a hang in `session.close()` and async disposal when a coordination session is waiting to reconnect or for the server to accept a stream.
+
+- [#989](https://github.com/ydb-platform/ydb-js-sdk/pull/989) [`da83c5c`](https://github.com/ydb-platform/ydb-js-sdk/commit/da83c5cef490a84d638e67d0e29486930b15c07a) Thanks [@polRk](https://github.com/polRk)! - Expire a coordination session when its recovery window elapses during a reconnect handshake. The same deadline now covers all retry delays and handshake attempts until the server confirms the session.
+
 ## 7.0.0-alpha.1
 
 ### Patch Changes
