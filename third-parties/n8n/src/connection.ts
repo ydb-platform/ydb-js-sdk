@@ -16,9 +16,8 @@ import type {
 
 export let ydbNode = {
 	version: 1,
-	icon: 'file:../icons/ydb.svg',
 	credentials: [{ name: 'ydbApi', required: true, testedBy: 'testYdbConnection' }],
-} satisfies Pick<INodeTypeDescription, 'version' | 'icon' | 'credentials'>
+} satisfies Pick<INodeTypeDescription, 'version' | 'credentials'>
 
 export let operationTimeoutMs = 30_000
 
