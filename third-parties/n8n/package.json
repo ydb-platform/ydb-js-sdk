@@ -52,12 +52,12 @@
 		"test:integration": "cd ../.. && vitest --run --project int third-parties/n8n/tests --no-passWithNoTests"
 	},
 	"dependencies": {
-		"@n8n/ai-node-sdk": "0.40.19",
-		"@ydbjs/auth": "^7.0.0-alpha.1",
-		"@ydbjs/auth-yandex-cloud": "^0.3.0-alpha.1",
-		"@ydbjs/core": "~7.0.0-alpha.2",
-		"@ydbjs/query": "^7.0.0-alpha.2",
-		"@ydbjs/value": "^7.0.0-alpha.1"
+		"@langchain/core": ">=1.1.29 <2.0.0",
+		"@ydbjs/auth": "7.0.0-alpha.1",
+		"@ydbjs/auth-yandex-cloud": "0.3.0-alpha.1",
+		"@ydbjs/core": "7.0.0-alpha.2",
+		"@ydbjs/query": "7.0.0-alpha.2",
+		"@ydbjs/value": "7.0.0-alpha.1"
 	},
 	"peerDependencies": {
 		"n8n-workflow": ">=2.50.16 <4"
