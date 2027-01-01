@@ -6,7 +6,7 @@ import {
 	acquireQueryClient,
 } from '@ydbjs/query/interop'
 import { type SQL, TransactionRollbackError } from 'drizzle-orm'
-import { $with, type YdbCTE, type YdbSelection, select, withQueries } from './select.js'
+import { $with, type YdbCTE, type YdbSelection, bindQuery, select, withQueries } from './select.js'
 import type { YdbTable } from './core.js'
 import { insert, remove, update } from './mutations.js'
 import pkg from '../package.json' with { type: 'json' }
@@ -25,8 +25,8 @@ class Statements {
 	}
 
 	/** Returns native rows from one result set. A statement without results returns an empty array. */
-	execute(query: SQL, options?: ExecuteOptions) {
-		return this.#session.execute(query, options)
+	async execute(query: SQL, options?: ExecuteOptions) {
+		return this.#session.execute(bindQuery(query), options)
 	}
 
 	readonly $with = $with
