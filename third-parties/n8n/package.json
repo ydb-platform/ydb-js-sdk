@@ -20,6 +20,7 @@
 	},
 	"files": [
 		"dist",
+		"icons",
 		"workflows",
 		"*.md"
 	],
@@ -52,7 +53,7 @@
 		"registry": "https://registry.npmjs.org/"
 	},
 	"scripts": {
-		"build": "tsc && node --input-type=module -e \"import {copyFileSync} from 'node:fs'; copyFileSync('src/ydb.svg','dist/ydb.svg')\"",
+		"build": "tsc",
 		"test": "cd ../.. && vitest --run --project uni third-parties/n8n/src --no-passWithNoTests",
 		"test:integration": "cd ../.. && vitest --run --project int third-parties/n8n/tests --no-passWithNoTests"
 	},

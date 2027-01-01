@@ -23,22 +23,22 @@ export class YdbApi implements ICredentialType {
 			],
 		},
 		{
-			displayName:
-				'Use the service account attached to the n8n host. Configure N8N_YDB_METADATA_CONNECTION_STRING on the server and each worker.',
-			name: 'metadataNotice',
-			type: 'notice',
-			displayOptions: { show: { auth: ['metadata'] } },
-			default: '',
-		},
-		{
 			displayName: 'Connection String',
 			name: 'connectionString',
-			displayOptions: { hide: { auth: ['metadata'] } },
 			type: 'string',
 			default: '',
 			placeholder: 'grpcs://host:2135/database',
 			required: true,
 			description: 'Endpoint and database path. Use grpcs:// for TLS.',
+		},
+		{
+			displayName: 'Metadata Endpoint',
+			name: 'metadataEndpoint',
+			type: 'string',
+			default: '',
+			displayOptions: { show: { auth: ['metadata'] } },
+			description:
+				'Optional HTTP or HTTPS URL for the worker’s token service. Leave empty to use the SDK default.',
 		},
 		{
 			displayName: 'Access Token',
@@ -77,7 +77,6 @@ export class YdbApi implements ICredentialType {
 		{
 			displayName: 'CA Certificate (PEM)',
 			name: 'ca',
-			displayOptions: { hide: { auth: ['metadata'] } },
 			type: 'string',
 			default: '',
 			typeOptions: { rows: 4 },

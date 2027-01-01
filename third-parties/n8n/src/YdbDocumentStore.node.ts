@@ -7,7 +7,7 @@ import type {
 import { QueryClient } from '@ydbjs/query'
 import { DocumentStore, type JsonData } from '@ydbjs/search'
 
-import { connect, operationSignal, ydbMethods, ydbNode } from './connection.js'
+import { connect, linkOperation, ydbMethods, ydbNode } from './connection.js'
 import {
 	dimensionsField,
 	embeddingModel,
@@ -136,7 +136,8 @@ export class YdbDocumentStore implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		let mode = this.getNodeParameter('mode', 0)
 		let table = stringField(this, 'table')
-		let signal = operationSignal(this)
+		using linked = linkOperation(this)
+		let { signal } = linked
 		using driver = await connect(this, signal)
 		await using client = new QueryClient(driver)
 		if (mode === 'index') {

@@ -18,7 +18,7 @@ import type {
 	SupplyData,
 } from 'n8n-workflow'
 
-import { connect, operationSignal, ydbMethods, ydbNode } from './connection.js'
+import { connect, linkOperation, operationTimeoutMs, ydbMethods, ydbNode } from './connection.js'
 
 function key(value: unknown, label: string) {
 	if (typeof value !== 'string' || !value.trim())
@@ -161,8 +161,8 @@ export class YdbChatMemory implements INodeType {
 			'Context window length'
 		)
 		let ttl = count(this.getNodeParameter('ttl', index), 0, 2147483647, 'Retention')
-		let signal = operationSignal(this)
-		let driver = await connect(this, signal)
+		using startup = linkOperation(this)
+		let driver = await connect(this, startup.signal)
 		let client: QueryClient | undefined
 		async function closeFunction() {
 			try {
@@ -175,7 +175,7 @@ export class YdbChatMemory implements INodeType {
 			let db = new QueryClient(driver)
 			client = db
 			if (this.getNodeParameter('createTable', index)) {
-				await db.retrySession({ signal }, (session) =>
+				await db.retrySession({ signal: startup.signal }, (session) =>
 					session.execute(
 						`CREATE TABLE IF NOT EXISTS ${table} (
 						application Utf8 NOT NULL, tenant Utf8 NOT NULL, session_id Utf8 NOT NULL,
@@ -187,12 +187,12 @@ export class YdbChatMemory implements INodeType {
 			}
 			let filter = 'application = $application AND tenant = $tenant AND session_id = $session'
 			let visible = filter + ' AND (expires_at IS NULL OR expires_at > CurrentUtcTimestamp())'
-			let options = () => ({ signal: operationSignal(this) })
+			let options = { signal: this.getExecutionCancelSignal(), timeout: operationTimeoutMs }
 			class History extends BaseListChatMessageHistory {
 				lc_namespace = ['ydb', 'chat_history']
 
 				async getMessages() {
-					let result = await db.retrySession(options(), (session) =>
+					let result = await db.retrySession(options, (session) =>
 						session.execute<[{ content: string }]>(
 							`SELECT content FROM ${table} WHERE ${visible} ORDER BY position DESC LIMIT $limit`,
 							{ ...scope, limit: 2 * windowSize }
@@ -213,7 +213,7 @@ export class YdbChatMemory implements INodeType {
 						(message) => new Text(JSON.stringify(message.toDict()))
 					)
 					// Reserve consecutive positions and write the entire turn in one serializable transaction.
-					await db.retryTransaction(options(), async (tx) => {
+					await db.retryTransaction(options, async (tx) => {
 						let last = await tx.execute<[{ position: bigint }]>(
 							`SELECT position FROM ${table} WHERE ${filter} ORDER BY position DESC LIMIT 1`,
 							scope
@@ -240,7 +240,7 @@ export class YdbChatMemory implements INodeType {
 
 				override async clear() {
 					// Memory Manager implements Delete Last N by clearing and replaying the visible messages.
-					await db.retryTransaction(options(), async (tx) => {
+					await db.retryTransaction(options, async (tx) => {
 						let result = await tx.execute(
 							`SELECT position FROM ${table} WHERE ${visible} LIMIT 1 OFFSET $window`,
 							{ ...scope, window: windowSize * 2 }
