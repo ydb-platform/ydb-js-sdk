@@ -268,12 +268,14 @@ test.for(['reconnecting', 'connecting'] as const)(
 		await vi.advanceTimersByTimeAsync(status === 'reconnecting' ? 0 : 10)
 		expect(session.status).toBe(status)
 
+		let ready = session.waitReady(signal).catch((error: unknown) => error)
 		let closed = session.close(signal)
 		await vi.advanceTimersByTimeAsync(0)
 		expect(session.status).toBe('closed')
 		expect(session.signal.reason).toBeInstanceOf(SessionClosedError)
 		expect(vi.getTimerCount()).toBe(0)
 		await closed
+		expect(await ready).toBe(session.signal.reason)
 	}
 )
 

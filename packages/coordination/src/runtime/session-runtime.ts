@@ -178,7 +178,12 @@ export function createRuntime(
 				})
 			},
 
-			'session.effect.transport.stop': (ctx) => {
+			'session.effect.transport.stop': (ctx, _effect, runtime) => {
+				// Only an attached stream can acknowledge SessionStop.
+				if (ctx.transport.state !== 'ready') {
+					runtime.dispatch({ type: 'session.transport.disconnected' })
+					return
+				}
 				dbg.log('gracefully stopping session %s on %s', ctx.sessionId, ctx.path)
 				ctx.transport.stop()
 			},
