@@ -1,22 +1,4 @@
-/// <reference lib="esnext.temporal" preserve="true" />
-
 import {
-	Bool,
-	Double,
-	Int32,
-	Int64,
-	type Primitive,
-	Text,
-	Timestamp,
-	Uint32,
-	Uint64,
-} from '@ydbjs/value/primitive'
-import {
-	Column,
-	type ColumnBaseConfig,
-	type ColumnBuilderBaseConfig,
-	type ColumnBuilderRuntimeConfig,
-	type ColumnType,
 	type GetColumnData,
 	type InferModelFromColumns,
 	type MakeColumnConfig,
@@ -27,98 +9,47 @@ import {
 	getTableColumns,
 	getTableName,
 } from 'drizzle-orm'
+import type { BuilderConfig, YdbColumn } from './columns.js'
 
-export class YdbColumn<
-	T extends ColumnBaseConfig<ColumnType> = ColumnBaseConfig<ColumnType>,
-> extends Column<T> {
-	static override readonly [entityKind] = 'YdbColumn'
-
-	override getSQLType(): string {
-		return this.columnType
-	}
-}
-
-type BuilderConfig = ColumnBuilderBaseConfig<ColumnType>
-
-class YdbColumnBuilder<T extends BuilderConfig> {
-	declare readonly _: T
-	#config: ColumnBuilderRuntimeConfig<T['data']>
-	#encode: (value: T['data']) => T['driverParam']
-
-	constructor(
-		config: ColumnBuilderRuntimeConfig<T['data']>,
-		encode: (value: T['data']) => T['driverParam']
-	) {
-		this.#config = config
-		this.#encode = encode
-	}
-
-	notNull() {
-		return new YdbColumnBuilder<T & { notNull: true }>(
-			{ ...this.#config, notNull: true },
-			this.#encode
-		)
-	}
-
-	primaryKey() {
-		return new YdbColumnBuilder<T & { notNull: true; isPrimaryKey: true }>(
-			{ ...this.#config, notNull: true, primaryKey: true },
-			this.#encode
-		)
-	}
-
-	build(table: YdbTable, key: string) {
-		let field = new YdbColumn(table, {
-			...this.#config,
-			name: this.#config.name || key,
-		})
-		field.mapToDriverValue = this.#encode
-		return field
-	}
-}
-
-export type { YdbColumnBuilder }
-
-function column<Type extends ColumnType, Data, Param extends Primitive>(
-	dataType: Type,
-	columnType: string,
-	encode: (value: Data) => Param
-) {
-	return (name?: string) =>
-		new YdbColumnBuilder<{ dataType: Type; data: Data; driverParam: Param }>(
-			{
-				name: name ?? '',
-				keyAsName: !name,
-				dataType,
-				columnType,
-				notNull: false,
-				primaryKey: false,
-				hasDefault: false,
-				isUnique: false,
-				uniqueName: undefined,
-				uniqueType: undefined,
-				default: undefined,
-				defaultFn: undefined,
-				onUpdateFn: undefined,
-				generated: undefined,
-				generatedIdentity: undefined,
-			},
-			encode
-		)
-}
-
-export let uint64 = column('bigint uint64', 'Uint64', (value: bigint) => new Uint64(value))
-export let uint32 = column('number uint32', 'Uint32', (value: number) => new Uint32(value))
-export let int32 = column('number int32', 'Int32', (value: number) => new Int32(value))
-export let int64 = column('bigint int64', 'Int64', (value: bigint) => new Int64(value))
-export let text = column('string', 'Utf8', (value: string) => new Text(value))
-export let boolean = column('boolean', 'Bool', (value: boolean) => new Bool(value))
-export let double = column('number double', 'Double', (value: number) => new Double(value))
-export let timestamp = column(
-	'object',
-	'Timestamp',
-	(value: Temporal.Instant) => new Timestamp(value)
-)
+export {
+	YdbColumn,
+	type YdbColumnBuilder,
+	type YdbDecimalConfig,
+	type JsonValue,
+	boolean,
+	bytes,
+	date,
+	date32,
+	datetime,
+	datetime64,
+	decimal,
+	double,
+	dyNumber,
+	float,
+	int8,
+	int16,
+	int32,
+	int64,
+	interval,
+	interval64,
+	json,
+	jsonDocument,
+	text,
+	timestamp,
+	timestamp64,
+	tzDate,
+	tzDate32,
+	tzDatetime,
+	tzDatetime64,
+	tzTimestamp,
+	tzTimestamp64,
+	uint8,
+	uint16,
+	uint32,
+	uint64,
+	uuid,
+	yson,
+} from './columns.js'
 
 type YdbTableConfig = TableConfig<Record<string, YdbColumn>> & { dialect: 'ydb' }
 
