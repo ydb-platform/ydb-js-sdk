@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import type { BaseListChatMessageHistory } from '@langchain/core/chat_history'
+import { SystemMessage } from '@langchain/core/messages'
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 import type { ISupplyDataFunctions } from 'n8n-workflow'
@@ -7,6 +9,7 @@ import { expect, inject, test } from 'vitest'
 import { YdbChatMemory } from '../src/YdbChatMemory.node.js'
 
 type Memory = {
+	chatHistory: BaseListChatMessageHistory
 	saveContext(input: { input: string }, output: { output: string }): Promise<void>
 	loadMemoryVariables(
 		data: object
@@ -39,6 +42,7 @@ async function open(table: string, signal: AbortSignal, options: Record<string, 
 	let { response, closeFunction } = await new YdbChatMemory().supplyData.call(context, 0)
 	let memory = response as Memory
 	return {
+		history: memory.chatHistory,
 		save: (value: string) => memory.saveContext({ input: value }, { output: 'reply ' + value }),
 		async read() {
 			return (await memory.loadMemoryVariables({})).chat_history.map(
@@ -51,6 +55,49 @@ async function open(table: string, signal: AbortSignal, options: Record<string, 
 		},
 	}
 }
+
+test('Chat Memory preserves hidden messages across Memory Manager writes and Chat Trigger reads', async ({
+	signal,
+}) => {
+	using driver = new Driver(inject('connectionString'))
+	await using sql = query(driver)
+	let table = 'hidden_' + randomUUID().replaceAll('-', '')
+	try {
+		{
+			await using manager = await open(table, signal)
+			let hidden = new SystemMessage('Internal instructions')
+			// Memory Manager sets the flag after constructing the message.
+			hidden.additional_kwargs.hideFromUI = true
+			await manager.history.addMessage(hidden)
+			await manager.save('visible')
+		}
+		await using chat = await open(table, signal, { createTable: false })
+		let messages = await chat.history.getMessages()
+		expect(messages.map((message) => message.getType())).toEqual(['system', 'human', 'ai'])
+		let visible = messages.filter((message) => !message.additional_kwargs.hideFromUI)
+		expect(visible.map((message) => message.text)).toEqual(['visible', 'reply visible'])
+	} finally {
+		await sql`DROP TABLE IF EXISTS ${sql.identifier(table)}`.signal(AbortSignal.timeout(10000))
+	}
+})
+
+test('Chat Memory rejects old records without visibility metadata', async ({ signal }) => {
+	using driver = new Driver(inject('connectionString'))
+	await using sql = query(driver)
+	let table = 'old_' + randomUUID().replaceAll('-', '')
+	try {
+		await using chat = await open(table, signal)
+		let legacy = JSON.stringify({
+			role: 'system',
+			content: [{ type: 'text', text: 'Internal instructions' }],
+		})
+		await sql`INSERT INTO ${sql.identifier(table)} (application,tenant,session_id,position,content)
+			VALUES ('shop'u,'t1'u,'chat'u,1l,${legacy})`.signal(signal)
+		await expect(chat.history.getMessages()).rejects.toThrow('Unsupported chat history format')
+	} finally {
+		await sql`DROP TABLE IF EXISTS ${sql.identifier(table)}`.signal(AbortSignal.timeout(10000))
+	}
+})
 
 test('Chat Memory reads the last turns after reconnect and clears only the selected tenant', async ({
 	signal,

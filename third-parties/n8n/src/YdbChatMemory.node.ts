@@ -1,4 +1,12 @@
-import type { ChatHistory, Message } from '@n8n/ai-node-sdk'
+import { BaseListChatMessageHistory } from '@langchain/core/chat_history'
+import { BaseMemory, type InputValues, type OutputValues } from '@langchain/core/memory'
+import {
+	AIMessage,
+	type BaseMessage,
+	HumanMessage,
+	type StoredMessage,
+	mapStoredMessageToChatMessage,
+} from '@langchain/core/messages'
 import { QueryClient, identifier } from '@ydbjs/query'
 import { List } from '@ydbjs/value/list'
 import { Int64, Text } from '@ydbjs/value/primitive'
@@ -23,6 +31,53 @@ function count(value: unknown, min: number, max: number, label: string) {
 		throw new RangeError(`${label} must be an integer from ${min} to ${max}.`)
 	}
 	return value
+}
+
+function readMessage(content: string): BaseMessage {
+	let message = JSON.parse(content) as StoredMessage
+	// Legacy role/content records have no visibility metadata. They cannot safely be shown in chat.
+	if (
+		!message?.data ||
+		typeof message.type !== 'string' ||
+		!Object.hasOwn(message.data, 'content')
+	) {
+		throw new Error(
+			'Unsupported chat history format. Use a new table or migrate stored messages with their visibility settings.'
+		)
+	}
+	return mapStoredMessageToChatMessage(message)
+}
+
+class YdbMemory extends BaseMemory {
+	readonly memoryKeys = ['chat_history']
+	readonly inputKey = 'input'
+	readonly outputKey = 'output'
+	readonly returnMessages = true
+	readonly chatHistory: BaseListChatMessageHistory
+
+	constructor(history: BaseListChatMessageHistory) {
+		super()
+		this.chatHistory = history
+	}
+
+	async loadMemoryVariables() {
+		return { chat_history: await this.chatHistory.getMessages() }
+	}
+
+	async saveContext(input: InputValues, output: OutputValues) {
+		await this.chatHistory.addMessages([
+			new HumanMessage({
+				content: [{ type: 'text', text: String(input[this.inputKey] ?? '') }],
+			}),
+			new AIMessage({
+				content: [{ type: 'text', text: String(output[this.outputKey] ?? '') }],
+			}),
+		])
+	}
+
+	async clear() {
+		await this.chatHistory.clear()
+	}
 }
 
 export class YdbChatMemory implements INodeType {
@@ -106,7 +161,6 @@ export class YdbChatMemory implements INodeType {
 			'Context window length'
 		)
 		let ttl = count(this.getNodeParameter('ttl', index), 0, 2147483647, 'Retention')
-		let { WindowedChatMemory, supplyMemory } = await import('@n8n/ai-node-sdk')
 		let signal = operationSignal(this)
 		let driver = await connect(this, signal)
 		let client: QueryClient | undefined
@@ -134,7 +188,9 @@ export class YdbChatMemory implements INodeType {
 			let filter = 'application = $application AND tenant = $tenant AND session_id = $session'
 			let visible = filter + ' AND (expires_at IS NULL OR expires_at > CurrentUtcTimestamp())'
 			let options = () => ({ signal: operationSignal(this) })
-			let history: ChatHistory = {
+			class History extends BaseListChatMessageHistory {
+				lc_namespace = ['ydb', 'chat_history']
+
 				async getMessages() {
 					let result = await db.retrySession(options(), (session) =>
 						session.execute<[{ content: string }]>(
@@ -144,14 +200,18 @@ export class YdbChatMemory implements INodeType {
 					)
 					return result.resultSets[0].rows
 						.reverse()
-						.map((row) => JSON.parse(row.content) as Message)
-				},
-				async addMessage(message) {
+						.map((row) => readMessage(row.content))
+				}
+
+				async addMessage(message: BaseMessage) {
 					await this.addMessages([message])
-				},
-				async addMessages(messages) {
+				}
+
+				override async addMessages(messages: BaseMessage[]) {
 					if (!messages.length) return
-					let contents = messages.map((message) => new Text(JSON.stringify(message)))
+					let contents = messages.map(
+						(message) => new Text(JSON.stringify(message.toDict()))
+					)
 					// Reserve consecutive positions and write the entire turn in one serializable transaction.
 					await db.retryTransaction(options(), async (tx) => {
 						let last = await tx.execute<[{ position: bigint }]>(
@@ -176,8 +236,9 @@ export class YdbChatMemory implements INodeType {
 							{ ...scope, ttl, rows }
 						)
 					})
-				},
-				async clear() {
+				}
+
+				override async clear() {
 					// Memory Manager implements Delete Last N by clearing and replaying the visible messages.
 					await db.retryTransaction(options(), async (tx) => {
 						let result = await tx.execute(
@@ -191,11 +252,9 @@ export class YdbChatMemory implements INodeType {
 						}
 						await tx.execute(`DELETE FROM ${table} WHERE ${filter}`, scope)
 					})
-				},
+				}
 			}
-			return supplyMemory(this, new WindowedChatMemory(history, { windowSize }), {
-				closeFunction,
-			})
+			return { response: new YdbMemory(new History()), closeFunction }
 		} catch (error) {
 			await closeFunction()
 			throw error
