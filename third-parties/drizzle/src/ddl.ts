@@ -1,5 +1,6 @@
 import { type SQL, sql } from 'drizzle-orm'
 import type { YdbColumn } from './columns.js'
+import { defaultLiteral } from './default-literal.js'
 import type { YdbIndex } from './indexes.js'
 import { type YdbTable, checkTable, getTableConfig } from './table.js'
 
@@ -45,10 +46,13 @@ export function createTable(table: YdbTable, options: { indexes?: boolean } = {}
 	let { columns, primaryKeys, indexes } = getTableConfig(table)
 	let key = primaryKeys[0]
 	if (!key) throw new Error('CREATE TABLE requires a primary key')
-	let definitions = columns.map(
-		(field) =>
-			sql`${sql.identifier(field.name)} ${sql.raw(field.getSQLType())}${field.notNull ? sql` NOT NULL` : undefined}`
-	)
+	let definitions = columns.map((field) => {
+		let clause = sql`${sql.identifier(field.name)} ${sql.raw(field.getSQLType())}`
+		if (field.notNull) clause.append(sql` NOT NULL`)
+		if (field.default !== undefined)
+			clause.append(sql` DEFAULT ${sql.raw(defaultLiteral(field))}`)
+		return clause
+	})
 	definitions.push(sql`PRIMARY KEY (${names(key.columns)})`)
 	if (options.indexes !== false) {
 		for (let idx of indexes) {

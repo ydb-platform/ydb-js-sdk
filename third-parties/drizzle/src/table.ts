@@ -16,11 +16,13 @@ import { YdbIndex, checkIndexName } from './indexes.js'
 
 type YdbTableConfig = TableConfig<Record<string, YdbColumn>> & { dialect: 'ydb' }
 
-// A nullable YDB key accepts an explicit NULL, but every key component must be supplied.
+// Even a nullable key component must be supplied unless YDB can generate it.
 type InsertModel<Columns extends Record<string, YdbColumn>> = Simplify<
 	InferModelFromColumns<Columns, 'insert'> & {
 		[
-			K in keyof Columns as Columns[K]['_']['isPrimaryKey'] extends true ? K : never
+			K in keyof Columns as Columns[K]['_'] extends { isPrimaryKey: true; hasDefault: false }
+				? K
+				: never
 		]: GetColumnData<Columns[K]>
 	}
 >

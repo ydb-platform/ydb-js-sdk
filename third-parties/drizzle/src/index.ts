@@ -56,7 +56,7 @@ class Statements<R extends TablesRelationalConfig> {
 		return insert(this.#session, table, 'insert')
 	}
 
-	/** Existing rows retain omitted nullable columns. All rows in one call must set the same columns. */
+	/** Supply the full key. Omitted columns keep their values on existing rows and use server defaults on new rows. */
 	upsert<T extends YdbTable>(table: T) {
 		return insert(this.#session, table, 'upsert')
 	}
