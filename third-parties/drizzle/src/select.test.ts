@@ -14,10 +14,13 @@ let posts = ydbTable('posts', {
 })
 let matches = eq(users.id, posts.author)
 
-test('select binds typed predicates and pagination without changing the source query', () => {
+test('select binds typed predicates and pagination on the original builder', () => {
 	let all = vi.fn<Session['all']>()
 	let base = select({ all }).from(users)
-	let query = base.where(eq(users.id, 9n)).orderBy(desc(users.id)).limit(4).offset(1).toSQL()
+	base.where(eq(users.id, 9n))
+	base.orderBy(desc(users.id))
+	base.limit(4).offset(1)
+	let query = base.toSQL()
 	expect(query.sql).toContain(
 		'WHERE `users`.`id` = $p0 ORDER BY `users`.`id` desc LIMIT $p1 OFFSET $p2'
 	)
@@ -28,7 +31,7 @@ test('select binds typed predicates and pagination without changing the source q
 			return toJs(p as Uint64)
 		})
 	).toEqual([9n, 4n, 1n])
-	expect(base.toSQL().params).toEqual([])
+	expect(base.toSQL()).toEqual(query)
 	expect(all).not.toHaveBeenCalled()
 })
 
@@ -152,8 +155,8 @@ test('named expressions require unique declarations and flat output fields', () 
 	expect(() => withQueries({ all }, [cte, cte]).select().from(cte).toSQL()).toThrow(
 		/Duplicate CTE/u
 	)
-	expect(() => base.leftJoin(posts, matches).as('joined')).toThrow(/individual fields/u)
 	expect(() => base.as('')).toThrow(/non-empty/u)
+	expect(() => base.leftJoin(posts, matches).as('joined')).toThrow(/individual fields/u)
 })
 
 test('named expressions bind by identity in declaration order across subqueries', () => {
@@ -179,4 +182,30 @@ test('WHERE and JOIN predicates reject projection aliases that shadow columns', 
 	expect(() => base.innerJoin(posts, eq(users.id, posts.id.as('user_id')))).toThrow(
 		/SELECT alias/u
 	)
+})
+
+test('dynamic select replaces a clause and subqueries keep their original snapshot', () => {
+	let session = { all: vi.fn<Session['all']>() }
+	let query = select(session).from(users).where(eq(users.id, 1n)).limit(10)
+	let snapshot = query.as('original')
+	let dynamic = query.$dynamic()
+	expect(dynamic).toBe(query)
+	dynamic.where(eq(users.id, 2n)).limit(1)
+	expect(query.toSQL().params.map((p) => p.value)).toEqual([2n, 1n])
+	expect(
+		select(session)
+			.from(snapshot)
+			.toSQL()
+			.params.map((p) => p.value)
+	).toEqual([1n, 10n])
+	dynamic.where(undefined)
+	expect(query.toSQL().sql).not.toContain('WHERE')
+	expect(query.toSQL().params.map((p) => p.value)).toEqual([1n])
+})
+
+test('unresolved aliases cannot redirect grouping, aggregate predicates or ordering', () => {
+	let builder = select({ all: vi.fn<Session['all']>() }, { shadow: posts.author.as('id') })
+	expect(() => builder.from(posts).having(eq(posts.author.as('id'), 2n))).toThrow(/SELECT alias/u)
+	expect(() => builder.from(posts).groupBy(posts.author.as('id'))).toThrow(/SELECT alias/u)
+	expect(() => builder.from(posts).orderBy(desc(posts.id)).toSQL()).toThrow(/shadowed/u)
 })

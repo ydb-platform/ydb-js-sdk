@@ -1,6 +1,7 @@
 /// <reference lib="esnext.temporal" preserve="true" />
 
-import { Decimal, DecimalType } from '@ydbjs/value/decimal'
+import { isUint8Array } from 'node:util/types'
+import type { Decimal } from '@ydbjs/value/decimal'
 import * as value from '@ydbjs/value/primitive'
 import {
 	Column,
@@ -11,7 +12,9 @@ import {
 	type SQL,
 	entityKind,
 	isSQLWrapper,
+	sql,
 } from 'drizzle-orm'
+import { withMode } from './column-mode.js'
 import type { YdbVectorConfig } from './vector.js'
 import type { YdbTable } from './core.js'
 
@@ -21,6 +24,7 @@ export class YdbColumn<
 	static override readonly [entityKind] = 'YdbColumn'
 
 	declare readonly vector?: YdbVectorConfig
+	declare readonly customCodec?: object
 
 	override getSQLType(): string {
 		return this.columnType
@@ -31,7 +35,16 @@ export type BuilderConfig = ColumnBuilderBaseConfig<ColumnType>
 
 type ColumnConfig<Data> = ColumnBuilderRuntimeConfig<Data> & {
 	vector?: YdbVectorConfig | undefined
+	customCodec?: object
 }
+
+type UtcColumn =
+	| value.Date
+	| value.Date32
+	| value.Datetime
+	| value.Datetime64
+	| value.Timestamp
+	| value.Timestamp64
 
 class YdbColumnBuilder<T extends BuilderConfig> {
 	declare readonly _: T
@@ -49,8 +62,39 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 		this.#decode = decode
 	}
 
+	static mapped<Data>(
+		base: unknown,
+		codec: {
+			encode: ((input: Data) => unknown) | undefined
+			decode: ((input: unknown) => Data) | undefined
+		}
+	) {
+		if (!(base instanceof YdbColumnBuilder))
+			throw new TypeError('Expected a YDB column builder')
+		let { encode: toDriver, decode: fromDriver } = codec
+		let encode = base.#encode
+		let decode = base.#decode
+		let { columnType, name } = base.#config
+		return new YdbColumnBuilder<{
+			dataType: 'custom'
+			data: Data
+			driverParam: value.Primitive | Decimal
+		}>(
+			{ ...columnConfig('custom', columnType, name), customCodec: codec },
+			toDriver ? (input) => encode(toDriver(input)) : encode,
+			fromDriver ? (input) => fromDriver(decode ? decode(input) : input) : decode
+		)
+	}
+
 	#options(patch: Partial<ColumnConfig<T['data']>>) {
 		return [{ ...this.#config, ...patch }, this.#encode, this.#decode] as const
+	}
+
+	/** Override the application type only. The column keeps its original codec and runtime checks. */
+	$type<Data>() {
+		return this as unknown as YdbColumnBuilder<
+			ColumnBuilderBaseConfig<ColumnType> & Omit<T, 'data'> & { data: Data }
+		>
 	}
 
 	notNull() {
@@ -69,7 +113,7 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 			throw new TypeError('Expected a non-null literal DEFAULT')
 		}
 		if (this.#config.hasDefault) throw new Error('Column already has a default')
-		return new YdbColumnBuilder<T & { hasDefault: true }>(
+		return new YdbColumnBuilder<T & { hasDefault: true; hasLiteralDefault: true }>(
 			...this.#options({ default: input, hasDefault: true })
 		)
 	}
@@ -77,6 +121,46 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 	/** Called synchronously once per omitted INSERT value when values() builds a statement. */
 	$defaultFn(fn: T extends { isAutoincrement: true } ? never : () => T['data'] | SQL) {
 		if (typeof fn !== 'function') throw new TypeError('Expected a synchronous default function')
+		return this.#runtimeDefault(fn)
+	}
+
+	/** Generate one client-side UUIDv4 per omitted INSERT value. */
+	defaultRandom(this: T['driverParam'] extends value.Uuid ? YdbColumnBuilder<T> : never) {
+		if (this.#config.customCodec || this.#config.columnType !== 'Uuid')
+			throw new TypeError('defaultRandom() requires a UUID column')
+		return this.#runtimeDefault(() => crypto.randomUUID())
+	}
+
+	/** YDB evaluates UTC time in the INSERT statement. This does not add a schema DEFAULT. */
+	defaultNow(this: T['driverParam'] extends UtcColumn ? YdbColumnBuilder<T> : never) {
+		if (this.#config.customCodec) throw new TypeError('Use $defaultFn() for custom columns')
+		let now: SQL
+		switch (this.#config.columnType) {
+			case 'Date':
+			case 'Date32':
+				now = sql`CurrentUtcDate()`
+				break
+			case 'Datetime':
+			case 'Datetime64':
+				now = sql`CurrentUtcDatetime()`
+				break
+			case 'Timestamp':
+			case 'Timestamp64':
+				// A Date returned by INSERT must still match the stored timestamp in an equality filter.
+				now =
+					this.#config.dataType === 'object date'
+						? sql`Unwrap(DateTime::FromMilliseconds(DateTime::ToMilliseconds(CurrentUtcTimestamp())))`
+						: sql`CurrentUtcTimestamp()`
+				break
+			default:
+				throw new TypeError(
+					'defaultNow() requires a UTC date, datetime or timestamp column'
+				)
+		}
+		return this.#runtimeDefault(() => now)
+	}
+
+	#runtimeDefault(fn: () => T['data'] | SQL) {
 		if (this.#config.hasDefault) throw new Error('Column already has a default')
 		return new YdbColumnBuilder<T & { hasDefault: true; hasRuntimeDefault: true }>(
 			...this.#options({ defaultFn: fn, hasDefault: true })
@@ -114,6 +198,8 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 		})
 		if (this.#config.vector)
 			Object.defineProperty(field, 'vector', { value: this.#config.vector })
+		if (this.#config.customCodec)
+			Object.defineProperty(field, 'customCodec', { value: this.#config.customCodec })
 		field.mapToDriverValue = this.#encode
 		if (this.#decode) field.mapFromDriverValue = this.#decode
 		return field
@@ -121,6 +207,7 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 }
 
 export type { YdbColumnBuilder }
+export let mappedColumn = YdbColumnBuilder.mapped
 
 export function columnConfig(dataType: ColumnType, columnType: string, name?: string) {
 	return {
@@ -160,7 +247,8 @@ export function column<Type extends ColumnType, Data, Param extends value.Primit
 function sequence<Type extends ColumnType, Data, Param extends value.Primitive>(
 	dataType: Type,
 	columnType: string,
-	encode: (v: Data) => Param
+	encode: (v: Data) => Param,
+	decode?: (value: unknown) => Data
 ) {
 	return (name?: string) => {
 		if (name !== undefined && typeof name !== 'string')
@@ -172,49 +260,106 @@ function sequence<Type extends ColumnType, Data, Param extends value.Primitive>(
 			notNull: true
 			hasDefault: true
 			isAutoincrement: true
-		}>({ ...columnConfig(dataType, columnType, name), notNull: true, hasDefault: true }, encode)
+		}>(
+			{ ...columnConfig(dataType, columnType, name), notNull: true, hasDefault: true },
+			encode,
+			decode
+		)
 	}
+}
+
+function safeInteger(input: number) {
+	if (!Number.isSafeInteger(input))
+		throw new RangeError(
+			'Expected a safe integer. Use bigint or string mode for larger values.'
+		)
+	return input
+}
+
+function readNumber(input: unknown) {
+	return safeInteger(Number(input))
+}
+
+function integerText(input: string) {
+	if (typeof input !== 'string' || !/^(?:0|-?[1-9]\d{0,19})$/u.test(input))
+		throw new TypeError('Expected a canonical decimal integer string')
+	return BigInt(input)
 }
 
 // Explicit IDs do not advance a YDB sequence. Synchronize it after importing existing rows.
 export let smallserial = sequence('number int16', 'SmallSerial', (v: number) => new value.Int16(v))
 export let serial = sequence('number int32', 'Serial', (v: number) => new value.Int32(v))
-export let bigserial = sequence('bigint int64', 'BigSerial', (v: bigint) => new value.Int64(v))
+export let bigserial = withMode('bigint', {
+	bigint: sequence('bigint int64', 'BigSerial', (v: bigint) => new value.Int64(v)),
+	number: sequence(
+		'number int53',
+		'BigSerial',
+		(v: number) => new value.Int64(BigInt(safeInteger(v))),
+		readNumber
+	),
+	string: sequence(
+		'string int64',
+		'BigSerial',
+		(v: string) => new value.Int64(integerText(v)),
+		String
+	),
+})
 
 export let uint8 = column('number uint8', 'Uint8', (v: number) => new value.Uint8(v))
 export let uint16 = column('number uint16', 'Uint16', (v: number) => new value.Uint16(v))
 export let uint32 = column('number uint32', 'Uint32', (v: number) => new value.Uint32(v))
-export let uint64 = column('bigint uint64', 'Uint64', (v: bigint) => new value.Uint64(v))
+export let uint64 = withMode('bigint', {
+	bigint: column('bigint uint64', 'Uint64', (v: bigint) => new value.Uint64(v)),
+	number: column(
+		'number uint53',
+		'Uint64',
+		(v: number) => new value.Uint64(BigInt(safeInteger(v))),
+		readNumber
+	),
+	string: column(
+		'string uint64',
+		'Uint64',
+		(v: string) => new value.Uint64(integerText(v)),
+		String
+	),
+})
 export let int8 = column('number int8', 'Int8', (v: number) => new value.Int8(v))
 export let int16 = column('number int16', 'Int16', (v: number) => new value.Int16(v))
 export let int32 = column('number int32', 'Int32', (v: number) => new value.Int32(v))
-export let int64 = column('bigint int64', 'Int64', (v: bigint) => new value.Int64(v))
+export let int64 = withMode('bigint', {
+	bigint: column('bigint int64', 'Int64', (v: bigint) => new value.Int64(v)),
+	number: column(
+		'number int53',
+		'Int64',
+		(v: number) => new value.Int64(BigInt(safeInteger(v))),
+		readNumber
+	),
+	string: column('string int64', 'Int64', (v: string) => new value.Int64(integerText(v)), String),
+})
 export let float = column('number float', 'Float', (v: number) => new value.Float(v))
 export let double = column('number double', 'Double', (v: number) => new value.Double(v))
 export let boolean = column('boolean', 'Bool', (v: boolean) => new value.Bool(v))
 export let text = column('string', 'Utf8', (v: string) => new value.Text(v))
-export let bytes = column('object buffer', 'String', (v: Uint8Array) => new value.Bytes(v))
+export let bytes = withMode('uint8array', {
+	uint8array: column('object buffer', 'String', (v: Uint8Array) => new value.Bytes(v)),
+	buffer: column(
+		'object buffer',
+		'String',
+		(input: Buffer) => {
+			if (!Buffer.isBuffer(input))
+				throw new TypeError('Expected a Buffer for bytes in buffer mode')
+			return new value.Bytes(input)
+		},
+		(input): Buffer => {
+			if (Buffer.isBuffer(input)) return input
+			if (!isUint8Array(input)) throw new TypeError('Expected binary data from YDB')
+			return Buffer.from(input.buffer, input.byteOffset, input.byteLength)
+		}
+	),
+})
 export let yson = column('object buffer', 'Yson', (v: Uint8Array) => new value.Yson(v))
 export let uuid = column('string uuid', 'Uuid', (v: string) => new value.Uuid(v))
 export let dyNumber = column('string numeric', 'DyNumber', (v: string) => new value.DyNumber(v))
-export let date = column('object date', 'Date', (v: Temporal.PlainDate) => new value.Date(v))
-export let date32 = column('object date', 'Date32', (v: Temporal.PlainDate) => new value.Date32(v))
-export let datetime = column('object', 'Datetime', (v: Temporal.Instant) => new value.Datetime(v))
-export let datetime64 = column(
-	'object',
-	'Datetime64',
-	(v: Temporal.Instant) => new value.Datetime64(v)
-)
-export let timestamp = column(
-	'object',
-	'Timestamp',
-	(v: Temporal.Instant) => new value.Timestamp(v)
-)
-export let timestamp64 = column(
-	'object',
-	'Timestamp64',
-	(v: Temporal.Instant) => new value.Timestamp64(v)
-)
 export let interval = column(
 	'object duration',
 	'Interval',
@@ -288,31 +433,4 @@ export function jsonDocument<T = JsonValue>(name?: string) {
 		'JsonDocument',
 		(v: T) => new value.JsonDocument(jsonText(v))
 	)(name)
-}
-
-export interface YdbDecimalConfig {
-	precision: number
-	scale: number
-}
-
-type DecimalBuilder = YdbColumnBuilder<{
-	dataType: 'string numeric'
-	data: string
-	driverParam: Decimal
-}>
-
-export function decimal(config: YdbDecimalConfig): DecimalBuilder
-export function decimal(name: string, config: YdbDecimalConfig): DecimalBuilder
-export function decimal(
-	nameOrOptions: string | YdbDecimalConfig,
-	options?: YdbDecimalConfig
-): DecimalBuilder {
-	let config = typeof nameOrOptions === 'string' ? options : nameOrOptions
-	if (!config) throw new TypeError('decimal() requires precision and scale')
-	let type = new DecimalType(config.precision, config.scale)
-	return column('string numeric', `Decimal(${type.precision},${type.scale})`, (v: string) => {
-		if (typeof v !== 'string')
-			throw new TypeError('Provide a decimal string to preserve precision')
-		return new Decimal(v, type)
-	})(typeof nameOrOptions === 'string' ? nameOrOptions : undefined)
 }

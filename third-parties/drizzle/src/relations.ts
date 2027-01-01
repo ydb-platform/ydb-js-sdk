@@ -3,10 +3,11 @@ import type {
 	BuildQueryResult,
 	BuildRelationalQueryResult,
 	DBQueryConfigColumns,
-	DBQueryConfigOrderBy,
+	DBQueryConfigExtras,
+	DBQueryConfigRelationsOrderBy,
 	EmptyFilter,
 	GetTableViewFieldSelection,
-	TableFilter,
+	RelationsFilter,
 	TableRelationalConfig,
 	TablesRelationalConfig,
 } from 'drizzle-orm/relations'
@@ -21,8 +22,9 @@ type QueryOptions<
 	Fields extends GetTableViewFieldSelection<T['table']> = GetTableViewFieldSelection<T['table']>,
 > = {
 	columns?: DBQueryConfigColumns<Fields>
-	where?: TableFilter<T['table']> | EmptyFilter
-	orderBy?: DBQueryConfigOrderBy<T['table'], Fields>
+	extras?: DBQueryConfigExtras<T['table']>
+	where?: RelationsFilter<T, R> | EmptyFilter
+	orderBy?: DBQueryConfigRelationsOrderBy<T, R>
 	offset?: number
 	limit?: Kind extends 'many' ? number : never
 	with?: keyof T['relations'] extends never
