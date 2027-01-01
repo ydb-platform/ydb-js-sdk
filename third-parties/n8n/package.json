@@ -20,6 +20,7 @@
 	},
 	"files": [
 		"dist",
+		"icons",
 		"workflows",
 		"*.md"
 	],
@@ -47,12 +48,13 @@
 		"registry": "https://registry.npmjs.org/"
 	},
 	"scripts": {
-		"build": "tsc && node --input-type=module -e \"import {copyFileSync} from 'node:fs'; copyFileSync('src/ydb.svg','dist/ydb.svg')\"",
+		"build": "tsc",
 		"test": "cd ../.. && vitest --run --project uni third-parties/n8n/src --no-passWithNoTests",
 		"test:integration": "cd ../.. && vitest --run --project int third-parties/n8n/tests --no-passWithNoTests"
 	},
 	"dependencies": {
 		"@langchain/core": ">=1.1.29 <2.0.0",
+		"@ydbjs/abortable": "7.0.0-alpha.1",
 		"@ydbjs/auth": "7.0.0-alpha.1",
 		"@ydbjs/auth-yandex-cloud": "0.3.0-alpha.1",
 		"@ydbjs/core": "7.0.0-alpha.2",
