@@ -1,4 +1,3 @@
-import { join } from 'node:path'
 import { type TestUserConfig, configDefaults, defineConfig } from 'vitest/config'
 
 let execArgv = ['--expose-gc', '--harmony-temporal']
@@ -13,26 +12,23 @@ if (process.env.CI === 'true') {
 	reporters = [...configDefaults.reporters, ['junit', junit]]
 }
 
-// Workspace tests run before the build. Adapters only export dist, so resolve their source here.
-let resolve = {
-	conditions: ['development'],
-	alias: {
-		'@ydbjs/auth-yandex-cloud': join(
-			import.meta.dirname,
-			'third-parties/auth-yandex-cloud/src/index.ts'
-		),
-	},
-}
-
+// Every packages/* package.json "exports" carries a "development" condition
+// pointing at its src/**.ts (see AGENTS.md); resolving with that condition
+// makes @ydbjs/* imports hit source directly instead of ./dist/**.js, so
+// tests run against live edits and v8 coverage attributes back to src/**.ts.
 export default defineConfig({
-	resolve,
+	resolve: {
+		conditions: ['development'],
+	},
 	test: {
 		reporters,
 		execArgv,
 		vmMemoryLimit: '300Mb',
 		projects: [
 			{
-				resolve,
+				resolve: {
+					conditions: ['development'],
+				},
 				test: {
 					name: {
 						label: 'uni',
@@ -55,7 +51,9 @@ export default defineConfig({
 				},
 			},
 			{
-				resolve,
+				resolve: {
+					conditions: ['development'],
+				},
 				test: {
 					name: {
 						label: 'int',
@@ -81,7 +79,9 @@ export default defineConfig({
 				},
 			},
 			{
-				resolve,
+				resolve: {
+					conditions: ['development'],
+				},
 				test: {
 					name: {
 						label: 'e2e',
