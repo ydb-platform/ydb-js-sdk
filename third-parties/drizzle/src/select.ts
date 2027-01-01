@@ -70,10 +70,18 @@ type Row<
 	Record<Exclude<keyof Tables & string, Nullable>, 'not-null'> & Record<Nullable, 'nullable'>
 >
 
+let joinSQL = {
+	inner: sql`INNER JOIN`,
+	left: sql`LEFT JOIN`,
+	right: sql`RIGHT JOIN`,
+	full: sql`FULL JOIN`,
+	cross: sql`CROSS JOIN`,
+}
+
 interface Join {
 	table: Source
-	kind: 'inner' | 'left'
-	on: SQL
+	kind: keyof typeof joinSQL
+	on: SQL | undefined
 }
 
 interface SelectConfig {
@@ -149,8 +157,14 @@ function projection(
 	{ from, fields, joins, groupBy, having, distinct, orderBy }: SelectConfig,
 	nested: boolean
 ) {
-	let sources = new Map<Relation, 'inner' | 'left'>([[relation(from), 'inner']])
-	for (let { table, kind } of joins) sources.set(relation(table), kind)
+	let sources = new Map<Relation, boolean>([[relation(from), false]])
+	for (let { table, kind } of joins) {
+		// RIGHT and FULL may leave the entire left input unmatched, including prior joins.
+		if (kind === 'right' || kind === 'full') {
+			for (let previous of sources.keys()) sources.set(previous, true)
+		}
+		sources.set(relation(table), kind === 'left' || kind === 'full')
+	}
 	fields ??= joins.length ? implicitFields(sources.keys()) : sourceFields(relation(from))
 
 	let columns: Exclude<SelectedFieldsOrdered<YdbColumn>[number], { fieldType: 'Subquery' }>[] = []
@@ -206,7 +220,7 @@ function projection(
 				owner = table
 			}
 		}
-		if (!mixed && owner && sources.get(owner) === 'left') groups.set(name, owner)
+		if (!mixed && owner && sources.get(owner)) groups.set(name, owner)
 	}
 	if (!columns.length) throw new Error('SELECT requires at least one field')
 
@@ -223,7 +237,7 @@ function projection(
 			let column = Object.values(sourceFields(table)).find((value) => value.notNull)
 			if (!column) {
 				throw new Error(
-					`LEFT JOIN projection "${name}" requires a non-nullable column in "${sourceName(table)}"`
+					`Outer join projection "${name}" requires a non-nullable column in "${sourceName(table)}"`
 				)
 			}
 			// A hidden key must not affect grouping or distinguish otherwise identical rows.
@@ -259,9 +273,7 @@ function projection(
 		if (nested) {
 			let column = columns[index]!
 			let notNull =
-				field instanceof YdbColumn &&
-				field.notNull &&
-				sources.get(getColumnTable(field)) !== 'left'
+				field instanceof YdbColumn && field.notNull && !sources.get(getColumnTable(field))
 			projected.push({ key: column.path[0]!, name, field: column.field, notNull })
 		}
 
@@ -304,8 +316,8 @@ function build(config: SelectConfig, nested = false) {
 	let keyword = config.distinct ? sql`SELECT DISTINCT` : sql`SELECT`
 	let query = sql`${keyword} ${sql.join(list, sql`, `)} FROM ${sourceSQL(config.from, requires)}`
 	for (let { table, kind, on } of config.joins) {
-		let join = kind === 'left' ? sql`LEFT JOIN` : sql`INNER JOIN`
-		query.append(sql` ${join} ${sourceSQL(table, requires)} ON ${on}`)
+		query.append(sql` ${joinSQL[kind]} ${sourceSQL(table, requires)}`)
+		if (on) query.append(sql` ON ${on}`)
 	}
 	if (config.where) query.append(sql` WHERE ${config.where}`)
 	if (config.groupBy?.length) query.append(sql` GROUP BY ${sql.join(config.groupBy, sql`, `)}`)
@@ -374,8 +386,10 @@ export class YdbSelect<
 		on: Condition<Selection<Fields, From, JoinedWith<Joined, T>>>
 	) {
 		if (typeof on === 'function') on = on(callbackFields(this.#config, 'predicate', table))
-		if (!(on instanceof SQL)) throw new TypeError('Expected a SQL condition in JOIN')
-		checkPredicate(on)
+		if (kind !== 'cross') {
+			if (!(on instanceof SQL)) throw new TypeError('Expected a SQL condition in JOIN')
+			checkPredicate(on)
+		}
 		let { joins, from } = this.#config
 		let name = sourceName(relation(table))
 		if (
@@ -389,7 +403,9 @@ export class YdbSelect<
 			Fields,
 			From,
 			JoinedWith<Joined, T>,
-			Nullable | (Kind extends 'left' ? SourceName<FromSource<T>> : never),
+			| Nullable
+			| (Kind extends 'left' | 'full' ? SourceName<FromSource<T>> : never)
+			| (Kind extends 'right' | 'full' ? SourceName<From> | (keyof Joined & string) : never),
 			Used
 		>
 	}
@@ -406,6 +422,25 @@ export class YdbSelect<
 		on: Condition<Selection<Fields, From, JoinedWith<Joined, T>>>
 	) {
 		return this.#join(table, 'left', on)
+	}
+
+	rightJoin<T extends Source>(
+		table: T,
+		on: Condition<Selection<Fields, From, JoinedWith<Joined, T>>>
+	) {
+		return this.#join(table, 'right', on)
+	}
+
+	fullJoin<T extends Source>(
+		table: T,
+		on: Condition<Selection<Fields, From, JoinedWith<Joined, T>>>
+	) {
+		return this.#join(table, 'full', on)
+	}
+
+	crossJoin<T extends Source>(table: T) {
+		if (arguments.length > 1) throw new TypeError('CROSS JOIN cannot have an ON condition')
+		return this.#join(table, 'cross', undefined)
 	}
 
 	/** Subsequent calls replace the same clause, including a previous WHERE or HAVING. */
