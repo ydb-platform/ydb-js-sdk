@@ -1,5 +1,5 @@
 import { BitVector, Float32Vector, Int8Vector, Uint8Vector } from '@ydbjs/value/vector'
-import { sql } from 'drizzle-orm'
+import { SQL, entityKind, sql } from 'drizzle-orm'
 import { type YdbColumn, column } from './columns.js'
 
 let codecs = { float: Float32Vector, int8: Int8Vector, uint8: Uint8Vector, bit: BitVector }
@@ -65,11 +65,21 @@ export function vector<T extends YdbVectorConfig['type']>(
 	return buildVector(nameOrOptions, options)
 }
 
+export class YdbKnnScore extends SQL<number | null> {
+	static override readonly [entityKind] = 'YdbKnnScore'
+	readonly vectorColumn: YdbColumn
+
+	constructor(field: YdbColumn, expression: SQL) {
+		super(expression.queryChunks)
+		this.vectorColumn = field
+	}
+}
+
 function knn(fn: string) {
 	let call = sql.raw('Knn::' + fn)
 	return <C extends YdbColumn>(field: C, target: C['_']['data']) => {
 		if (!field.vector) throw new TypeError('Expected a YDB vector column')
-		return sql<number | null>`${call}(${field}, ${sql.param(target, field)})`
+		return new YdbKnnScore(field, sql`${call}(${field}, ${sql.param(target, field)})`)
 	}
 }
 

@@ -36,6 +36,14 @@
 		"./core": {
 			"types": "./dist/core.d.ts",
 			"import": "./dist/core.js"
+		},
+		"./migrator": {
+			"types": "./dist/migrator.d.ts",
+			"import": "./dist/migrator.js"
+		},
+		"./search": {
+			"types": "./dist/search.d.ts",
+			"import": "./dist/search.js"
 		}
 	},
 	"publishConfig": {
@@ -53,11 +61,19 @@
 	"peerDependencies": {
 		"@ydbjs/core": "~7.0.0-alpha.1",
 		"@ydbjs/query": "^7.0.0-alpha.1",
+		"@ydbjs/search": "^7.0.0-alpha.1",
 		"drizzle-orm": "1.0.0-rc.6"
 	},
+	"peerDependenciesMeta": {
+		"@ydbjs/search": {
+			"optional": true
+		}
+	},
 	"devDependencies": {
+		"@ydbjs/api": "^7.0.0-alpha.1",
 		"@ydbjs/core": "~7.0.0-alpha.1",
 		"@ydbjs/query": "^7.0.0-alpha.1",
+		"@ydbjs/search": "^7.0.0-alpha.1",
 		"drizzle-orm": "1.0.0-rc.6"
 	},
 	"engines": {

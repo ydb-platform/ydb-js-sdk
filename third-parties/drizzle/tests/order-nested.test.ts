@@ -34,3 +34,12 @@ test('a nested page orders by the projected source column or rejects its shadow'
 		await db.execute(sql`DROP TABLE IF EXISTS ${items}`, { timeout: 5000 })
 	}
 })
+
+test('every alias of a repeated projection is protected from shadowing an ordering column', async () => {
+	await using db = drizzle(inject('connectionString'))
+	let items = ydbTable('items', { id: int32().primaryKey(), price: int32() })
+	let fields = { a: items.id.as('price'), b: items.id.as('other') }
+	expect(() => db.select(fields).from(items).orderBy(items.price).toSQL()).toThrow(/shadowed/u)
+	let nested = db.select({ price: items.id, other: items.id }).from(items).orderBy(items.price)
+	expect(() => nested.as('s')).toThrow(/shadowed/u)
+})

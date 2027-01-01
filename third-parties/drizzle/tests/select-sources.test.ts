@@ -1,9 +1,10 @@
-import { and, count, desc, eq, gte, inArray, sql, sum } from 'drizzle-orm'
+import { and, count, desc, eq, gte, inArray, max, sql, sum } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 import {
 	type YdbTable,
 	alias,
 	createTable,
+	decimal,
 	index,
 	indexView,
 	int64,
@@ -138,5 +139,28 @@ test('group paid orders by tenant and customer, then join managers without mixin
 		await Promise.all(
 			tables.map((table) => db.execute(sql`DROP TABLE IF EXISTS ${table}`, { timeout: 5000 }))
 		)
+	}
+})
+
+test('a filter on an aggregate binds the value using the original column codec', async ({
+	signal,
+}) => {
+	await using db = drizzle(inject('connectionString'))
+	let ledger = ydbTable('ledger_' + crypto.randomUUID().replaceAll('-', ''), {
+		id: uint64().primaryKey(),
+		price: decimal({ precision: 22, scale: 9 }).notNull(),
+	})
+	await db.execute(createTable(ledger), { signal })
+	try {
+		let totals = db
+			.select({ last: max(ledger.price).as('max_price') })
+			.from(ledger)
+			.as('totals')
+		let price = '9876543210123.123456789'
+		await db.insert(ledger).values({ id: 1n, price }).execute({ signal })
+		let found = await db.select().from(totals).where(eq(totals.last, price)).execute({ signal })
+		expect(found).toEqual([{ last: price }])
+	} finally {
+		await db.execute(sql`DROP TABLE IF EXISTS ${ledger}`, { timeout: 5000 })
 	}
 })

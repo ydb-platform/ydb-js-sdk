@@ -1,5 +1,6 @@
 import { type SQL, sql } from 'drizzle-orm'
 import type { YdbColumn } from './columns.js'
+import { defaultLiteral } from './default-literal.js'
 import type { YdbIndex } from './indexes.js'
 import { type YdbTable, checkTable, getTableConfig } from './table.js'
 
@@ -12,22 +13,38 @@ function names(columns: readonly YdbColumn[]) {
 
 function indexDefinition({ name, kind, columns, covering }: YdbIndex) {
 	let result = sql`INDEX ${sql.identifier(name)} GLOBAL `
-	if (typeof kind === 'object') result.append(sql`USING vector_kmeans_tree`)
-	else
+	let settings: string[] = []
+	if (typeof kind !== 'object') {
 		result.append(
 			kind === 'unique' ? sql`UNIQUE SYNC` : kind === 'async' ? sql`ASYNC` : sql`SYNC`
 		)
-	result.append(sql` ON (${names(columns)})`)
-	if (covering.length) result.append(sql` COVER (${names(covering)})`)
-	if (typeof kind === 'object') {
-		let { type, dimensions } = columns.at(-1)!.vector!
-		let metric = kind.distance ? 'distance=' + kind.distance : 'similarity=' + kind.similarity
+	} else if ('mode' in kind) {
 		result.append(
-			sql.raw(
-				` WITH (${metric}, vector_type="${type}", vector_dimension=${dimensions}, clusters=${kind.clusters}, levels=${kind.levels})`
+			kind.mode === 'plain' ? sql`USING fulltext_plain` : sql`USING fulltext_relevance`
+		)
+		settings.push('tokenizer=standard', 'use_filter_lowercase=' + kind.lowercase)
+		if (kind.stemming) settings.push('use_filter_snowball=true', 'language=' + kind.stemming)
+		if (kind.ngram) {
+			settings.push(
+				kind.ngram.edge ? 'use_filter_edge_ngram=true' : 'use_filter_ngram=true',
+				'filter_ngram_min_length=' + kind.ngram.minLength,
+				'filter_ngram_max_length=' + kind.ngram.maxLength
 			)
+		}
+	} else {
+		result.append(sql`USING vector_kmeans_tree`)
+		let { type, dimensions } = columns.at(-1)!.vector!
+		settings.push(
+			kind.distance ? 'distance=' + kind.distance : 'similarity=' + kind.similarity,
+			`vector_type="${type}"`,
+			'vector_dimension=' + dimensions,
+			'clusters=' + kind.clusters,
+			'levels=' + kind.levels
 		)
 	}
+	result.append(sql` ON (${names(columns)})`)
+	if (covering.length) result.append(sql` COVER (${names(covering)})`)
+	if (settings.length) result.append(sql.raw(` WITH (${settings.join(', ')})`))
 	return result
 }
 
@@ -45,15 +62,18 @@ export function createTable(table: YdbTable, options: { indexes?: boolean } = {}
 	let { columns, primaryKeys, indexes } = getTableConfig(table)
 	let key = primaryKeys[0]
 	if (!key) throw new Error('CREATE TABLE requires a primary key')
-	let definitions = columns.map(
-		(field) =>
-			sql`${sql.identifier(field.name)} ${sql.raw(field.getSQLType())}${field.notNull ? sql` NOT NULL` : undefined}`
-	)
+	let definitions = columns.map((field) => {
+		let clause = sql`${sql.identifier(field.name)} ${sql.raw(field.getSQLType())}`
+		if (field.notNull) clause.append(sql` NOT NULL`)
+		if (field.default !== undefined)
+			clause.append(sql` DEFAULT ${sql.raw(defaultLiteral(field))}`)
+		return clause
+	})
 	definitions.push(sql`PRIMARY KEY (${names(key.columns)})`)
 	if (options.indexes !== false) {
 		for (let idx of indexes) {
 			// Inline vector indexes can have no searchable cluster tree even after successful writes.
-			if (typeof idx.kind === 'object')
+			if (typeof idx.kind === 'object' && 'clusters' in idx.kind)
 				throw new Error(
 					'Use createTable(table, { indexes: false }) and createIndex() for each index to build the vector search tree.'
 				)
