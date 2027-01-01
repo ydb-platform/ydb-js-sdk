@@ -9,6 +9,7 @@ import {
 	settle,
 	waitForStatus,
 } from './session-runtime.fixtures.ts'
+import { SessionClosedError } from '../errors.ts'
 
 // Ensure fake timers are never leaked across tests.
 afterEach(() => {
@@ -252,6 +253,31 @@ test('close() resolves via disconnect when server drops stream instead of sendin
 	await closePromise
 	expect(runtime.status).toBe('closed')
 })
+
+test.for(['reconnecting', 'connecting'] as const)(
+	'close() completes while %s after a stream disconnects',
+	async (status, { signal }) => {
+		vi.useFakeTimers()
+		let { driver, waitForNextStream } = makeFakeDriver()
+		using session = new CoordinationSession(driver, { path: '/test', retryBackoff: 10 })
+		let stream = await waitForNextStream()
+		stream.respond(sessionStartedResponse(1n))
+		await session.waitReady(signal)
+
+		stream.disconnect()
+		await vi.advanceTimersByTimeAsync(status === 'reconnecting' ? 0 : 10)
+		expect(session.status).toBe(status)
+
+		let ready = session.waitReady(signal).catch((error: unknown) => error)
+		let closed = session.close(signal)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(session.status).toBe('closed')
+		expect(session.signal.reason).toBeInstanceOf(SessionClosedError)
+		expect(vi.getTimerCount()).toBe(0)
+		await closed
+		expect(await ready).toBe(session.signal.reason)
+	}
+)
 
 test('close() is idempotent when called multiple times', async () => {
 	let { driver, waitForNextStream } = makeFakeDriver()
