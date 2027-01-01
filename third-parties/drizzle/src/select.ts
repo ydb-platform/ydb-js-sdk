@@ -1,7 +1,10 @@
 import { Uint64 } from '@ydbjs/value/primitive'
 import {
+	Param,
 	QueryPromise,
 	SQL,
+	type SQLChunk,
+	ValueRows,
 	entityKind,
 	getColumnTable,
 	getOriginalColumnFromAlias,
@@ -14,6 +17,7 @@ import type {
 	GetSelectTableSelection as SourceFields,
 	GetSelectTableName as SourceName,
 } from 'drizzle-orm/query-builders/select.types'
+import { orderColumns } from './order-columns.js'
 import { YdbColumn, type YdbIndexView, YdbTable } from './core.js'
 import { checkPredicate, compile } from './dialect.js'
 import {
@@ -78,7 +82,10 @@ interface SelectConfig {
 	offset?: number
 }
 
-function projection({ from, fields, joins, groupBy, having }: SelectConfig, nested: boolean) {
+function projection(
+	{ from, fields, joins, groupBy, having, orderBy }: SelectConfig,
+	nested: boolean
+) {
 	let sources = new Map<Relation, 'inner' | 'left'>([[relation(from), 'inner']])
 	for (let { table, kind } of joins) sources.set(relation(table), kind)
 	fields ??= joins.length
@@ -168,7 +175,9 @@ function projection({ from, fields, joins, groupBy, having }: SelectConfig, nest
 
 	let next = 0
 	let projected: ProjectedField[] = []
-	let groupedNames = groupBy?.length ? new Map<YdbColumn, string>() : undefined
+	let groupedNames =
+		groupBy?.length || (nested && orderBy?.length) ? new Map<YdbColumn, string>() : undefined
+	if (orderBy && !nested) orderColumns(orderBy, (column) => aliases.add(column.name))
 	let list = expressions.map((field, index) => {
 		let name: string
 		if (field instanceof SQL.Aliased) name = field.fieldAlias
@@ -196,7 +205,24 @@ function projection({ from, fields, joins, groupBy, having }: SelectConfig, nest
 		}
 		return sql`${expression} AS ${sql.identifier(name)}`
 	})
+	if (nested && orderBy)
+		orderColumns(orderBy, (column) => {
+			if (aliases.has(column.name) && !groupedNames?.has(column as YdbColumn))
+				throw new Error(`ORDER BY column "${column.name}" is shadowed by a SELECT alias`)
+		})
 	return { list, columns, markers, projected, groupedNames }
+}
+
+function rewrite<T>(items: T[], map: (item: T) => T) {
+	let changed: T[] | undefined
+	for (let i = 0; i < items.length; i++) {
+		let value = map(items[i]!)
+		if (value !== items[i]) {
+			changed ??= items.slice()
+			changed[i] = value
+		}
+	}
+	return changed ?? items
 }
 
 function pagination(value: number, clause: string) {
@@ -240,7 +266,7 @@ function build(config: SelectConfig, nested = false) {
 		if (config.limit === undefined) throw new Error('YQL requires LIMIT with OFFSET')
 		query.append(sql` OFFSET ${pagination(config.offset, 'OFFSET')}`)
 	}
-	if (!nested) query = bindCTEs(query, config.ctes, requires)
+	if (!nested) query = bindQuery(query, config.ctes, requires)
 	return { query, columns, markers, projected, requires }
 }
 
@@ -354,6 +380,55 @@ export class YdbSelect<
 		return { as: (query) => query.#as(name, true) }
 	}
 
+	// Drizzle renders a WITH reference as a table name. Resolve every nested reference
+	// before rendering, even without with(), or a physical table could shadow the CTE.
+	static #resolveQuery(query: SQL, required?: YdbCTE[]): SQL {
+		function resolve(part: SQLChunk): SQLChunk {
+			if (part instanceof YdbSelect && required) {
+				let nested = build(part.#config, true)
+				required.push(...nested.requires)
+				return sql`(${YdbSelect.#resolveQuery(nested.query, required)})`
+			}
+			if (part instanceof YdbSubquery) {
+				if (required) {
+					let reference = sourceSQL(part, required)
+					if (part._.isWith) return reference
+				} else if (part._.isWith) {
+					throw new Error(`Missing with() binding for "${part._.alias}" in raw SQL`)
+				}
+				let body = YdbSelect.#resolveQuery(part._.sql, required)
+				return body === part._.sql
+					? part
+					: sql`(${body}) AS ${sql.identifier(part._.alias)}`
+			}
+			if (part instanceof SQL) return YdbSelect.#resolveQuery(part, required)
+			if (part instanceof Param && part.value instanceof SQL)
+				return YdbSelect.#resolveQuery(part.value, required)
+			if (part instanceof ValueRows) {
+				let cells = rewrite(part.cells, (cell) =>
+					cell instanceof SQL ? YdbSelect.#resolveQuery(cell, required) : cell
+				)
+				return cells === part.cells ? part : new ValueRows(cells, part.encoders)
+			}
+			if (Array.isArray(part)) return rewrite(part, resolve)
+			return part
+		}
+		let chunks = rewrite(query.queryChunks, resolve)
+		return chunks === query.queryChunks ? query : new SQL(chunks)
+	}
+
+	static bindQuery(query: SQL, ctes?: readonly YdbCTE[], dependencies: readonly YdbCTE[] = []) {
+		// In execute(), embedded SELECTs retain their own bindings and output names.
+		if (!ctes) return YdbSelect.#resolveQuery(query)
+		let required = [...dependencies]
+		return bindCTEs(
+			YdbSelect.#resolveQuery(query, required),
+			ctes,
+			required,
+			YdbSelect.#resolveQuery
+		)
+	}
+
 	getSQL() {
 		return build(this.#config).query
 	}
@@ -403,6 +478,7 @@ export function select<Fields extends YdbSelection | undefined = undefined>(
 	}
 }
 
+export let bindQuery = YdbSelect.bindQuery
 export let $with = YdbSelect.$with
 
 export function withQueries(session: Pick<Session, 'all'>, ctes: readonly YdbCTE[]) {
