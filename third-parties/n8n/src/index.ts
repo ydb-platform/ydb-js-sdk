@@ -1,2 +1,5 @@
 export { YdbApi } from './YdbApi.credentials.js'
 export { YdbChatMemory } from './YdbChatMemory.node.js'
+export { YdbVectorStore } from './YdbVectorStore.node.js'
+export { YdbSearch } from './YdbSearch.node.js'
+export { YdbDocumentStore } from './YdbDocumentStore.node.js'
