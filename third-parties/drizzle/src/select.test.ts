@@ -209,3 +209,12 @@ test('unresolved aliases cannot redirect grouping, aggregate predicates or order
 	expect(() => builder.from(posts).groupBy(posts.author.as('id'))).toThrow(/SELECT alias/u)
 	expect(() => builder.from(posts).orderBy(desc(posts.id)).toSQL()).toThrow(/shadowed/u)
 })
+
+test('filters appended after the SELECT was built cannot redirect a column reference', () => {
+	let all = vi.fn<Session['all']>()
+	let where = sql`false`
+	let request = select({ all }).from(users).where(where)
+	where.append(sql` OR ${eq(users.id.as('owner'), 1n)}`)
+	expect(() => request.toSQL()).toThrow(/SELECT alias/u)
+	expect(all).not.toHaveBeenCalled()
+})

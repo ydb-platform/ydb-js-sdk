@@ -110,21 +110,19 @@ class Statements<R extends TablesRelationalConfig> {
 	}
 }
 
-class YdbTransaction<R extends TablesRelationalConfig = {}> extends Statements<R> {
-	#transaction: Transaction
+type RollbackState = { error?: TransactionRollbackError }
 
-	constructor(transaction: Transaction, relations: R) {
+class YdbTransaction<R extends TablesRelationalConfig = {}> extends Statements<R> {
+	#rollback: RollbackState
+
+	constructor(transaction: Transaction, relations: R, rollback: RollbackState) {
 		super(new Session(transaction), relations)
-		this.#transaction = transaction
+		this.#rollback = rollback
 	}
 
 	rollback(): never {
-		let error = new TransactionRollbackError()
-		// Catching Drizzle's rollback exception in user code must not turn it into a commit.
-		this.#transaction.beforeCommit(() => {
-			throw error
-		})
-		throw error
+		this.#rollback.error ??= new TransactionRollbackError()
+		throw this.#rollback.error
 	}
 }
 
@@ -150,9 +148,19 @@ class YdbDatabase<R extends TablesRelationalConfig = {}>
 	): Promise<T> {
 		if (typeof callback !== 'function') throw new TypeError('Expected a transaction callback.')
 		assertIndependent(this.$client)
-		return this.$client.retryTransaction(options, (transaction) =>
-			callback(new YdbTransaction(transaction, this.relations))
-		)
+		return this.$client.retryTransaction(options, async (transaction) => {
+			// A failed statement can prevent registering commit hooks and trigger a retry.
+			let rollback: RollbackState = {}
+			let tx = new YdbTransaction(transaction, this.relations, rollback)
+			let result: T
+			try {
+				result = await callback(tx)
+			} catch (error) {
+				throw rollback.error ?? error
+			}
+			if (rollback.error) throw rollback.error
+			return result
+		})
 	}
 
 	async close() {

@@ -31,6 +31,38 @@ test('generated projection aliases cannot shadow a physical sort key', async ({ 
 			.limit(1)
 			.execute({ signal })
 		expect(first).toEqual([{ id: 2n }])
+
+		let wrapped = sql`${sql.param(asc(items.label))}`
+		let wrappedRows = await db
+			.select({ id: items.id })
+			.from(items)
+			.orderBy(wrapped)
+			.limit(1)
+			.execute({ signal })
+		expect(wrappedRows).toEqual([{ id: 2n }])
+
+		let key = items.id.as('c0')
+		let amount = sql<bigint>`${items.id}`.as('c0')
+		for (let id of [key, amount]) {
+			expect(() => db.select({ id }).from(items).orderBy(asc(items.label)).toSQL()).toThrow(
+				/shadowed/u
+			)
+			expect(() => db.select({ id }).from(items).orderBy(asc(id)).toSQL()).not.toThrow()
+		}
+		let renamed = await db
+			.select({ id: key, label: items.label })
+			.from(items)
+			.orderBy(wrapped)
+			.limit(1)
+			.execute({ signal })
+		expect(renamed).toEqual([{ id: 2n, label: 'A' }])
+		expect(() =>
+			db
+				.select({ id: items.id })
+				.from(items)
+				.orderBy(asc(items.label.as('c0')))
+				.toSQL()
+		).toThrow(/alias/u)
 	} finally {
 		await db.execute(sql`DROP TABLE IF EXISTS ${items}`, { timeout: 5000 })
 	}

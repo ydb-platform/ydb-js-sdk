@@ -105,3 +105,23 @@ let posts = ydbTable('posts', { id: int32().primaryKey(), body: text() }, (t) =>
 ])
 // @ts-expect-error The BM25 key restriction also applies to 32-bit integers.
 searchCollection(db, posts).fulltext({ text: 'x', limit: 1, filter: { id: 1 } })
+
+let files = ydbTable(
+	'files',
+	{
+		docId: uint64('doc_id').notNull(),
+		team: uint64('team_id').notNull(),
+		body: text().notNull(),
+		embedding: vector({ type: 'float', dimensions: 2 }).notNull(),
+	},
+	(t) => [
+		primaryKey({ columns: [t.team, t.docId] }),
+		fulltextIndex('by_body').on(t.body),
+		vectorIndex('by_embedding', { distance: 'cosine', clusters: 2, levels: 1 }).on(t.embedding),
+	]
+)
+let scopedSearch = searchCollection(db, files)
+let options = { text: 'database', limit: 6, vector: [1, 0] }
+scopedSearch.hybrid({ ...options, candidateFilter: { docId: { in: [2n, 4n] } } })
+// @ts-expect-error IN is unsupported on the first component of the primary key.
+scopedSearch.hybrid({ ...options, candidateFilter: { team: { in: [1n] } } })

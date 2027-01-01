@@ -1,3 +1,4 @@
+import type { YdbTable } from '@ydbjs/drizzle/core'
 import type { YdbDatabase } from '@ydbjs/drizzle'
 import { int32, primaryKey, snakeCase, text, ydbTableCreator } from '@ydbjs/drizzle/core'
 import { eq } from 'drizzle-orm'
@@ -30,3 +31,6 @@ db.update(users).set({ display_name: 'Ada' })
 db.update(memberships).set({ teamId: 2 })
 // @ts-expect-error Only Drizzle naming conventions are available.
 ydbTableCreator((name) => name, 'kebab-case')
+
+type DeclaredKey = NonNullable<(typeof memberships)[typeof YdbTable.PrimaryKey]>
+expectTypeOf<DeclaredKey['_']['order']>().toEqualTypeOf<readonly ['teamId', 'ownerId']>()

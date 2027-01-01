@@ -39,6 +39,14 @@ test('callbacks bind original expressions in predicates and sort by grouped alia
 			{ owner: 3, total: 30, n: 1 },
 			{ owner: 2, total: 26, n: 2 },
 		])
+		let ranked = await db
+			.select({ owner: orders.userId, total: sum(orders.amount) })
+			.from(orders)
+			.groupBy(({ owner }) => owner)
+			.orderBy(({ total }) => sql`COALESCE(${total}, 0)`)
+			.execute({ signal })
+		expect(ranked.map((row) => row.owner)).toEqual([2, 3, 1])
+
 		let peerTable = alias(orders, 'peers')
 		let orderTable = alias(orders, 'base')
 		let matches = await db

@@ -200,7 +200,7 @@ export class InsertMutation<T extends YdbTable> extends Mutation<T> {
 		input: InsertValues,
 		ctes: readonly YdbCTE[]
 	) {
-		super(session, table, bindQuery(query, ctes))
+		super(session, table, bindValues(query, input.cells, ctes))
 		this.#ctes = ctes
 		this.#input = input
 	}
@@ -208,7 +208,7 @@ export class InsertMutation<T extends YdbTable> extends Mutation<T> {
 	/** Skip existing primary keys. Conflicts on other unique indexes still fail. */
 	onConflictDoNothing(options: { target: ConflictTarget<T> }): Mutation<T> {
 		return this.withStatement((table) =>
-			bindQuery(ignoreConflicts(table, this.#input, options), this.#ctes)
+			bindValues(ignoreConflicts(table, this.#input, options), this.#input.cells, this.#ctes)
 		)
 	}
 
@@ -218,10 +218,11 @@ export class InsertMutation<T extends YdbTable> extends Mutation<T> {
 		set: Assignments<T, false>
 	}): Mutation<T> {
 		return this.withStatement((table) =>
-			bindQuery(
+			bindValues(
 				updateConflicts(table, this.#input, options, (set) =>
 					collect(table, [set], 'conflict')
 				),
+				this.#input.cells,
 				this.#ctes
 			)
 		)
@@ -355,7 +356,11 @@ export function insert<T extends YdbTable>(
 					throw new Error(`Select an explicit value for client-generated column "${key}"`)
 			}
 			let write = sql`${commands[mode]} ${table} SELECT ${sql.join(fields, sql`, `)} FROM (${query}) AS src`
-			return new Mutation(session, table, bindQuery(write, [...ctes, ...local], requires))
+			return new Mutation(
+				session,
+				table,
+				checkedWrite(() => bindQuery(write, [...ctes, ...local], requires))
+			)
 		},
 		values(input) {
 			let rows = Array.isArray(input) ? input : [input]
@@ -380,9 +385,21 @@ export function insert<T extends YdbTable>(
 			let statement = sql`${commands[mode]} ${table} (${names}) VALUES ${values}`
 			return mode === 'insert'
 				? new InsertMutation(session, table, statement, inputRows, ctes)
-				: new Mutation(session, table, bindQuery(statement, ctes))
+				: new Mutation(session, table, bindValues(statement, cells, ctes))
 		},
 	}
+}
+
+// Drizzle SQL.append() can change an attached fragment after validation.
+// Preflight immediately, then inspect the same inputs again when rendering the final write.
+function checkedWrite(render: () => SQL) {
+	render()
+	return sql`${{ getSQL: render, shouldOmitSQLParens: () => true }}`
+}
+
+function bindValues(query: SQL, cells: unknown[], ctes: readonly YdbCTE[]) {
+	if (!ctes.length && !cells.some((cell) => cell instanceof SQL)) return query
+	return checkedWrite(() => bindQuery(query, ctes))
 }
 
 function filtered<T extends YdbTable>(
@@ -399,10 +416,13 @@ function filtered<T extends YdbTable>(
 		where(condition: SQL | undefined) {
 			if (!(condition instanceof SQL))
 				throw new TypeError('Expected a SQL condition in where()')
-			checkPredicate(condition)
 			let required: YdbCTE[] = []
 			let query = statement(condition, required)
-			return new Mutation(session, table, bindQuery(query, ctes, required))
+			let checked = checkedWrite(() => {
+				checkPredicate(query)
+				return bindQuery(query, ctes, required)
+			})
+			return new Mutation(session, table, checked)
 		},
 	}
 }
@@ -444,10 +464,7 @@ export function update<T extends YdbTable>(
 			function assignments(source?: Source) {
 				return columns.map((target, i) => {
 					let value = cells[i]
-					if (value instanceof SQL) {
-						checkPredicate(value)
-						return value
-					}
+					if (value instanceof SQL) return value
 					if (!(value instanceof YdbColumn)) return sql`${sql.param(value, target)}`
 					let owner = getColumnTable(value)
 					if (

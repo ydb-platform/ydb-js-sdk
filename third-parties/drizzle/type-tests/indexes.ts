@@ -1,3 +1,4 @@
+import type { YdbTable } from '@ydbjs/drizzle/core'
 import { expectTypeOf } from 'vitest'
 import {
 	index,
@@ -38,3 +39,6 @@ knnCosineDistance(documents.embedding, new Float32Array(3))
 knnCosineDistance(documents.embedding, new Int8Array(3))
 // @ts-expect-error A K-means index has one metric.
 vectorIndex('bad', { distance: 'cosine', similarity: 'cosine', clusters: 2, levels: 1 })
+
+type DeclaredKey = NonNullable<(typeof documents)[typeof YdbTable.PrimaryKey]>
+expectTypeOf<DeclaredKey['_']['order']>().toEqualTypeOf<readonly ['tenant', 'id']>()

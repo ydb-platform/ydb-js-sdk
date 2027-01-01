@@ -32,8 +32,14 @@ type KeyNames<T extends YdbTable> = {
 }[keyof Columns<T>] &
 	string
 
-export type SearchKey<T extends YdbTable, K extends string = KeyNames<T>> =
+type InlineKey<T extends YdbTable, K extends string = KeyNames<T>> =
 	K extends KeyNames<T> ? (Exclude<KeyNames<T>, K> extends never ? [K] : KeyNames<T>[]) : never
+
+type KeyOrder<T extends YdbTable> = NonNullable<T[typeof YdbTable.PrimaryKey]>['_']['order']
+
+// Only the leading key is excluded from hybrid IN predicates.
+export type SearchKey<T extends YdbTable> =
+	KeyOrder<T> extends readonly [string, ...string[]] ? KeyOrder<T> : InlineKey<T>
 
 type Scalar<C extends YdbColumn = YdbColumn> = InstanceType<
 	(typeof scalars)[C['dataType'] & keyof typeof scalars]

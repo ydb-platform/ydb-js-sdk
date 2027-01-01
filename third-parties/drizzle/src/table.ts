@@ -31,24 +31,28 @@ type InsertModel<Columns extends Record<string, YdbColumn>> = Simplify<
 export class YdbTable<
 	T extends YdbTableConfig = YdbTableConfig,
 	I extends YdbIndex = YdbIndex,
+	Order extends readonly string[] = readonly string[],
 > extends Table<T> {
 	static override readonly [entityKind] = 'YdbTable'
 	static readonly PrimaryKey = Symbol.for('ydbjs:drizzle:PrimaryKey')
-	declare readonly [YdbTable.PrimaryKey]?: YdbPrimaryKey
+	declare readonly [YdbTable.PrimaryKey]?: YdbPrimaryKey<YdbColumn, Order>
 	static readonly Indexes = Symbol.for('ydbjs:drizzle:Indexes')
 	declare readonly [YdbTable.Indexes]?: readonly I[]
 	declare readonly $inferSelect: InferModelFromColumns<T['columns']>
 	declare readonly $inferInsert: InsertModel<T['columns']>
 }
 
-export type YdbTableWithColumns<T extends YdbTableConfig, I extends YdbIndex = YdbIndex> = YdbTable<
-	T,
-	I
-> &
-	T['columns']
+export type YdbTableWithColumns<
+	T extends YdbTableConfig,
+	I extends YdbIndex = YdbIndex,
+	Order extends readonly string[] = readonly string[],
+> = YdbTable<T, I, Order> & T['columns']
 
-class YdbPrimaryKey<C extends YdbColumn = YdbColumn> {
-	declare readonly _: { brand: 'YdbPrimaryKey' }
+class YdbPrimaryKey<
+	C extends YdbColumn = YdbColumn,
+	Order extends readonly string[] = readonly string[],
+> {
+	declare readonly _: { brand: 'YdbPrimaryKey'; order: Order }
 	readonly columns: readonly C[]
 	readonly name?: string
 
@@ -64,11 +68,17 @@ class YdbPrimaryKey<C extends YdbColumn = YdbColumn> {
 
 export type { YdbPrimaryKey }
 
+type KeyOrder<Columns extends readonly YdbColumn[]> = {
+	readonly [K in keyof Columns]: Columns[K] extends KeyColumn<infer Name extends string>
+		? Name
+		: string
+}
+
 /** Columns define the key order. Declare nullability separately with notNull(). */
 export function primaryKey<Columns extends readonly [YdbColumn, ...YdbColumn[]]>(config: {
 	columns: Columns
 	name?: string
-}): YdbPrimaryKey<Columns[number]> {
+}): YdbPrimaryKey<Columns[number], KeyOrder<Columns>> {
 	return new YdbPrimaryKey(config.columns, config.name)
 }
 
@@ -117,7 +127,8 @@ type Extra<
 	Fields extends Record<string, Builder>,
 	Keys extends keyof Fields,
 	I extends YdbIndex,
-> = (columns: KeyFields<Fields>) => readonly (YdbPrimaryKey<KeyColumn<Keys>> | I)[]
+	Order extends readonly string[],
+> = (columns: KeyFields<Fields>) => readonly (YdbPrimaryKey<KeyColumn<Keys>, Order> | I)[]
 
 export interface YdbTableFn {
 	<
@@ -125,11 +136,12 @@ export interface YdbTableFn {
 		Fields extends Record<string, Builder>,
 		Keys extends keyof Fields = never,
 		I extends YdbIndex = YdbIndex,
+		Order extends readonly string[] = readonly string[],
 	>(
 		name: Name,
 		fields: Fields,
-		extra?: Extra<Fields, Keys, I>
-	): ReturnType<typeof buildTable<Name, Fields, Keys, I>>
+		extra?: Extra<Fields, Keys, I, Order>
+	): ReturnType<typeof buildTable<Name, Fields, Keys, I, Order>>
 }
 
 /** Customize physical table names and the spelling of columns without an explicit name. */
@@ -156,12 +168,13 @@ function buildTable<
 	Fields extends Record<string, Builder>,
 	Keys extends keyof Fields = never,
 	I extends YdbIndex = YdbIndex,
+	Order extends readonly string[] = readonly string[],
 >(
 	name: Name,
 	physicalName: string,
 	columnName: (name: string) => string,
 	fields: Fields,
-	extra?: Extra<Fields, Keys, I>
+	extra?: Extra<Fields, Keys, I, Order>
 ) {
 	type Config = {
 		name: Name
@@ -232,7 +245,7 @@ function buildTable<
 			throw new Error('Primary key columns cannot have update functions')
 		Object.defineProperty(table, YdbTable.PrimaryKey, { value: key })
 	}
-	return table as YdbTableWithColumns<Config, I>
+	return table as YdbTableWithColumns<Config, I, Order>
 }
 
 export function checkTable(table: unknown): asserts table is YdbTable {

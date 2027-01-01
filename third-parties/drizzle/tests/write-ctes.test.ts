@@ -102,6 +102,27 @@ test('a same-named table cannot silently replace a CTE inside a write', async ({
 		expect(() => db.with(other).delete(rows).where(nestedCondition)).toThrow(/Missing with/u)
 		expect(() => db.delete(rows).where(nestedCondition)).toThrow(/Missing with/u)
 
+		let late = sql`false`
+		let missing = db.delete(rows).where(late).returning()
+		let bound = db.with(chosen).update(rows).set({ status: 'match' }).where(late).returning()
+		late.append(sql` OR ${condition}`)
+		await expect(missing.execute({ signal })).rejects.toThrow(/Missing with/u)
+		expect(await bound.execute({ signal })).toEqual([{ id: 2, status: 'match' }])
+
+		let inner = sql`false`
+		let dynamic = db.$with('dynamic').as(db.select({ id: rows.id }).from(rows).where(inner))
+		let deletion = db
+			.with(dynamic)
+			.delete(rows)
+			.where(sql`${rows.id} IN (SELECT id FROM ${dynamic})`)
+		inner.append(sql` OR ${eq(rows.id.as('id'), 1)}`)
+		expect(() => deletion.toSQL()).toThrow(/SELECT alias/u)
+
+		let id = sql`0`
+		let copy = db.with(chosen).upsert(rows).values({ id, status: 'copied' }).returning()
+		id.append(sql` + Unwrap((SELECT id FROM ${chosen}))`)
+		expect(await copy.execute({ signal })).toEqual([{ id: 2, status: 'copied' }])
+
 		let sub = db.select({ id: rows.id }).from(rows).where(condition)
 		let picked = db.$with('picked').as(sub)
 		expect(() =>

@@ -116,3 +116,57 @@ test('a concurrent write replays the read and write together on a fresh transact
 		await db.execute(sql`DROP TABLE IF EXISTS ${counters}`, { timeout: 5000 })
 	}
 })
+
+test('explicit rollback overrides a failed statement even when the caller catches rollback', async ({
+	signal,
+}) => {
+	await using db = drizzle(inject('connectionString'))
+	await using other = drizzle({ driver: db.$client.driver })
+	let counters = ydbTable('drizzle_abort_' + crypto.randomUUID().replaceAll('-', ''), {
+		id: uint64().primaryKey(),
+		amount: uint64().notNull(),
+	})
+	await db.execute(
+		sql`CREATE TABLE ${counters} (id Uint64 NOT NULL, amount Uint64 NOT NULL, PRIMARY KEY (id))`,
+		{ signal }
+	)
+	try {
+		await db.insert(counters).values({ id: 1n, amount: 0n }).execute({ signal })
+		let key = eq(counters.id, 1n)
+		let attempts = 0
+		let failure: unknown
+		let decision: unknown
+		let result = db.transaction(
+			async (tx) => {
+				let [row] = await tx.select().from(counters).where(key)
+				if (++attempts === 1) {
+					await other.update(counters).set({ amount: 10n }).where(key).execute({ signal })
+				}
+				try {
+					await tx
+						.update(counters)
+						.set({ amount: row!.amount + 1n })
+						.where(key)
+					await tx.select().from(counters).where(key)
+				} catch (error) {
+					failure = error
+					try {
+						tx.rollback()
+					} catch (rollback) {
+						decision = rollback
+					}
+				}
+			},
+			{ signal }
+		)
+		await expect(result).rejects.toBeInstanceOf(TransactionRollbackError)
+		expect(String(failure)).toMatch(/ABORTED/u)
+		expect(decision).toBeInstanceOf(TransactionRollbackError)
+		expect(attempts).toBe(1)
+		expect(await other.select().from(counters).execute({ signal })).toEqual([
+			{ id: 1n, amount: 10n },
+		])
+	} finally {
+		await db.execute(sql`DROP TABLE IF EXISTS ${counters}`, { timeout: 5000 })
+	}
+})

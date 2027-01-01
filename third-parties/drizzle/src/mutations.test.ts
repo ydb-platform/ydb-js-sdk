@@ -99,6 +99,22 @@ test('UPDATE and DELETE require an explicit predicate even when dynamic filters 
 	await expect(Promise.resolve(changes)).rejects.toThrow(/where/u)
 })
 
+test('rendering rechecks mutable predicates and assignments without freezing valid SQL', () => {
+	let condition = sql`false`
+	let request = remove(session, users).where(sql`(${condition})`)
+	condition.append(sql` OR ${eq(users.id, 1n)}`)
+	expect(request.toSQL().sql).toContain(' OR `users`.`id` = $p0')
+	condition.append(sql` OR ${eq(users.id.as('group'), 2n)}`)
+	expect(() => request.toSQL()).toThrow(/SELECT alias/u)
+
+	let suffix = sql`'unchanged'u`
+	let change = update(session, users)
+		.set({ note: sql`${sql.param(suffix)}` })
+		.where(eq(users.id, 1n))
+	suffix.append(sql` || ${users.name.as('note')}`)
+	expect(() => change.toSQL()).toThrow(/SELECT alias/u)
+})
+
 test('await and execute run one mutation and propagate execution errors', async ({ signal }) => {
 	let run = vi.fn<Session['run']>().mockResolvedValueOnce(undefined)
 	let deletion = remove({ ...session, run }, users).where(eq(users.id, 3n))

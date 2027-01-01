@@ -30,6 +30,26 @@ test('a nested page orders by the projected source column or rejects its shadow'
 			.limit(1)
 			.as('page')
 		expect(await db.select().from(page).execute({ signal })).toEqual([{ price: 2, cents: 10 }])
+
+		let wrapped = db
+			.select({ price: items.id, cents: items.price })
+			.from(items)
+			.orderBy(asc(sql`2 * ${items.price}`))
+			.limit(1)
+			.as('wrapped')
+		expect(await db.select().from(wrapped).execute({ signal })).toEqual([
+			{ price: 2, cents: 10 },
+		])
+
+		let highest = db
+			.select({ price: items.id, cents: items.price })
+			.from(items)
+			.orderBy(sql`-${items.price}`)
+			.limit(1)
+		let named = db.$with('highest').as(highest)
+		let first = await highest.execute({ signal })
+		expect(first).toEqual([{ price: 1, cents: 20 }])
+		expect(await db.with(named).select().from(named).execute({ signal })).toEqual(first)
 	} finally {
 		await db.execute(sql`DROP TABLE IF EXISTS ${items}`, { timeout: 5000 })
 	}

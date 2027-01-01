@@ -17,7 +17,7 @@ import type {
 	GetSelectTableSelection as SourceFields,
 	GetSelectTableName as SourceName,
 } from 'drizzle-orm/query-builders/select.types'
-import { orderColumns } from './order-columns.js'
+import { orderColumns, resolveOrder, rewrite } from './order-columns.js'
 import { YdbColumn } from './columns.js'
 import { YdbIndexView, YdbTable } from './table.js'
 import { YdbFulltextScore } from './fulltext.js'
@@ -310,18 +310,6 @@ function projection(
 	return { list, columns, markers, projected, projectedNames, aliases }
 }
 
-function rewrite<T>(items: T[], map: (item: T) => T) {
-	let changed: T[] | undefined
-	for (let i = 0; i < items.length; i++) {
-		let value = map(items[i]!)
-		if (value !== items[i]) {
-			changed ??= items.slice()
-			changed[i] = value
-		}
-	}
-	return changed ?? items
-}
-
 function pagination(value: number, clause: string) {
 	if (!Number.isSafeInteger(value) || value < 0) {
 		throw new RangeError(`${clause} must be a non-negative safe integer`)
@@ -330,13 +318,29 @@ function pagination(value: number, clause: string) {
 }
 
 // SQL.append() can change an attached predicate even after it becomes part of a subquery.
-class IndexPredicate extends SQL {
-	static override readonly [entityKind] = 'YdbIndexPredicate'
-	readonly table: YdbTable
+class Predicate extends SQL {
+	static override readonly [entityKind] = 'YdbPredicate'
+	readonly table: YdbTable | undefined
 
-	constructor(table: YdbTable, predicate: SQL) {
+	constructor(predicate: SQL, table?: YdbTable) {
 		super([predicate])
 		this.table = table
+	}
+}
+
+// A nested SELECT owns its ORDER BY aliases. Keep its scope separate from the
+// enclosing predicate until the outer statement binds CTEs by identity.
+class CapturedSelect {
+	readonly query: SQL
+	readonly requires: readonly YdbCTE[]
+
+	constructor({ query, requires }: ReturnType<typeof build>) {
+		this.query = query
+		this.requires = requires
+	}
+
+	getSQL() {
+		return YdbSelect.bindQuery(this.query, [], this.requires)
 	}
 }
 
@@ -347,47 +351,15 @@ function plan(config: SelectConfig, nested: boolean) {
 	let query = sql`${keyword} ${sql.join(list, sql`, `)} FROM ${sourceSQL(config.from, requires)}`
 	for (let { table, kind, on } of config.joins) {
 		query.append(sql` ${joinSQL[kind]} ${sourceSQL(table, requires)}`)
-		if (on) query.append(sql` ON ${on}`)
+		if (on) query.append(sql` ON ${new Predicate(on)}`)
 	}
 	if (config.where) {
-		let where =
-			config.from instanceof YdbIndexView
-				? new IndexPredicate(config.from.table, config.where)
-				: config.where
-		query.append(sql` WHERE ${where}`)
+		let view = config.from instanceof YdbIndexView ? config.from.table : undefined
+		query.append(sql` WHERE ${new Predicate(config.where, view)}`)
 	}
 	if (config.groupBy?.length) query.append(sql` GROUP BY ${sql.join(config.groupBy, sql`, `)}`)
-	if (config.having) query.append(sql` HAVING ${config.having}`)
+	if (config.having) query.append(sql` HAVING ${new Predicate(config.having)}`)
 	return { query, columns, markers, projected, projectedNames, aliases, requires }
-}
-
-function orderExpression(
-	field: SQLChunk,
-	names: Map<Field, string>,
-	aliases: Set<string>
-): SQLChunk {
-	if (field instanceof YdbColumn) {
-		if (field.isAlias) return field
-		let name = names.get(field)
-		if (name) return sql.identifier(name)
-		for (let [source, alias] of names) {
-			if (
-				source instanceof YdbColumn &&
-				source.name === field.name &&
-				getColumnTable(source) === getColumnTable(field)
-			)
-				return sql.identifier(alias)
-		}
-		// A repeated expression has several output names but only one entry in the lookup map.
-		if (aliases.has(field.name))
-			throw new Error(`ORDER BY column "${field.name}" is shadowed by a SELECT alias`)
-	}
-	if (field instanceof SQL) {
-		let name = names.get(field)
-		if (name) return sql.identifier(name)
-		return new SQL(field.queryChunks.map((chunk) => orderExpression(chunk, names, aliases)))
-	}
-	return field
 }
 
 function build(config: SelectConfig, mode: 'query' | 'nested' | 'branch' = 'query') {
@@ -410,9 +382,7 @@ function build(config: SelectConfig, mode: 'query' | 'nested' | 'branch' = 'quer
 		if (config.limit === undefined) throw new Error('HybridRank requires a LIMIT')
 		query.append(sql` ORDER BY ${config.orderBy.query}`)
 	} else if (config.orderBy?.length) {
-		let order = projectedNames
-			? config.orderBy.map((field) => orderExpression(field, projectedNames, aliases))
-			: config.orderBy
+		let order = resolveOrder(config.orderBy, projectedNames, aliases)
 		query.append(sql` ORDER BY ${sql.join(order, sql`, `)}`)
 	}
 	if (config.limit !== undefined) query.append(sql` LIMIT ${pagination(config.limit, 'LIMIT')}`)
@@ -614,17 +584,23 @@ export class YdbSelect<
 		return this.#set('offset', offset)
 	}
 
+	#snapshot(mode: 'nested' | 'branch') {
+		let result = build(this.#config, mode)
+		result.query = YdbSelect.#resolveQuery(result.query, 'snapshot')
+		return result
+	}
+
 	static writeSource(source: unknown) {
 		if (!(source instanceof YdbSelect))
 			throw new TypeError('Expected a YDB SELECT as the write source')
-		let { query, projected, requires } = build(source.#config, 'branch')
+		let { query, projected, requires } = source.#snapshot('branch')
 		return { query, projected, requires, ctes: source.#config.ctes }
 	}
 
 	#union(other: Operand<Row<Fields, From, Joined, Nullable>>, all: boolean) {
 		if (!(other instanceof YdbSelect)) throw new TypeError('Expected a YDB SELECT for UNION')
-		let left = build(this.#config, 'branch')
-		let right = build(other.#config, 'branch')
+		let left = this.#snapshot('branch')
+		let right = other.#snapshot('branch')
 		let query = combine(left, right, all)
 		let projected = left.projected.map((field, i) => ({
 			...field,
@@ -667,7 +643,7 @@ export class YdbSelect<
 		name: Name,
 		withClause: With
 	): Derived<Name, Row<Fields, From, Joined, Nullable>, With> {
-		let { query, projected, requires } = build(this.#config, 'nested')
+		let { query, projected, requires } = this.#snapshot('nested')
 		return derived(query, projected, requires, name, withClause)
 	}
 
@@ -681,16 +657,21 @@ export class YdbSelect<
 
 	// Drizzle renders a WITH reference as a table name. Resolve every nested reference
 	// before rendering, even without with(), or a physical table could shadow the CTE.
-	static #resolveQuery(query: SQL, required?: YdbCTE[]): SQL {
-		if (query instanceof IndexPredicate) checkPredicate(query, query.table)
+	static #resolveQuery(query: SQL, required?: YdbCTE[] | 'snapshot'): SQL {
+		if (query instanceof Predicate) checkPredicate(query, query.table)
 
 		function resolve(part: SQLChunk): SQLChunk {
-			if (part instanceof YdbSelect && required) {
-				let nested = build(part.#config, 'nested')
+			if (required === 'snapshot' && part instanceof YdbSelect)
+				return new CapturedSelect(part.#snapshot('nested'))
+			if (
+				Array.isArray(required) &&
+				(part instanceof YdbSelect || part instanceof CapturedSelect)
+			) {
+				let nested = part instanceof YdbSelect ? build(part.#config, 'nested') : part
 				required.push(...nested.requires)
 				return sql`(${YdbSelect.#resolveQuery(nested.query, required)})`
 			}
-			if (part instanceof YdbSubquery) {
+			if (part instanceof YdbSubquery && required !== 'snapshot') {
 				if (required) {
 					let reference = sourceSQL(part, required)
 					if (part._.isWith) return reference
@@ -715,7 +696,10 @@ export class YdbSelect<
 			return part
 		}
 		let chunks = rewrite(query.queryChunks, resolve)
-		return chunks === query.queryChunks ? query : new SQL(chunks)
+		if (chunks === query.queryChunks) return query
+		if (required === 'snapshot' && query instanceof Predicate)
+			return new Predicate(new SQL(chunks), query.table)
+		return new SQL(chunks)
 	}
 
 	static bindQuery(query: SQL, ctes?: readonly YdbCTE[], dependencies: readonly YdbCTE[] = []) {
