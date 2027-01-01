@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 import {
 	createTable,
@@ -76,6 +76,23 @@ test('full-text search binds one query for projection, match and BM25 ranking', 
 				.from(from)
 				.where(and(score.matches(), eq(docs.id, 1n)))
 		).toThrow(/integer primary key/u)
+
+		let where = score.matches()
+		let guarded = db
+			.select({ id: docs.id, score })
+			.from(from)
+			.where(where)
+			.orderBy(desc(score))
+			.limit(2)
+		let nested = db.select().from(guarded.as('hits'))
+		where.append(sql` AND ${inArray(docs.id, [2n, 3n])}`)
+		expect(() => nested.toSQL()).toThrow(/integer primary key/u)
+		await expect(guarded.execute({ signal })).rejects.toThrow(/integer primary key/u)
+
+		let allowed = db.$with('allowed').as(db.select({ tenant: docs.tenant }).from(docs))
+		let scoped = and(score.matches(), inArray(docs.tenant, db.select().from(allowed)))
+		expect(() => db.select().from(from).where(scoped).toSQL()).toThrow(/Missing with/u)
+		expect(() => db.with(allowed).select().from(from).where(scoped).toSQL()).not.toThrow()
 	} finally {
 		await db.execute(sql`DROP TABLE IF EXISTS ${docs}`, { timeout: 5000 })
 	}

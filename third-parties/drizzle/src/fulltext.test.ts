@@ -1,8 +1,8 @@
 import { Text, Uint64 } from '@ydbjs/value/primitive'
-import { and, eq, gt, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, sql } from 'drizzle-orm'
 import { expect, test } from 'vitest'
 
-import { fulltextMatch, fulltextScore, text, uint64, ydbTable } from './core.ts'
+import { alias, fulltextMatch, fulltextScore, text, uint64, ydbTable } from './core.ts'
 import { checkPredicate, compile } from './dialect.ts'
 
 let docs = ydbTable('docs', { id: uint64().primaryKey(), body: text('contents') })
@@ -37,4 +37,20 @@ test('rejects invalid full-text options and unsafe integer primary key predicate
 		fulltextMatch(docs.body, 'q', { defaultOperator: 'or', minimumShouldMatch: '101%' })
 	).toThrow(/minimumShouldMatch/u)
 	expect(() => compile(gt(score, 1))).toThrow(/matches/u)
+})
+
+test('full-text key guards follow the rendered column qualifier', () => {
+	let match = fulltextMatch(docs.body, 'database')
+	let same = alias(docs, 'docs')
+	let other = alias(docs, 'other')
+	let copy = ydbTable('docs', { externalId: uint64('id').primaryKey() })
+	for (let column of [same.id, copy.externalId]) {
+		expect(() => checkPredicate(and(match, inArray(column, [1n, 2n]))!, docs)).toThrow(
+			/integer primary key/u
+		)
+	}
+	expect(() => checkPredicate(and(match, eq(other.id, 1n))!, docs)).not.toThrow()
+	expect(() =>
+		checkPredicate(sql`${match} AND ${sql.param(inArray(docs.id, [1n, 2n]))}`, docs)
+	).toThrow(/integer primary key/u)
 })
