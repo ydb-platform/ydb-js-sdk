@@ -1,0 +1,66 @@
+{
+	"name": "@ydbjs/mastra",
+	"version": "0.1.0-alpha.0",
+	"description": "Search YDB collections and document stores from Mastra agents.",
+	"keywords": [
+		"ydb",
+		"mastra",
+		"search",
+		"retrieval"
+	],
+	"homepage": "https://github.com/ydb-platform/ydb-js-sdk/tree/main/third-parties/mastra#readme",
+	"bugs": {
+		"url": "https://github.com/ydb-platform/ydb-js-sdk/issues"
+	},
+	"license": "Apache-2.0",
+	"author": "YDB Team <team@ydb.tech> (https://ydb.tech)",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/ydb-platform/ydb-js-sdk.git",
+		"directory": "third-parties/mastra"
+	},
+	"files": [
+		"dist",
+		"README.md",
+		"CHANGELOG.md"
+	],
+	"type": "module",
+	"sideEffects": false,
+	"main": "dist/index.js",
+	"types": "dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		}
+	},
+	"publishConfig": {
+		"access": "public",
+		"registry": "https://registry.npmjs.org/"
+	},
+	"scripts": {
+		"clean": "rm -rf dist",
+		"build": "tsc",
+		"test": "cd ../.. && vitest --run --project uni third-parties/mastra/src --no-passWithNoTests"
+	},
+	"dependencies": {
+		"@ydbjs/abortable": "^7.0.0-alpha.0"
+	},
+	"peerDependencies": {
+		"@mastra/core": "^1.91.0",
+		"zod": "^4.0.0"
+	},
+	"devDependencies": {
+		"@mastra/core": "^1.91.0",
+		"@ydbjs/core": "~7.0.0-alpha.0",
+		"@ydbjs/query": "^7.0.0-alpha.0",
+		"@ydbjs/search": "^7.0.0-alpha.0",
+		"@ydbjs/value": "^7.0.0-alpha.0",
+		"zod": "^4.6.7"
+	},
+	"engines": {
+		"node": "^22.23.5 || ^24.22.3 || >=26.13.1",
+		"npm": ">=10"
+	},
+	"engineStrict": true
+}
