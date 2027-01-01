@@ -78,13 +78,13 @@ function replacement(schema: Schema, group: unknown, records: unknown, maxRows: 
 	return { where: join(conditions, ' AND '), rows }
 }
 
-function deleteGroup(schema: Schema, input: unknown, maxRows: number) {
+function deleteGroup(schema: Schema, input: unknown, maxRows: number, page: boolean) {
 	let condition = filter(schema, input)
 	let columns = schema.columnList(schema.primaryKey)
-	let limit = new Uint64(BigInt(maxRows + 1))
+	let limit = new Uint64(BigInt(page ? maxRows : maxRows + 1))
 	let budget = new Uint64(BigInt(maxRows))
 
-	// Materialize at most one extra key. An oversized group must produce no writes even
+	// Only atomic deletion probes one extra key. An oversized group must produce no writes even
 	// when the caller catches the error and commits the enclosing transaction.
 	let { text, params } = compileFragment(fragment`
 		$matches = SELECT ${columns} FROM ${schema.tableId} WHERE ${condition} LIMIT ${limit};
@@ -191,20 +191,29 @@ function replaceGroup(schema: Schema, input: unknown, records: unknown, maxRows:
 export function groupWrite(
 	client: QueryClient,
 	schema: Schema,
-	request: { filter: unknown; maxRows: number; records?: unknown },
-	kind: 'replace' | 'delete'
+	...[request, kind]:
+		| [request: { filter: unknown; maxRows: number; records: unknown }, kind: 'replace']
+		| [request: { filter: unknown; maxRows: number }, kind: 'delete']
+		| [request: { filter: unknown; limit: number }, kind: 'page']
 ) {
-	options(
-		request,
-		kind === 'replace' ? ['filter', 'maxRows', 'records'] : ['filter', 'maxRows'],
-		kind + 'Where'
-	)
+	let write: (tx: Transaction, signal: AbortSignal) => Promise<number>
 
-	let maxRows = positive(request.maxRows, 'maxRows', 4096)
-	let write =
-		kind === 'replace'
-			? replaceGroup(schema, request.filter, request.records, maxRows)
-			: deleteGroup(schema, request.filter, maxRows)
+	if (kind === 'page') {
+		options(request, ['filter', 'limit'], 'deletePage')
+		write = deleteGroup(schema, request.filter, positive(request.limit, 'limit', 4096), true)
+	} else {
+		options(
+			request,
+			kind === 'replace' ? ['filter', 'maxRows', 'records'] : ['filter', 'maxRows'],
+			kind + 'Where'
+		)
+
+		let maxRows = positive(request.maxRows, 'maxRows', 4096)
+		write =
+			kind === 'replace'
+				? replaceGroup(schema, request.filter, request.records, maxRows)
+				: deleteGroup(schema, request.filter, maxRows, false)
+	}
 
 	return async (tx: Transaction, signal: AbortSignal) => {
 		if (

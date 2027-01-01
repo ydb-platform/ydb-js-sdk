@@ -567,6 +567,18 @@ export class SearchCollection<
 		return this.#operations[Symbol.asyncDispose]()
 	}
 
+	/** Commit one page of matching rows. Repeat until fewer than limit are removed. */
+	deletePage(
+		request: { filter: NonEmpty<Filter<Columns<K, F>>>; limit: number },
+		signal?: AbortSignal
+	): Promise<number> {
+		return this.#operations.run(signal, (operation) => {
+			let write = groupWrite(this.#client, this.#schema, request, 'page')
+
+			return this.#client.retryTransaction({ signal: operation }, write)
+		})
+	}
+
 	/** Pull the source once and commit each batch separately. SearchImportError.completed excludes any unconfirmed batch. */
 	import(
 		source: AsyncIterable<RecordInput<K, F>> | Iterable<RecordInput<K, F>>,
