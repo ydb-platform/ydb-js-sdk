@@ -49,9 +49,10 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          version="${PR_NUMBER:+$PR_NUMBER-}$(git rev-parse --short=7 HEAD)"
-          npm pkg set "version=$version" -w packages -w third-parties
-          npx --yes pkg-pr-new@0.0.95 publish --no-compact --no-template './packages/*' './third-parties/*'
+          sha=$(git rev-parse HEAD)
+          version="0.0.0-${PR_NUMBER:-main}-${sha:0:7}"
+          node scripts/prepare-previews.mjs "$version" "$sha"
+          npx --yes pkg-pr-new@0.0.95 publish --no-compact --commentWithSha --no-template './packages/*' './third-parties/*'
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   examples:
