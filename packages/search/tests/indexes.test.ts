@@ -88,8 +88,8 @@ test.runIf(process.env.YDB_SEARCH_HYBRID === '1')(
 
 		await docs.create(signal)
 		await docs.upsert(rows, signal)
-		await docs.createIndex('titles', signal)
-		await docs.createIndex('nearby', signal)
+		await docs.indexes.titles.create(signal)
+		await docs.indexes.nearby.create(signal)
 		await docs.validate({ indexes: ['titles', 'nearby'] }, signal)
 
 		let prefix = { tenantId: 'east' }
@@ -103,15 +103,15 @@ test.runIf(process.env.YDB_SEARCH_HYBRID === '1')(
 		let nearest = { id: { ...prefix, documentId: 42n }, fields: { title: 'storage' } }
 		let matching = { id: { ...prefix, documentId: 51n }, fields: { title: 'query' } }
 
-		let similar = await docs.ann({ ...request, index: 'nearby' }, signal)
+		let similar = await docs.indexes.nearby.search(request, signal)
 		expect(similar).toEqual([
 			{ ...nearest, score: 1 },
 			{ ...matching, score: 0 },
 		])
 
 		let text = 'query'
-		let hits = await docs.fulltext(
-			{ index: 'titles', prefix, text, fields: ['title'], limit: 2 },
+		let hits = await docs.indexes.titles.search(
+			{ prefix, text, fields: ['title'], limit: 2 },
 			signal
 		)
 		expect(hits).toEqual([{ ...matching, score: expect.any(Number) }])

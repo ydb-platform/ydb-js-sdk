@@ -75,17 +75,19 @@ assert.deepEqual(
 	['Сбой питания', 'Power failure']
 )
 
-await articles.createIndex('titleByLanguage', signal)
+let { titleByLanguage, embeddingByLanguage } = articles.indexes
+
+await titleByLanguage.create(signal)
 await articles.validate({ indexes: ['titleByLanguage'] }, signal)
 
-await articles.createIndex('embeddingByLanguage', signal)
+await embeddingByLanguage.create(signal)
 await articles.validate(signal)
 
 let text = 'сбой'
 let prefix = { language: 'ru' }
 let recent = { year: { gte: 2024 } }
 
-let lexical = await articles.fulltext(
+let lexical = await titleByLanguage.search(
 	{
 		text,
 		prefix,

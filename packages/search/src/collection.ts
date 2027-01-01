@@ -14,6 +14,7 @@ import { compileFragment, inQueryScope, queryClientOf, transactionOf } from '@yd
 
 import pkg from '../package.json' with { type: 'json' }
 import { filter } from './filter.js'
+import { type IndexHandles, bindIndexes } from './indexes.js'
 import {
 	type EncodedKey,
 	deleteStatement,
@@ -485,6 +486,7 @@ export class SearchCollection<
 	#schema: Schema
 	#operations: Operations
 	#tableLayout: TableLayout
+	#indexes?: IndexHandles<K, F, I>
 
 	constructor(source: SQLClient | QueryClient, definition: Definition<K, F, I>) {
 		let operations = new Operations(source)
@@ -694,6 +696,22 @@ export class SearchCollection<
 
 			await this.#ddl(this.#schema.createIndex(name), operation)
 		})
+	}
+
+	get indexes(): IndexHandles<K, F, I> {
+		let schema = this.#schema
+
+		return (this.#indexes ??= bindIndexes<K, F, I>(schema, {
+			create: (name, signal) => this.createIndex(name, signal),
+			ann: (name, request, signal) =>
+				this.#operations.run(signal, (operation) =>
+					this.#search(ann(schema, request, name), operation)
+				),
+			fulltext: (name, request, signal) =>
+				this.#operations.run(signal, (operation) =>
+					this.#search(fulltext(schema, request, name), operation)
+				),
+		}))
 	}
 
 	/** Quoted physical path for interpolation into SQL and transaction templates. */

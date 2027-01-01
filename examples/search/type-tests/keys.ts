@@ -47,12 +47,15 @@ let other: InferId<typeof records> = key
 await records.patch(other, { title: 'Updated' })
 await records.delete([{ tenant: 'east', id: new Uint64(8n) }])
 
-let [hit] = await docs.ann({ index: 'byTenant', vector, prefix, fields: ['title'], limit: 1 })
-await docs.fulltext({ text: 'search', filter: { id: 8n }, prefix, limit: 5 })
+let { byTenant, titles } = docs.indexes
+let kind: 'vector' = byTenant.definition.kind
+await byTenant.create()
+let [hit] = await byTenant.search({ vector, prefix, fields: ['title'], limit: 1 })
+await titles.search({ text: 'search', filter: { id: 8n }, prefix, limit: 5 })
 await docs.get([hit!.id])
 let title: string = hit!.fields.title
 let id: bigint = hit!.id.id
-void [title, id]
+void [kind, title, id]
 
 // @ts-expect-error Both parts of a composite key are required.
 await docs.get([{ id: 8n }])
@@ -68,6 +71,16 @@ void summary!.embedding
 void hit!.fields.author
 // @ts-expect-error Key columns are already available on hit.id.
 void hit!.fields.tenant
+// @ts-expect-error Vector index requires a query vector.
+await byTenant.search({ text: 'query', prefix, limit: 1 })
+// @ts-expect-error Bound index requires its declared prefix.
+await byTenant.search({ vector, limit: 1 })
+// @ts-expect-error A handle cannot select a different index.
+await byTenant.search({ vector, prefix, index: 'global', limit: 1 })
+// @ts-expect-error Text index requires a text query.
+await titles.search({ vector, prefix, limit: 1 })
+// @ts-expect-error No such index.
+await docs.indexes.unknown.create()
 // @ts-expect-error Key columns must exist.
 void new SearchCollection(sql, { table, fields, primaryKey: ['missing'] })
 // @ts-expect-error Key columns cannot repeat.

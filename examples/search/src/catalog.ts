@@ -29,7 +29,7 @@ await using products = new SearchCollection(sql, {
 	},
 
 	indexes: {
-		byCategory: {
+		embeddingByCategory: {
 			kind: 'vector',
 			field: 'embedding',
 			prefix: ['category'],
@@ -94,18 +94,20 @@ assert.equal(exact[1]?.id, 'm3')
 
 console.log('Exact matches', exact)
 
-await products.createIndex('byCategory', signal)
+let { embeddingByCategory } = products.indexes
+
+await embeddingByCategory.create(signal)
 await products.validate(signal)
 
 let actual = await products.describe(signal)
 
 assert(
 	actual.indexes.some((index) => {
-		return index.name === 'byCategory' && index.status === 'ready'
+		return index.name === 'embeddingByCategory' && index.status === 'ready'
 	})
 )
 
-let candidates = await products.ann(
+let candidates = await embeddingByCategory.search(
 	{
 		vector,
 		prefix: { category: 'headphones' },

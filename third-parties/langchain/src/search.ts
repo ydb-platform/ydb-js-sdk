@@ -307,7 +307,10 @@ export class DocumentSearch implements AsyncDisposable {
 				throw new YDBVectorStoreArgumentError('ANN does not support metadata filters.')
 			}
 
-			return rows.ann({ ...request, searchTopSize: this.#layout.searchTopSize }, signal)
+			return rows.indexes.semantic.search(
+				{ ...request, searchTopSize: this.#layout.searchTopSize },
+				signal
+			)
 		}
 
 		return rows.knn(
@@ -360,7 +363,10 @@ export class DocumentSearch implements AsyncDisposable {
 		operation.throwIfAborted()
 
 		if (mode === 'fulltext') {
-			let hits = await this.text.fulltext({ text, limit, fields, ...conditions }, operation)
+			let hits = await this.text.indexes.lexical.search(
+				{ text, limit, fields, ...conditions },
+				operation
+			)
 
 			return hits.map(toDocument)
 		}

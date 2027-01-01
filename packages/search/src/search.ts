@@ -27,7 +27,16 @@ type Hybrid = {
 
 let common = ['fields', 'limit']
 
-function resolve(schema: Schema, kind: Index['kind'], name?: string) {
+function resolve(schema: Schema, kind: Index['kind'], request: { index?: string }, bound?: string) {
+	if (bound !== undefined) {
+		if ('index' in request) {
+			throw new TypeError('Omit index when searching through a named index')
+		}
+
+		return bound
+	}
+
+	let name = request.index
 	if (name !== undefined) {
 		return name
 	}
@@ -186,10 +195,10 @@ export function knn(schema: Schema, request: Common & Exact) {
 	})
 }
 
-export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }) {
+export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }, bound?: string) {
 	options(request, [...common, 'mmr', 'vector', 'index', 'searchTopSize', 'prefix'], 'ann')
 
-	let name = resolve(schema, 'vector', request.index)
+	let name = resolve(schema, 'vector', request, bound)
 	let index = schema.index(name)
 
 	if (index.kind !== 'vector') {
@@ -221,11 +230,12 @@ function textFilter(schema: Schema, index: Index, input: unknown) {
 
 export function fulltext(
 	schema: Schema,
-	request: Common & Text & { prefix?: unknown; filter?: unknown }
+	request: Common & Text & { prefix?: unknown; filter?: unknown },
+	bound?: string
 ) {
 	options(request, [...common, 'text', 'index', 'prefix', 'filter'], 'fulltext')
 
-	let name = resolve(schema, 'fulltext', request.index)
+	let name = resolve(schema, 'fulltext', request, bound)
 	let index = schema.index(name)
 
 	if (index.kind !== 'fulltext') {

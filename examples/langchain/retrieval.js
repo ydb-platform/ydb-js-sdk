@@ -11,6 +11,7 @@ assert(
 
 let table = 'examples/langchain/guides_' + randomUUID().replaceAll('-', '')
 let signal = AbortSignal.timeout(120_000)
+let fullTextIndexName = 'documentText'
 
 // Local vectors put the snapshot first in ANN and the exact text match first in hybrid search.
 function encode(text) {
@@ -35,6 +36,8 @@ await using store = new YDBVectorStore(embeddings, {
 	table,
 	embeddingModel: 'local-guides-v1',
 	indexEnabled: true,
+	indexName: 'documentEmbedding',
+	fullTextIndexName,
 	indexVectorDimension: 2,
 	indexConfigLevels: 1,
 	indexConfigClusters: 2,
@@ -66,6 +69,7 @@ try {
 		connectionString,
 		table,
 		mode: 'fulltext',
+		fullTextIndexName,
 		filter: { source: 'manual' },
 		k: 2,
 	})

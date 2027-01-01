@@ -3,7 +3,7 @@
 Search YDB row tables by vector similarity, full-text relevance or a combination of both.
 The alpha targets the [YDB main build exercised in CI](../../.github/workflows/search.yml).
 Search sends typed parameters through Query v7 and requires YDB to support implicit parameter types.
-The [catalog](../../examples/search/src/catalog.ts) builds a vector index with `createIndex`, selects candidates with `ann` and reranks them with `knn`.
+The [catalog](../../examples/search/src/catalog.ts) builds a vector index with `products.indexes.embeddingByCategory.create()`, searches it and reranks the candidates with `knn`.
 The [knowledge base](../../examples/search/src/knowledge.ts) uses a composite key to keep translations of the same article separate in BM25 and hybrid search.
 The TypeScript examples create uniquely named tables and remove them on exit.
 
@@ -135,7 +135,7 @@ let key = { tenantId: 'west', documentId: 42n }
 
 await documents.patch(key, { title: 'Restore a backup' }, signal)
 let [row] = await documents.get([key], { fields: ['title'] }, signal)
-let hits = await documents.ann(
+let hits = await documents.indexes.embeddingByTenant.search(
   { prefix: { tenantId: key.tenantId }, vector: [1, 0, 0], fields: ['title'], limit: 5 },
   signal
 )
@@ -177,9 +177,8 @@ await using articles = new SearchCollection(sql, {
 
 await articles.validate({ indexes: ['lexical'] }, signal)
 
-let matches = await articles.fulltext(
+let matches = await articles.indexes.lexical.search(
   {
-    index: 'lexical',
     text: 'backup',
     filter: { metadata: { 'tenant.id': 'docs' } },
     fields: ['body'],
@@ -189,7 +188,7 @@ let matches = await articles.fulltext(
 )
 ```
 
-Use logical names for filters, projections, writes, validation and `createIndex('lexical', signal)`.
+Use logical names for filters, projections, writes, validation and `articles.indexes.lexical.create(signal)`.
 Read `matches[0]?.id` and `matches[0]?.fields.body` in the application.
 `describe()` returns the physical names reported by YDB.
 
@@ -255,10 +254,14 @@ The [vector index guide](https://ydb.tech/docs/en/dev/vector-indexes?version=mai
 ```ts
 await docs.create(signal)
 await docs.import(source, { batchSize: 128 }, signal)
-await docs.createIndex('titles', signal)
-await docs.createIndex('nearby', signal)
+await docs.indexes.titles.create(signal)
+await docs.indexes.nearby.create(signal)
 await docs.validate(signal)
 ```
+
+Each index exposes its frozen `definition`, `create(signal)` and `search(request, signal)`. A vector index takes an ANN request, a full-text index takes a BM25 request. The handle already selects the index, so omit `index`.
+A full-text prefix cannot include the entire primary key. It may include part of a composite key.
+`createIndex(name, signal)` remains available for dynamic selection. Handles share the collection's lifetime and do not open another pool.
 
 To allow an existing table during initial setup, use `await docs.create({ ifNotExists: true }, signal)`.
 This leaves an existing table and its attributes untouched and skips index creation. The vector layout must be compatible.
