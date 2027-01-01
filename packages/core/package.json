@@ -1,6 +1,6 @@
 {
 	"name": "@ydbjs/core",
-	"version": "7.0.0-alpha.1",
+	"version": "7.0.0-alpha.2",
 	"description": "Core driver for YDB: manages connections, endpoint discovery, authentication, and service client creation. Foundation for all YDB client operations.",
 	"keywords": [
 		"core",
@@ -51,11 +51,11 @@
 	"dependencies": {
 		"@bufbuild/protobuf": "^2.16.0",
 		"@ydbjs/abortable": "^7.0.0-alpha.1",
-		"@ydbjs/api": "^7.0.0-alpha.1",
-		"@ydbjs/auth": "^7.0.0-alpha.0",
-		"@ydbjs/debug": "^7.0.0-alpha.0",
-		"@ydbjs/error": "^7.0.0-alpha.0",
-		"@ydbjs/fsm": "^7.0.0-alpha.0",
+		"@ydbjs/api": "^7.0.0-alpha.2",
+		"@ydbjs/auth": "^7.0.0-alpha.1",
+		"@ydbjs/debug": "^7.0.0-alpha.1",
+		"@ydbjs/error": "^7.0.0-alpha.1",
+		"@ydbjs/fsm": "^7.0.0-alpha.1",
 		"@ydbjs/retry": "^7.0.0-alpha.1",
 		"@ydbjs/grpc": "~7.0.0-alpha.0"
 	},

@@ -15,7 +15,7 @@
 	},
 	"dependencies": {
 		"@langchain/openai": "^1.8.6",
-		"@ydbjs/langchain": "0.3.0-alpha.1",
+		"@ydbjs/langchain": "0.3.0-alpha.2",
 		"@langchain/core": "^1.5.1"
 	},
 	"devDependencies": {

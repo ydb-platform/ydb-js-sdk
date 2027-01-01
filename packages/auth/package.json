@@ -1,6 +1,6 @@
 {
 	"name": "@ydbjs/auth",
-	"version": "7.0.0-alpha.0",
+	"version": "7.0.0-alpha.1",
 	"description": "Authentication providers for YDB: static credentials, tokens, anonymous, and cloud metadata. Integrates with the core driver for secure access.",
 	"keywords": [
 		"auth",
@@ -70,10 +70,10 @@
 	},
 	"dependencies": {
 		"@bufbuild/protobuf": "^2.16.0",
-		"@ydbjs/api": "^7.0.0-alpha.0",
+		"@ydbjs/api": "^7.0.0-alpha.2",
 		"@ydbjs/abortable": "^7.0.0-alpha.0",
-		"@ydbjs/debug": "^7.0.0-alpha.0",
-		"@ydbjs/error": "^7.0.0-alpha.0",
+		"@ydbjs/debug": "^7.0.0-alpha.1",
+		"@ydbjs/error": "^7.0.0-alpha.1",
 		"@ydbjs/retry": "^7.0.0-alpha.0",
 		"@ydbjs/grpc": "^7.0.0-alpha.0"
 	},

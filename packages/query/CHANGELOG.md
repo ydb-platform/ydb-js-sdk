@@ -1,5 +1,20 @@
 # @ydbjs/query
 
+## 7.0.0-alpha.2
+
+### Minor Changes
+
+- [#891](https://github.com/ydb-platform/ydb-js-sdk/pull/891) [`50787ba`](https://github.com/ydb-platform/ydb-js-sdk/commit/50787bae56a902406a8706468fc6b1a9c3259b93) Thanks [@polRk](https://github.com/polRk)! - Use `compileFragment` from `@ydbjs/query/interop` to bind a complete fragment for a raw query executor with the same parameter handling as the SQL tag.
+
+### Patch Changes
+
+- Updated dependencies [[`567a368`](https://github.com/ydb-platform/ydb-js-sdk/commit/567a368621ed7d322c61c1c77030ec9076bf8997)]:
+  - @ydbjs/api@7.0.0-alpha.2
+  - @ydbjs/fsm@7.0.0-alpha.1
+  - @ydbjs/core@7.0.0-alpha.2
+  - @ydbjs/debug@7.0.0-alpha.1
+  - @ydbjs/error@7.0.0-alpha.1
+
 ## 7.0.0-alpha.1
 
 ### Minor Changes

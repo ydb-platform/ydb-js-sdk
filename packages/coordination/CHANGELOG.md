@@ -1,5 +1,19 @@
 # @ydbjs/coordination
 
+## 7.0.0-alpha.1
+
+### Patch Changes
+
+- [#755](https://github.com/ydb-platform/ydb-js-sdk/pull/755) [`567a368`](https://github.com/ydb-platform/ydb-js-sdk/commit/567a368621ed7d322c61c1c77030ec9076bf8997) Thanks [@polRk](https://github.com/polRk)! - Export CoordinationNodeConfig and CoordinationNodeDescription from the package root so consumers can name node-operation types in their public declarations.
+
+- [#755](https://github.com/ydb-platform/ydb-js-sdk/pull/755) [`567a368`](https://github.com/ydb-platform/ydb-js-sdk/commit/567a368621ed7d322c61c1c77030ec9076bf8997) Thanks [@polRk](https://github.com/polRk)! - Correct public examples for credentials, diagnostics, Topic and Coordination lifetimes. Document session cancellation and explicit setup without promising unsupported behavior.
+- Updated dependencies [[`567a368`](https://github.com/ydb-platform/ydb-js-sdk/commit/567a368621ed7d322c61c1c77030ec9076bf8997)]:
+  - @ydbjs/api@7.0.0-alpha.2
+  - @ydbjs/fsm@7.0.0-alpha.1
+  - @ydbjs/core@7.0.0-alpha.2
+  - @ydbjs/debug@7.0.0-alpha.1
+  - @ydbjs/error@7.0.0-alpha.1
+
 ## 7.0.0-alpha.0
 
 ### Major Changes

@@ -1,5 +1,32 @@
 # @ydbjs/langchain
 
+## 0.3.0-alpha.2
+
+### Minor Changes
+
+- [#884](https://github.com/ydb-platform/ydb-js-sdk/pull/884) [`6a15430`](https://github.com/ydb-platform/ydb-js-sdk/commit/6a15430994031047772446563121fd2ce1f6478f) Thanks [@polRk](https://github.com/polRk)! - Use YDB Search for vector storage, indexing and retrieval. Build a BM25 index with `createFullTextIndex()`, use full-text or hybrid retrieval through `asRetriever()`, or read an existing table with `YDBRetriever` without creating a store. Full-text retrieval needs no embedding provider. Use the standard LangChain `mmr` mode to diversify up to 256 candidates in YDB without transferring their vectors to LangChain.
+
+  Remove `dropExistingTable`. Use `await store.drop()` for explicit deletion. Only a nonempty write provisions a table. New tables use required columns and record the vector dimension and optional `embeddingModel` in table attributes. Search, writes and deletion by ID require permission to describe the table. The mapped ID must be the entire primary key. Omit `embeddingModel` for external tables without a stored model ID.
+
+  Metadata filters keep comparing JSON scalars as text. Use enumerable string keys and string values. Hidden properties, symbols and accessors now fail before embedding.
+
+  Capture each batch's text and metadata before requesting embeddings. Use distinct IDs across each write call and at most 4,096 results per search. A batch can contain up to 4,096 rows and 8 MiB of estimated payload. LangChain cleanup can delete more than 4,096 IDs in a single transaction.
+
+  Reject blank queries, mismatched metadata counts in `fromTexts()` and invalid index settings before requesting embeddings. Indexed stores opened with `fromExistingTable()` also check the stored vector layout before calling the embedding provider.
+
+### Patch Changes
+
+- [#930](https://github.com/ydb-platform/ydb-js-sdk/pull/930) [`3e3ceb2`](https://github.com/ydb-platform/ydb-js-sdk/commit/3e3ceb2fb66dcc0bf8f3d2282b83b1e93346b0ff) Thanks [@polRk](https://github.com/polRk)! - Split `addDocuments()` and `addVectors()` by payload size as well as row count. Reject documents known to exceed the write budget before requesting embeddings.
+
+- [#961](https://github.com/ydb-platform/ydb-js-sdk/pull/961) [`0f1e8b8`](https://github.com/ydb-platform/ydb-js-sdk/commit/0f1e8b8f37088c606ec23ffb977b25ad1eb8e50b) Thanks [@polRk](https://github.com/polRk)! - Read SQL `NULL` and JSON `null` metadata as an empty LangChain metadata object in existing tables. Keep nested nulls intact, reject malformed documents and continue creating required metadata columns.
+
+- [#755](https://github.com/ydb-platform/ydb-js-sdk/pull/755) [`567a368`](https://github.com/ydb-platform/ydb-js-sdk/commit/567a368621ed7d322c61c1c77030ec9076bf8997) Thanks [@polRk](https://github.com/polRk)! - Correct public examples for credentials, diagnostics, Topic and Coordination lifetimes. Document session cancellation and explicit setup without promising unsupported behavior.
+- Updated dependencies [[`d1865fd`](https://github.com/ydb-platform/ydb-js-sdk/commit/d1865fd8d96df692bf370329d9d96101e2a4d88f), [`50787ba`](https://github.com/ydb-platform/ydb-js-sdk/commit/50787bae56a902406a8706468fc6b1a9c3259b93), [`34dcb87`](https://github.com/ydb-platform/ydb-js-sdk/commit/34dcb87b27f33a2113ac73fbfda296e90e426d23), [`d3d6d21`](https://github.com/ydb-platform/ydb-js-sdk/commit/d3d6d2133fdf1972726da76e8044d9aee99b8490), [`50787ba`](https://github.com/ydb-platform/ydb-js-sdk/commit/50787bae56a902406a8706468fc6b1a9c3259b93), [`7b702ba`](https://github.com/ydb-platform/ydb-js-sdk/commit/7b702ba0db05601650fb7174a29441ebda8fd0ef), [`698baae`](https://github.com/ydb-platform/ydb-js-sdk/commit/698baae6a7ce395c57a7d4c89d2d0959815f350b), [`92f08d6`](https://github.com/ydb-platform/ydb-js-sdk/commit/92f08d6e838b4fab2259a3d1acdd9c406f1bb5a5), [`7c2fc0b`](https://github.com/ydb-platform/ydb-js-sdk/commit/7c2fc0b0cc067f5baa910aa935a76ed90fa5db9f), [`2555f8a`](https://github.com/ydb-platform/ydb-js-sdk/commit/2555f8ae8126cbb1adf770e530b0bf6a96b801e5), [`de6cfc3`](https://github.com/ydb-platform/ydb-js-sdk/commit/de6cfc324cf867679ef6c3388eecb84c2b770acf), [`04fe484`](https://github.com/ydb-platform/ydb-js-sdk/commit/04fe4841f10f2abc851c859d0d39d0c9a8a93376), [`2b670fa`](https://github.com/ydb-platform/ydb-js-sdk/commit/2b670fae48d796a2309321197ccf2ae8c6d00809), [`d4c58aa`](https://github.com/ydb-platform/ydb-js-sdk/commit/d4c58aaff980539d765382222f5c8367490d1c41), [`e09fd3d`](https://github.com/ydb-platform/ydb-js-sdk/commit/e09fd3d41c7f8a6ff2e702cb97b126e8d5f702f5), [`c334d5b`](https://github.com/ydb-platform/ydb-js-sdk/commit/c334d5b099025e4167ac4e7301b8bd85ea433b6d), [`cf447c8`](https://github.com/ydb-platform/ydb-js-sdk/commit/cf447c8ade43bd2bef18b18ec775722c443da18b), [`567a368`](https://github.com/ydb-platform/ydb-js-sdk/commit/567a368621ed7d322c61c1c77030ec9076bf8997)]:
+  - @ydbjs/search@7.0.0-alpha.1
+  - @ydbjs/query@7.0.0-alpha.2
+  - @ydbjs/core@7.0.0-alpha.2
+  - @ydbjs/debug@7.0.0-alpha.1
+
 ## 0.3.0-alpha.1
 
 ### Minor Changes

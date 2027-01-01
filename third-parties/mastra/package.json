@@ -1,6 +1,6 @@
 {
 	"name": "@ydbjs/mastra",
-	"version": "0.1.0-alpha.0",
+	"version": "0.1.0-alpha.1",
 	"description": "Store dense Mastra vectors in YDB and expose native searches to agents.",
 	"keywords": [
 		"ydb",
@@ -46,23 +46,23 @@
 	"dependencies": {
 		"@bufbuild/protobuf": "^2.16.0",
 		"@ydbjs/abortable": "^7.0.0-alpha.0",
-		"@ydbjs/api": "^7.0.0-alpha.0",
-		"@ydbjs/error": "^7.0.0-alpha.0"
+		"@ydbjs/api": "^7.0.0-alpha.2",
+		"@ydbjs/error": "^7.0.0-alpha.1"
 	},
 	"peerDependencies": {
 		"@mastra/core": "^1.91.0",
-		"@ydbjs/core": "~7.0.0-alpha.0",
+		"@ydbjs/core": "~7.0.0-alpha.2",
 		"zod": "^4.0.0",
-		"@ydbjs/query": "^7.0.0-alpha.0",
+		"@ydbjs/query": "^7.0.0-alpha.2",
 		"@ydbjs/value": "^7.0.0-alpha.0",
-		"@ydbjs/search": "^7.0.0-alpha.0"
+		"@ydbjs/search": "^7.0.0-alpha.1"
 	},
 	"devDependencies": {
 		"@mastra/core": "^1.91.0",
 		"@mastra/memory": "1.45.0",
-		"@ydbjs/core": "~7.0.0-alpha.0",
-		"@ydbjs/query": "^7.0.0-alpha.0",
-		"@ydbjs/search": "^7.0.0-alpha.0",
+		"@ydbjs/core": "~7.0.0-alpha.2",
+		"@ydbjs/query": "^7.0.0-alpha.2",
+		"@ydbjs/search": "^7.0.0-alpha.1",
 		"@ydbjs/value": "^7.0.0-alpha.0",
 		"zod": "^4.6.7"
 	},
