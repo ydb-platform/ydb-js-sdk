@@ -1,5 +1,5 @@
 import { create } from '@bufbuild/protobuf'
-import { anyPack } from '@bufbuild/protobuf/wkt'
+import { type Any, anyPack } from '@bufbuild/protobuf/wkt'
 import { Mastra } from '@mastra/core/mastra'
 import { MastraVector } from '@mastra/core/vector'
 
@@ -37,7 +37,10 @@ let layout = { indexName: 'docs', dimension: 2, metadataFields: ['language'] }
 async function fixture(beforeDescribe?: () => Promise<void>, affected = 3n) {
 	let table = create(DescribeTableResultSchema)
 	let created = 0
-	let dropped = 0
+	let describeResponse = vi.fn((result: Any) =>
+		create(DescribeTableResponseSchema, { operation: { ...ready, result } })
+	)
+	let dropResponse = vi.fn(() => create(DropTableResponseSchema, { operation: ready }))
 
 	let server = await startClientServer({
 		async *executeQuery(req) {
@@ -93,15 +96,14 @@ async function fixture(beforeDescribe?: () => Promise<void>, affected = 3n) {
 		},
 
 		async describeTable() {
+			let result = anyPack(DescribeTableResultSchema, table)
 			await beforeDescribe?.()
-			return create(DescribeTableResponseSchema, {
-				operation: { ...ready, result: anyPack(DescribeTableResultSchema, table) },
-			})
+			return describeResponse(result)
 		},
 
 		dropTable() {
-			dropped++
-			return create(DropTableResponseSchema, { operation: ready })
+			table = create(DescribeTableResultSchema)
+			return dropResponse()
 		},
 	})
 
@@ -122,13 +124,31 @@ async function fixture(beforeDescribe?: () => Promise<void>, affected = 3n) {
 
 	return {
 		server,
+		dropResponse,
+		describeResponse,
+
+		pauseNextDescription() {
+			let entered = Promise.withResolvers<void>()
+			let resume = Promise.withResolvers<void>()
+			beforeDescribe = () => {
+				beforeDescribe = undefined
+				entered.resolve()
+				return resume.promise
+			}
+
+			return {
+				entered: entered.promise,
+				resume: resume.resolve,
+				[Symbol.dispose]: resume.resolve,
+			}
+		},
 
 		get created() {
 			return created
 		},
 
-		get dropped() {
-			return dropped
+		get descriptions() {
+			return describeResponse.mock.calls.length
 		},
 
 		get table() {
@@ -308,7 +328,200 @@ test('Mastra registers the vector store and persists the schema independently of
 
 	await expect(other.deleteIndex({ indexName: 'docs', signal })).rejects.toThrow(/disabled/)
 	await store.deleteIndex({ indexName: 'docs', signal })
-	expect(f.dropped).toBe(1)
+	expect(f.dropResponse).toHaveBeenCalledTimes(1)
+})
+
+test('createIndex and a cold reader each describe once and reuse the layout across queries', async ({
+	signal,
+}) => {
+	using f = await fixture()
+	await using sql = query(f.server.driver, { poolOptions: { maxSize: 1 } })
+	await using store = new YDBVector({ id: 'ydb', sql })
+	let request = { indexName: 'docs', queryVector: [1, 0], signal }
+
+	await store.createIndex({ ...layout, signal })
+	expect(f.descriptions).toBe(1)
+
+	let hits = await store.query(request)
+	expect(hits).toMatchObject([{ id: 'a' }])
+	expect(f.descriptions).toBe(1)
+
+	await using reader = new YDBVector({ id: 'ydb', sql })
+	expect(await reader.query(request)).toEqual(hits)
+	expect(f.descriptions).toBe(2)
+
+	expect(await reader.query({ ...request, filter: { language: 'ru' } })).toEqual(hits)
+	expect(await store.query(request)).toEqual(hits)
+	expect(f.descriptions).toBe(2)
+	expect(f.server.executions).toHaveLength(4)
+})
+
+test('a warm query needs only ExecuteQuery even if schema access is lost', async ({ signal }) => {
+	using f = await fixture()
+	await using store = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	await store.createIndex({ ...layout, signal })
+
+	f.describeResponse.mockReturnValue(
+		create(DescribeTableResponseSchema, {
+			operation: { ready: true, status: Status.UNAUTHORIZED },
+		})
+	)
+	let hits = await store.query({ indexName: 'docs', queryVector: [1, 0], signal })
+
+	expect(hits).toMatchObject([{ id: 'a' }])
+	expect(f.server.executions).toHaveLength(1)
+	await expect(store.deleteIndex({ indexName: 'docs', signal })).rejects.toMatchObject({
+		code: Status.UNAUTHORIZED,
+	})
+	expect(f.dropResponse).not.toHaveBeenCalled()
+})
+
+test('concurrent cold queries share one description and cancel independently', async ({
+	signal,
+}) => {
+	using f = await fixture()
+
+	await using owner = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	await owner.createIndex({ ...layout, signal })
+
+	await using reader = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	let request = { indexName: 'docs', queryVector: [1, 0], signal }
+	let controller = new AbortController()
+
+	using paused = f.pauseNextDescription()
+	let before = f.descriptions
+	let first = reader.query({ ...request, signal: controller.signal })
+	await Promise.race([paused.entered, first])
+
+	let second = reader.query(request)
+	controller.abort()
+	await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+
+	paused.resume()
+	expect(await second).toMatchObject([{ id: 'a' }])
+	expect(f.descriptions - before).toBe(1)
+	expect(f.server.executions).toHaveLength(1)
+})
+
+test('cancelling the last cold query lets a later lookup start afresh', async ({ signal }) => {
+	using f = await fixture()
+
+	await using owner = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	await owner.createIndex({ ...layout, signal })
+	await using reader = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	let controller = new AbortController()
+
+	using paused = f.pauseNextDescription()
+	let request = { indexName: 'docs', queryVector: [1, 0], signal }
+	let first = reader.query({ ...request, signal: controller.signal })
+	await Promise.race([paused.entered, first])
+	controller.abort()
+	await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+
+	expect(await reader.query(request)).toMatchObject([{ id: 'a' }])
+	expect(f.server.executions).toHaveLength(1)
+})
+
+test('a failed cold lookup leaves no reader behind and a retry checks the schema again', async ({
+	signal,
+}) => {
+	using f = await fixture()
+	await using owner = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	await owner.createIndex({ ...layout, signal })
+
+	await using reader = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	let request = { indexName: 'docs', queryVector: [1, 0], signal }
+	let before = f.descriptions
+
+	f.table.primaryKey = ['meta_language', 'id']
+	await expect(reader.query(request)).rejects.toThrow(/primary key/i)
+	expect(f.server.executions).toHaveLength(0)
+
+	f.table.primaryKey = ['id']
+	expect(await reader.query(request)).toMatchObject([{ id: 'a' }])
+	expect(f.descriptions - before).toBe(2)
+})
+
+test('repeated initialization leaves an in-flight lookup usable', async ({ signal }) => {
+	using f = await fixture()
+	await using owner = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	await owner.createIndex({ ...layout, signal })
+
+	await using reader = new YDBVector({ id: 'ydb', driver: f.server.driver, disableInit: true })
+	let request = { indexName: 'docs', queryVector: [1, 0], signal }
+	let [hits] = await Promise.all([
+		reader.query(request),
+		reader.createIndex({ ...layout, signal }),
+	])
+
+	expect(hits).toMatchObject([{ id: 'a' }])
+	let before = f.descriptions
+	expect(await reader.query(request)).toEqual(hits)
+	expect(f.descriptions).toBe(before)
+})
+
+test('a late description cannot repopulate the cache after a drop', async ({ signal }) => {
+	using f = await fixture()
+
+	await using owner = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	await using reader = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	let indexName = 'docs'
+	await owner.createIndex({ ...layout, signal })
+
+	using paused = f.pauseNextDescription()
+	let pending = reader.query({ indexName, queryVector: [1, 0], signal })
+	await Promise.race([paused.entered, pending])
+
+	await Promise.all([
+		expect(pending).rejects.toThrow(/index.*changed/i),
+		reader.deleteIndex({ indexName, signal }),
+	])
+	await owner.createIndex({ indexName, dimension: 3, metric: 'euclidean', signal })
+	paused.resume()
+
+	expect(f.server.executions).toHaveLength(0)
+	let hits = await reader.query({ indexName, queryVector: [1, 0, 0], signal })
+	expect(hits).toMatchObject([{ score: 0.25 }])
+})
+
+test('deleteIndex checks ownership again and forgets the layout when the name is reused', async ({
+	signal,
+}) => {
+	using f = await fixture()
+	await using sql = query(f.server.driver)
+	await using store = new YDBVector({ id: 'ydb', sql })
+	let indexName = 'docs'
+
+	await store.createIndex({ ...layout, signal })
+	let beforeDrop = f.descriptions
+
+	await store.deleteIndex({ indexName, signal })
+	expect(f.descriptions).toBe(beforeDrop + 1)
+
+	await using other = new YDBVector({ id: 'ydb', sql })
+	await other.createIndex({ indexName, dimension: 3, metric: 'euclidean', signal })
+	let beforeQuery = f.descriptions
+	let request = { indexName, queryVector: [1, 0, 0], signal }
+
+	expect(await store.query(request)).toMatchObject([{ score: 0.25 }])
+	expect(await store.query(request)).toMatchObject([{ score: 0.25 }])
+	expect(f.descriptions).toBe(beforeQuery + 1)
+})
+
+test('an unconfirmed drop invalidates the layout before the next query', async ({ signal }) => {
+	using f = await fixture()
+	await using store = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	await store.createIndex({ ...layout, signal })
+
+	f.dropResponse.mockReturnValueOnce(create(DropTableResponseSchema))
+	await expect(store.deleteIndex({ indexName: 'docs', signal })).rejects.toThrow(/confirm/)
+	let beforeQuery = f.descriptions
+
+	await expect(store.query({ indexName: 'docs', queryVector: [1, 0], signal })).rejects.toThrow(
+		/managed/
+	)
+	expect(f.descriptions).toBe(beforeQuery + 1)
+	expect(f.server.executions).toHaveLength(0)
 })
 
 test('incomplete or foreign ownership prevents destructive operations', async ({ signal }) => {
@@ -321,7 +534,7 @@ test('incomplete or foreign ownership prevents destructive operations', async ({
 
 	let foreign = new YDBVector({ id: 'other', sql })
 	await expect(foreign.deleteIndex({ indexName: 'docs', signal })).rejects.toThrow(/ownership/)
-	expect(f.dropped).toBe(0)
+	expect(f.dropResponse).not.toHaveBeenCalled()
 })
 
 test('a managed table with a changed primary key rejects ID-only mutations', async ({ signal }) => {

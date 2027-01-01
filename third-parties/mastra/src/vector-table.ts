@@ -5,10 +5,12 @@ import {
 	StatusIds_StatusCode as Status,
 } from '@ydbjs/api/operation'
 import { Entry_Type, ListDirectoryResultSchema, SchemeServiceDefinition } from '@ydbjs/api/scheme'
-import { DescribeTableResultSchema, TableServiceDefinition } from '@ydbjs/api/table'
+import { TableServiceDefinition } from '@ydbjs/api/table'
 import { YDBError } from '@ydbjs/error'
 import type { QueryClient } from '@ydbjs/query'
+import { inspectTable } from '@ydbjs/search/interop'
 import { BytesType, JsonType, Utf8Type } from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
 import { z } from 'zod/v4'
 
 let operationParams = { operationMode: OperationParams_OperationMode.SYNC }
@@ -100,43 +102,53 @@ export class VectorTables {
 		})
 	}
 
-	async read(indexName: string, signal?: AbortSignal): Promise<Layout> {
-		let spec = await this.#inspect(indexName, signal)
-		if (!spec) {
+	async open(indexName: string, signal?: AbortSignal) {
+		let { table, spec, open } = await this.#read(indexName, signal)
+		let extra: Record<`meta_${string}`, Utf8Type> = Object.create(null)
+
+		for (let field of spec.metadataFields) {
+			extra[`meta_${field}`] = new Utf8Type()
+		}
+
+		let fields = Object.assign(extra, {
+			id: new Utf8Type(),
+			metadata: new JsonType(),
+			embedding: { vector: Float32Vector, dimensions: spec.dimension },
+		})
+
+		let rows = open({ table, primaryKey: ['id'], fields })
+		return {
+			spec,
+			rows,
+			[Symbol.dispose]() {
+				rows[Symbol.dispose]()
+			},
+		}
+	}
+
+	async #read(indexName: string, signal?: AbortSignal) {
+		let result = await this.#inspect(indexName, signal)
+		if (!result) {
 			throw new Error('Expected a YDBVector-managed table')
 		}
 
-		return spec
+		return result
 	}
 
-	async #inspect(indexName: string, signal?: AbortSignal): Promise<Layout | undefined> {
-		let path = this.#database + '/' + this.table(indexName)
+	async #inspect(indexName: string, signal?: AbortSignal) {
+		let table = this.table(indexName)
+		let { attributes, open } = await inspectTable(this.#client, table, signal)
+		let value = attributes[marker]
+		if (!value) {
+			return undefined
+		}
 
-		return this.#client.retrySession({ signal, idempotent: true }, async (session, attempt) => {
-			let rpc = this.#client.driver.createClient(TableServiceDefinition, session.nodeId)
-			let { operation } = await rpc.describeTable(
-				{ sessionId: session.sessionId, operationParams, path },
-				{ signal: attempt }
-			)
+		let spec = layout.parse(JSON.parse(value))
+		if (spec.store !== this.#store || spec.indexName !== indexName) {
+			throw new Error('YDBVector table ownership mismatch')
+		}
 
-			let result = checked(operation)
-			let table = result && anyUnpack(result, DescribeTableResultSchema)
-			if (!table) {
-				throw new Error('Missing table description')
-			}
-
-			let value = table.attributes[marker]
-			if (!value) {
-				return undefined
-			}
-
-			let spec = layout.parse(JSON.parse(value))
-			if (spec.store !== this.#store || spec.indexName !== indexName) {
-				throw new Error('YDBVector table ownership mismatch')
-			}
-
-			return spec
-		})
+		return { spec, table, open }
 	}
 
 	async list(signal?: AbortSignal) {
@@ -180,7 +192,7 @@ export class VectorTables {
 	}
 
 	async drop(indexName: string, signal?: AbortSignal) {
-		await this.read(indexName, signal)
+		await this.#read(indexName, signal)
 
 		let path = this.#database + '/' + this.table(indexName)
 

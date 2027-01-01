@@ -17,18 +17,18 @@ import {
 	validateUpsertInput,
 } from '@mastra/core/vector'
 
-import { type QueryClient, SessionPoolClosedError } from '@ydbjs/query'
+import { SessionPoolClosedError } from '@ydbjs/query'
 import {
 	type QueryClientHandle,
 	type QueryClientSource,
 	acquireQueryClient,
 	inQueryScope,
 } from '@ydbjs/query/interop'
-import { type JsonData, SearchCollection } from '@ydbjs/search'
-import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
+import type { JsonData } from '@ydbjs/search'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import { bindFilter, bindGroup, memoryCleanup } from './vector-filter.js'
+import { VectorReaders } from './vector-readers.js'
 import { type Layout, VectorTables, component, metadataNames } from './vector-table.js'
 
 export type YDBVectorOptions = QueryClientSource & {
@@ -151,26 +151,11 @@ function searchMetric(spec: Layout) {
 	}
 }
 
-function open(client: QueryClient, table: string, spec: Layout) {
-	let extra: Record<`meta_${string}`, Utf8Type> = Object.create(null)
-
-	for (let field of spec.metadataFields) {
-		extra[`meta_${field}`] = new Utf8Type()
-	}
-
-	let fields = Object.assign(extra, {
-		id: new Utf8Type(),
-		metadata: new JsonType(),
-		embedding: { vector: Float32Vector, dimensions: spec.dimension },
-	})
-
-	return new SearchCollection(client, { table, primaryKey: ['id'], fields })
-}
-
 /** Each logical index is a persistent row table with its own dimension, metric and metadata columns. */
 export class YDBVector extends MastraVector implements AsyncDisposable {
 	#handle: QueryClientHandle
 	#tables: VectorTables
+	#readers: VectorReaders
 	#maxGroupRows: number | undefined
 
 	#active = 0
@@ -201,6 +186,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		this.#maxGroupRows = maxGroupRows
 		this.#handle = acquireQueryClient(config)
 		this.#tables = new VectorTables(this.#handle.client, id)
+		this.#readers = new VectorReaders(this.#tables)
 	}
 
 	/** Drain complete store operations before closing any resources created by this adapter. */
@@ -218,6 +204,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 
 	async #finish() {
 		await this.#drain?.promise
+		this.#readers.clear()
 		await this.#handle.close()
 	}
 
@@ -280,7 +267,8 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 			)
 		}
 
-		let spec = await this.#tables.read(indexName, signal)
+		let { spec } = await this.#readers.refresh(indexName, signal)
+
 		if (
 			spec.dimension !== dimension ||
 			spec.metric !== metric ||
@@ -292,9 +280,6 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 				'Existing YDB vector index has a different dimension, metric or metadata fields'
 			)
 		}
-
-		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
-		await rows.validate(signal)
 	}
 
 	override async listIndexes(signal?: AbortSignal) {
@@ -307,8 +292,9 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		options(request, [])
 
 		let { indexName, signal } = request
-		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
+		using index = await this.#tables.open(indexName, signal)
+		let { spec, rows } = index
+
 		let count = await rows.count(signal)
 
 		if (count > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -326,7 +312,15 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 			unsupported('Schema management is disabled')
 		}
 
-		await this.#tables.drop(request.indexName, request.signal)
+		let { indexName, signal } = request
+		this.#readers.invalidate(indexName)
+
+		try {
+			await this.#tables.drop(indexName, signal)
+		} finally {
+			// A lost DROP response can leave the table gone and a concurrent lookup stale.
+			this.#readers.invalidate(indexName)
+		}
 	}
 
 	override async upsert(request: UpsertVectorParams & Request) {
@@ -369,8 +363,8 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		})
 		let data = structuredClone(metadata)
 
-		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
+		using index = await this.#tables.open(indexName, signal)
+		let { spec, rows } = index
 
 		let records = packed.map((value, i) => {
 			let fields = attributes(data === undefined ? {} : data[i], spec)
@@ -419,8 +413,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		let condition = filter === undefined ? undefined : bindFilter(filter)
 		let target = snapshotVector(queryVector)
 
-		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
+		let { spec, rows } = await this.#readers.get(indexName, signal)
 
 		let hits = await rows.knn(
 			{
@@ -480,8 +473,9 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		let packed = update.vector === undefined ? undefined : snapshotVector(update.vector)
 		let data = structuredClone(update.metadata)
 
-		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
+		using index = await this.#tables.open(indexName, signal)
+		let { spec, rows } = index
+
 		let fields = data === undefined ? undefined : attributes(data, spec)
 
 		if (packed) {
@@ -518,9 +512,9 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 
 		if (ids !== undefined) {
 			let keys = Array.from(ids, validId)
-			let spec = await this.#tables.read(indexName, signal)
-			await using rows = open(this.#handle.client, this.tableName(indexName), spec)
-			await rows.delete(keys, signal)
+			using index = await this.#tables.open(indexName, signal)
+
+			await index.rows.delete(keys, signal)
 			return
 		}
 
@@ -532,8 +526,8 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 
 		let bind = bindFilter(filter, 'delete')
 		let maxRows = this.#groupLimit()
-		let spec = await this.#tables.read(indexName, signal)
-		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
+		using index = await this.#tables.open(indexName, signal)
+		let { spec, rows } = index
 
 		await rows.deleteWhere({ filter: bind(spec.metadataFields), maxRows }, signal)
 	}
@@ -546,12 +540,13 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 		let completed = 0
 
 		try {
-			let spec = await this.#tables.read(indexName, signal)
+			using index = await this.#tables.open(indexName, signal)
+			let { spec, rows } = index
+
 			if (cleanup.dimension !== spec.dimension) {
 				throw new Error('Memory index name does not match the stored dimension')
 			}
 
-			await using rows = open(this.#handle.client, this.tableName(indexName), spec)
 			let filter = cleanup.bind(spec.metadataFields)
 			let limit = 256
 

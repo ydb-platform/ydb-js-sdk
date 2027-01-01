@@ -15,7 +15,7 @@ import { Json, PrimitiveType } from '@ydbjs/value/primitive'
 import { typeToString } from '@ydbjs/value/print'
 
 import { type Schema, metric, vectorType } from './schema.js'
-import { checkColumn, checkPrimaryKey, checkVectors } from './storage.js'
+import { type TableLayout, checkColumn, checkPrimaryKey, checkVectors } from './storage.js'
 import type { Index, VectorField } from './types.js'
 
 type IndexDescription = {
@@ -278,6 +278,16 @@ function requireValues(rows: unknown[][], column: number, name: string) {
 		// decodePart wraps a present JSON null to distinguish it from SQL NULL.
 		if (value instanceof Json) row[column] = null
 	}
+}
+
+export function validateLayout(
+	layout: TableLayout,
+	table: DescribeTableResult,
+	generation: number,
+	indexes?: Iterable<string>
+) {
+	let verified = validateDescription(layout.schema, table, indexes)
+	layout.remember(verified, table, generation, true)
 }
 
 export function validateDescription(

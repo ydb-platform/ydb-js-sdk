@@ -16,6 +16,7 @@ import { Float32Vector } from '@ydbjs/value/vector'
 import { expect, test, vi } from 'vitest'
 
 import { startClientServer } from '../../query/src/client.fixtures.ts'
+import { inspectTable } from './interop.js'
 import { Schema } from './schema.js'
 import { TableLayout } from './storage.js'
 import { mockTables } from './table.fixtures.ts'
@@ -314,4 +315,34 @@ test('an in-flight description cannot repopulate an invalidated layout', async (
 	// The next lookup sees the replacement table with a Utf8 key.
 	await expect(layout.checkKey(signal)).rejects.toThrow(/id.*Uint64/)
 	expect(describe).toHaveBeenCalledTimes(2)
+})
+
+test('an inspected layout only opens its original table and validates the physical columns', async ({
+	signal,
+}) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
+	let tables = mockTables(server)
+	let describe = vi.spyOn(tables, 'get').mockReturnValue(description())
+	let snapshot = await inspectTable(client, 'articles', signal)
+
+	let definition = {
+		table: 'articles',
+		primaryKey: ['id'],
+		fields: {
+			id: new Uint64Type(),
+			language: new Utf8Type(),
+			body: new Utf8Type(),
+			embedding: { vector: Float32Vector, dimensions: 3 },
+		},
+	} as const
+
+	expect(() => snapshot.open({ ...definition, table: 'other' })).toThrow(/inspected table/)
+	expect(() =>
+		snapshot.open({ ...definition, fields: { ...definition.fields, body: new Uint64Type() } })
+	).toThrow(/body.*Uint64/)
+
+	await using rows = snapshot.open(definition)
+	expect(await rows.validateVectors(signal)).toBe(true)
+	expect(describe).toHaveBeenCalledTimes(1)
 })

@@ -339,6 +339,8 @@ await docs.upsert([article], signal)
 ```
 
 One `upsert` writes one atomic batch. The alpha accepts at most 4,096 rows and budgets 8 MiB per batch, counting UTF-8 text, packed bytes and 16 bytes per field. Server limits still apply.
+Adapters that derive a collection from table attributes can call `inspectTable(client, table, signal)` from `@ydbjs/search/interop`. Read `snapshot.attributes`, then use `snapshot.open(definition)` for that same table. The returned collection borrows the client and validates the declaration against the same snapshot. Discard the snapshot after opening the collection and repeat the inspection after schema changes.
+
 Adapters can import `fieldBytes`, `float32VectorBytes`, `maxBatchBytes`, `maxBatchRows` and `maxVectorDimensions` from `@ydbjs/search/interop` to plan batches before requesting embeddings.
 Count each column once. Pass serialized JSON as a string and use `float32VectorBytes(dimensions)` for a pending Float32 embedding. Both functions include field overhead.
 `import` pulls a sync or async iterable once, committing batches sequentially. IDs must be unique within each batch.

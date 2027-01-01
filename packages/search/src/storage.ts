@@ -25,7 +25,7 @@ function tablePath(client: QueryClient, table: string) {
 
 export function describeTable(
 	client: QueryClient,
-	schema: Schema,
+	schema: Pick<Schema, 'table'>,
 	signal: AbortSignal,
 	tx?: Transaction
 ) {
