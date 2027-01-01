@@ -5,12 +5,16 @@ on:
     paths:
       - 'packages/search/**'
       - 'examples/search/**'
+      - 'third-parties/langchain/**'
+      - 'examples/langchain/**'
       - '.github/workflows/search.yml'
   push:
     branches: [main]
     paths:
       - 'packages/search/**'
       - 'examples/search/**'
+      - 'third-parties/langchain/**'
+      - 'examples/langchain/**'
       - '.github/workflows/search.yml'
   workflow_dispatch:
 
@@ -45,6 +49,8 @@ jobs:
       - name: Show YDB source revision
         run: docker inspect --format 'YDB revision {{ index .Config.Labels "ydb.revision" }}' "${{ job.services.ydb.id }}"
       - uses: ./.github/actions/setup
-      - run: npm run build -- --filter=@ydbjs/examples-search... --concurrency=2
+      - run: npm run build -- --filter=@ydbjs/examples-search... --filter=@ydbjs/examples-langchain... --concurrency=2
       - run: npm run test:integration --workspace=@ydbjs/search
       - run: npm run start --workspace=examples/search
+      - run: npm test -- --project int --maxWorkers=1 --no-passWithNoTests third-parties/langchain/tests/retriever.int.test.ts
+      - run: npm run retrieval --workspace=examples/langchain

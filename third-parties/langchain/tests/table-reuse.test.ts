@@ -4,7 +4,7 @@ import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
 import { expect, inject, test } from 'vitest'
 
-import { YDBVectorStore } from '../src/index.ts'
+import { YDBRetriever, YDBVectorStore } from '../src/index.ts'
 
 test.for(['before first use', 'after first use'] as const)(
 	'preserves a row inserted by another store after explicit drop %s',
@@ -13,7 +13,7 @@ test.for(['before first use', 'after first use'] as const)(
 		await driver.ready(signal)
 		let table = 'langchain_reuse_' + randomUUID().replaceAll('-', '')
 		let embed = new FakeEmbeddings()
-		await using first = new YDBVectorStore(embed, { driver, table, dropExistingTable: true })
+		await using first = new YDBVectorStore(embed, { driver, table })
 		await using other = new YDBVectorStore(embed, { driver, table })
 		await using inspect = query(driver)
 		let name = inspect.identifier(table)
@@ -33,7 +33,42 @@ test.for(['before first use', 'after first use'] as const)(
 	}
 )
 
-test('preserves rows rebuilt after the initial DROP succeeds and CREATE fails', async ({
+test('delete rechecks the mapped key after dropping and reopening a table', async ({ signal }) => {
+	using driver = new Driver(inject('connectionString'))
+	await using sql = query(driver)
+
+	let table = 'lc_key_' + randomUUID().replaceAll('-', '')
+	let name = sql.identifier(table)
+	await using store = new YDBVectorStore(new FakeEmbeddings(), {
+		sql,
+		table,
+		columnMap: { id: 'documentId' },
+	})
+
+	try {
+		let doc = { id: '42', pageContent: 'example', metadata: {} }
+		await store.addVectors([[1, 0]], [doc], { signal })
+		await store.delete({ ids: ['42'], signal })
+		await store.drop({ signal })
+
+		await sql`CREATE TABLE ${name} (
+			tenant Utf8 NOT NULL,
+			documentId Utf8 NOT NULL,
+			PRIMARY KEY (tenant, documentId)
+		)`.signal(signal)
+		await sql`UPSERT INTO ${name} (tenant, documentId)
+			VALUES ('A', '42'), ('B', '42')`.signal(signal)
+
+		await expect(store.delete({ ids: ['42'], signal })).rejects.toThrow(/primary key/i)
+
+		let [rows] = await sql`SELECT tenant FROM ${name} ORDER BY tenant`.signal(signal)
+		expect(rows).toEqual([{ tenant: 'A' }, { tenant: 'B' }])
+	} finally {
+		await sql`DROP TABLE IF EXISTS ${name}`.signal(AbortSignal.timeout(15_000))
+	}
+})
+
+test('a failed CREATE after an explicit drop does not remove another writer’s table', async ({
 	signal,
 }) => {
 	using worker = new Driver(inject('connectionString'))
@@ -46,26 +81,26 @@ test('preserves rows rebuilt after the initial DROP succeeds and CREATE fails', 
 	await using first = new YDBVectorStore(embed, {
 		driver: worker,
 		table,
-		dropExistingTable: true,
 	})
 	await using other = new YDBVectorStore(embed, { driver: observer, table })
 	let failure = new Error('schema creation unavailable')
-	let executeCalls = 0
+	let creates = 0
 	let createClient = worker.createClient.bind(worker)
 	worker.createClient = (service, ...target) =>
 		new Proxy(createClient(service, ...target), {
 			get(rpc, key) {
 				let method = Reflect.get(rpc, key)
-				if (key !== 'executeQuery') return method
+				if (key !== 'createTable') return method
 				return (...args: unknown[]) => {
-					// The DROP reached YDB. Fail the next ExecuteQuery (CREATE) before dispatch.
-					if (++executeCalls === 2) throw failure
+					// Make only the first provisioning attempt fail before dispatch.
+					if (++creates === 1) throw failure
 					return Reflect.apply(method, rpc, args)
 				}
 			},
 		})
 	try {
 		await inspect`CREATE TABLE ${name} (id Utf8, PRIMARY KEY (id))`.signal(signal)
+		await first.drop({ signal })
 		let doc = (id: string) => ({ id, pageContent: id, metadata: {} })
 		await expect(first.addVectors([[1, 0]], [doc('first')])).rejects.toBe(failure)
 		await other.addVectors([[1, 0]], [doc('witness')])
@@ -75,5 +110,78 @@ test('preserves rows rebuilt after the initial DROP succeeds and CREATE fails', 
 		])
 	} finally {
 		await inspect`DROP TABLE IF EXISTS ${name}`.signal(AbortSignal.timeout(5_000))
+	}
+})
+
+test('separate stores and retrievers check the persisted dimension and model before using an existing table', async ({
+	signal,
+}) => {
+	using driver = new Driver(inject('connectionString'))
+	await using sql = query(driver)
+	let table = 'lc_model_' + randomUUID().replaceAll('-', '')
+	let embeddings = {
+		embedDocuments: async () => [[1, 0]],
+		embedQuery: async () => [1, 0],
+	}
+	let base = { sql, table, embeddingModel: 'model-v1' }
+	await using first = new YDBVectorStore(embeddings, base)
+
+	try {
+		await first.addDocuments([{ id: 'ok', pageContent: 'valid', metadata: {} }], { signal })
+
+		await using other = new YDBVectorStore(embeddings, { ...base, embeddingModel: 'model-v2' })
+		let doc = { id: 'bad', pageContent: 'invalid', metadata: {} }
+		await expect(other.addVectors([[1, 0]], [doc], { signal })).rejects.toThrow(/model/i)
+
+		await using reopened = YDBVectorStore.fromExistingTable(embeddings, base)
+		await expect(reopened.addVectors([[1, 0, 0]], [doc], { signal })).rejects.toThrow(
+			/dimension/i
+		)
+		await expect(reopened.similaritySearchVectorWithScore([0, 1, 0], 1)).rejects.toThrow(
+			/dimension/i
+		)
+
+		let results = await reopened.similaritySearch('test', 2)
+		expect(results.map((hit) => hit.id)).toEqual(['ok'])
+
+		await using reader = new YDBRetriever({
+			...base,
+			mode: 'knn',
+			embeddings,
+			embeddingModel: 'model-v2',
+		})
+		await expect(reader.invoke('test', { signal })).rejects.toThrow(/model/i)
+		expect(await sql`SELECT id FROM ${sql.identifier(table)}`.signal(signal)).toEqual([
+			[{ id: 'ok' }],
+		])
+
+		await first.drop({ signal })
+		await first.addVectors([[1, 0, 0]], [doc], { signal })
+		expect((await first.similaritySearchVectorWithScore([1, 0, 0], 1))[0]?.[0].id).toBe('bad')
+	} finally {
+		await first.drop({ signal: AbortSignal.timeout(15_000) })
+	}
+})
+
+test('a write queued during drop uses the new table and keeps its input snapshot', async ({
+	signal,
+}) => {
+	using driver = new Driver(inject('connectionString'))
+	let table = 'lc_drop_' + randomUUID().replaceAll('-', '')
+	await using store = new YDBVectorStore(new FakeEmbeddings(), { driver, table })
+	let document = { id: 'one', pageContent: 'test', metadata: { source: 'manual' } }
+
+	try {
+		await store.addVectors([[1, 0]], [document], { signal })
+
+		let dropping = store.drop({ signal })
+		let writing = store.addVectors([[1, 0, 0]], [document], { signal })
+		document.metadata.source = 'changed'
+		await Promise.all([dropping, writing])
+
+		let [match] = await store.similaritySearchVectorWithScore([1, 0, 0], 1)
+		expect(match?.[0].metadata).toEqual({ source: 'manual' })
+	} finally {
+		await store.drop({ signal: AbortSignal.timeout(15_000) })
 	}
 })
