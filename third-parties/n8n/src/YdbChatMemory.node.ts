@@ -21,8 +21,10 @@ import type {
 import { connect, linkOperation, operationTimeoutMs, ydbMethods, ydbNode } from './connection.js'
 
 function key(value: unknown, label: string) {
-	if (typeof value !== 'string' || !value.trim())
+	if (typeof value !== 'string' || !value.trim()) {
 		throw new TypeError(`Specify a non-empty ${label}.`)
+	}
+
 	return value
 }
 
@@ -30,11 +32,13 @@ function count(value: unknown, min: number, max: number, label: string) {
 	if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
 		throw new RangeError(`${label} must be an integer from ${min} to ${max}.`)
 	}
+
 	return value
 }
 
 function readMessage(content: string): BaseMessage {
 	let message = JSON.parse(content) as StoredMessage
+
 	// Legacy role/content records have no visibility metadata. They cannot safely be shown in chat.
 	if (
 		!message?.data ||
@@ -45,6 +49,7 @@ function readMessage(content: string): BaseMessage {
 			'Unsupported chat history format. Use a new table or migrate stored messages with their visibility settings.'
 		)
 	}
+
 	return mapStoredMessageToChatMessage(message)
 }
 
@@ -57,6 +62,7 @@ class YdbMemory extends BaseMemory {
 
 	constructor(history: BaseListChatMessageHistory) {
 		super()
+
 		this.chatHistory = history
 	}
 
@@ -91,6 +97,7 @@ export class YdbChatMemory implements INodeType {
 		inputs: [],
 		outputs: ['ai_memory'],
 		outputNames: ['Memory'],
+
 		properties: [
 			{
 				displayName: 'Session ID',
@@ -113,6 +120,7 @@ export class YdbChatMemory implements INodeType {
 				required: true,
 				default: 'default',
 			},
+
 			{
 				displayName: 'Table',
 				name: 'table',
@@ -127,6 +135,7 @@ export class YdbChatMemory implements INodeType {
 				type: 'boolean',
 				default: true,
 			},
+
 			{
 				displayName: 'Context Window Length',
 				name: 'windowSize',
@@ -145,6 +154,7 @@ export class YdbChatMemory implements INodeType {
 			},
 		],
 	}
+
 	methods = ydbMethods
 
 	async supplyData(this: ISupplyDataFunctions, index: number): Promise<SupplyData> {
@@ -154,6 +164,7 @@ export class YdbChatMemory implements INodeType {
 			tenant: key(this.getNodeParameter('tenant', index), 'tenant'),
 			session: key(this.getNodeParameter('sessionId', index), 'session ID'),
 		}
+
 		let windowSize = count(
 			this.getNodeParameter('windowSize', index),
 			1,
@@ -161,9 +172,11 @@ export class YdbChatMemory implements INodeType {
 			'Context window length'
 		)
 		let ttl = count(this.getNodeParameter('ttl', index), 0, 2147483647, 'Retention')
+
 		using startup = linkOperation(this)
 		let driver = await connect(this, startup.signal)
 		let client: QueryClient | undefined
+
 		async function closeFunction() {
 			try {
 				await client?.close()
@@ -171,9 +184,11 @@ export class YdbChatMemory implements INodeType {
 				driver.close()
 			}
 		}
+
 		try {
 			let db = new QueryClient(driver)
 			client = db
+
 			if (this.getNodeParameter('createTable', index)) {
 				await db.retrySession({ signal: startup.signal }, (session) =>
 					session.execute(
@@ -185,9 +200,11 @@ export class YdbChatMemory implements INodeType {
 					)
 				)
 			}
+
 			let filter = 'application = $application AND tenant = $tenant AND session_id = $session'
 			let visible = filter + ' AND (expires_at IS NULL OR expires_at > CurrentUtcTimestamp())'
 			let options = { signal: this.getExecutionCancelSignal(), timeout: operationTimeoutMs }
+
 			class History extends BaseListChatMessageHistory {
 				lc_namespace = ['ydb', 'chat_history']
 
@@ -198,6 +215,7 @@ export class YdbChatMemory implements INodeType {
 							{ ...scope, limit: 2 * windowSize }
 						)
 					)
+
 					return result.resultSets[0].rows
 						.reverse()
 						.map((row) => readMessage(row.content))
@@ -208,10 +226,14 @@ export class YdbChatMemory implements INodeType {
 				}
 
 				override async addMessages(messages: BaseMessage[]) {
-					if (!messages.length) return
+					if (!messages.length) {
+						return
+					}
+
 					let contents = messages.map(
 						(message) => new Text(JSON.stringify(message.toDict()))
 					)
+
 					// Reserve consecutive positions and write the entire turn in one serializable transaction.
 					await db.retryTransaction(options, async (tx) => {
 						let last = await tx.execute<[{ position: bigint }]>(
@@ -219,6 +241,7 @@ export class YdbChatMemory implements INodeType {
 							scope
 						)
 						let start = last.resultSets[0].rows[0]?.position ?? 0n
+
 						let rows = new List(
 							...contents.map(
 								(content, i) =>
@@ -228,6 +251,7 @@ export class YdbChatMemory implements INodeType {
 									})
 							)
 						)
+
 						await tx.execute(
 							`INSERT INTO ${table} (application,tenant,session_id,position,content,expires_at)
 							 SELECT $application,$tenant,$session,position,content,
@@ -245,18 +269,22 @@ export class YdbChatMemory implements INodeType {
 							`SELECT position FROM ${table} WHERE ${visible} LIMIT 1 OFFSET $window`,
 							{ ...scope, window: windowSize * 2 }
 						)
+
 						if (result.resultSets[0]?.rows.length) {
 							throw new Error(
 								'History exceeds the context window. Increase it before clearing history with Chat Memory Manager.'
 							)
 						}
+
 						await tx.execute(`DELETE FROM ${table} WHERE ${filter}`, scope)
 					})
 				}
 			}
+
 			return { response: new YdbMemory(new History()), closeFunction }
 		} catch (error) {
 			await closeFunction()
+
 			throw error
 		}
 	}

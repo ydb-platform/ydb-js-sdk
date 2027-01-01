@@ -27,6 +27,7 @@ let buildOptions = { show: { mode: ['index'] } }
 
 export class YdbDocumentStore implements INodeType {
 	methods = ydbMethods
+
 	description: INodeTypeDescription = {
 		...ydbNode,
 		name: 'ydbDocumentStore',
@@ -136,41 +137,56 @@ export class YdbDocumentStore implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		let mode = this.getNodeParameter('mode', 0)
 		let table = stringField(this, 'table')
+
 		using linked = linkOperation(this)
 		let { signal } = linked
+
 		using driver = await connect(this, signal)
 		await using client = new QueryClient(driver)
+
 		if (mode === 'index') {
 			await using store = new DocumentStore(client, {
 				table,
 				embedding: await embeddingModel(this),
 			})
+
 			await store.createVectorIndex(signal)
+
 			return [[{ json: { table }, pairedItem: { item: 0 } }]]
 		}
+
 		let semantic =
 			(mode === 'create' || mode === 'upsert') &&
 			this.getNodeParameter('useEmbeddings', 0, false)
+
 		await using store = new DocumentStore(client, {
 			table,
 			...(semantic ? { embedding: await embeddingModel(this) } : {}),
 		})
+
 		if (mode === 'create') {
 			await store.create(signal)
+
 			return [[{ json: { table }, pairedItem: { item: 0 } }]]
 		}
 
 		let output: INodeExecutionData[] = []
+
 		// Repeated IDs in a batch must see earlier writes in input order.
 		/* oxlint-disable no-await-in-loop */
 		for (let i = 0; i < this.getInputData().length; i++) {
 			let id = stringField(this, 'id', i)
 			let pairedItem = { item: i }
+
 			if (mode === 'get') {
 				let doc = await store.get(id, signal)
-				if (doc) output.push({ json: { ...doc }, pairedItem })
+
+				if (doc) {
+					output.push({ json: { ...doc }, pairedItem })
+				}
 			} else if (mode === 'context') {
 				let version = stringField(this, 'version', i)
+
 				let chunks = await store.getChunks(
 					{
 						id,
@@ -181,28 +197,38 @@ export class YdbDocumentStore implements INodeType {
 					},
 					signal
 				)
+
 				output.push({ json: { id, version, chunks }, pairedItem })
 			} else if (mode === 'delete') {
 				let deleted = await store.delete(id, signal)
+
 				output.push({ json: { id, deleted }, pairedItem })
 			} else if (mode === 'upsert') {
 				let expectedVersion = this.getNodeParameter('expectedVersion', i, '')
-				if (typeof expectedVersion !== 'string')
+
+				if (typeof expectedVersion !== 'string') {
 					throw new TypeError('Expected Version must be a string.')
+				}
+
 				let metadata = objectField(this, 'metadata', i) as Record<string, JsonData>
 				let content =
 					this.getNodeParameter('content', i) === 'chunks'
 						? { chunks: jsonField(this, 'chunks', i) as string[] }
 						: { text: stringField(this, 'text', i) }
 				let doc = { id, ...content, metadata }
+
 				let written = await store.add(
 					expectedVersion ? { ...doc, expectedVersion } : doc,
 					signal
 				)
+
 				output.push({ json: { id, ...written }, pairedItem })
-			} else throw new Error('Unsupported document operation.')
+			} else {
+				throw new Error('Unsupported document operation.')
+			}
 		}
 		/* oxlint-enable no-await-in-loop */
+
 		return [output]
 	}
 }
