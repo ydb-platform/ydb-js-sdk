@@ -5,6 +5,7 @@ import { expect, test } from 'vitest'
 import { text, timestamp, uint64, ydbTable } from './core.ts'
 import { compile } from './dialect.ts'
 import { relationalSQL } from './relations-query.ts'
+import { $with, select } from './select.ts'
 
 let users = ydbTable('users', { id: uint64().primaryKey(), name: text('full_name') })
 let posts = ydbTable('posts', { id: uint64().primaryKey(), authorId: uint64('author_id') })
@@ -93,4 +94,12 @@ test('extras cannot hide selected fields or relations', () => {
 	)
 	expect(() => read({ extras: { invalid: false } })).toThrow(/extras/u)
 	expect(() => read({ columns: {}, extras: { skipped: () => undefined } })).toThrow(/No fields/u)
+})
+
+test('relational SQL cannot refer to an unbound CTE through a raw predicate', () => {
+	let named = $with('users').as(select({ all: async () => [] }).from(posts))
+	let where = { RAW: sql`${users.id} IN (SELECT id FROM ${named})` }
+	expect(() => relationalSQL(relations, relations.users, { where }, false)).toThrow(
+		/Missing with/u
+	)
 })
