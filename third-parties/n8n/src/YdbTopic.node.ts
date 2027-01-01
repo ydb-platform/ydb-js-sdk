@@ -16,12 +16,17 @@ function metadata(value: unknown): Record<string, Uint8Array> {
 			throw new TypeError('Metadata must be a JSON object')
 		}
 	}
+
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		throw new TypeError('Metadata must be a JSON object')
 	}
+
 	return Object.fromEntries(
 		Object.entries(value).map(([key, text]) => {
-			if (typeof text !== 'string') throw new TypeError('Metadata values must be strings')
+			if (typeof text !== 'string') {
+				throw new TypeError('Metadata values must be strings')
+			}
+
 			return [key, Buffer.from(text)]
 		})
 	)
@@ -31,15 +36,10 @@ function routing(ctx: IExecuteFunctions) {
 	switch (ctx.getNodeParameter('routing', 0)) {
 		case 'auto':
 			return {}
-		case 'group': {
-			let messageGroupId = ctx.getNodeParameter('group', 0)
-			if (typeof messageGroupId !== 'string' || !messageGroupId) {
-				throw new TypeError('Specify a message group')
-			}
-			return { messageGroupId }
-		}
+
 		case 'partition': {
 			let partition = ctx.getNodeParameter('partition', 0)
+
 			if (
 				typeof partition !== 'number' ||
 				!Number.isSafeInteger(partition) ||
@@ -47,8 +47,10 @@ function routing(ctx: IExecuteFunctions) {
 			) {
 				throw new TypeError('Partition must be a non-negative integer')
 			}
+
 			return { partitionId: BigInt(partition) }
 		}
+
 		default:
 			throw new TypeError('Select a routing mode')
 	}
@@ -56,6 +58,7 @@ function routing(ctx: IExecuteFunctions) {
 
 export class YdbTopic implements INodeType {
 	methods = ydbMethods
+
 	description: INodeTypeDescription = {
 		...ydbNode,
 		name: 'ydbTopic',
@@ -107,18 +110,8 @@ export class YdbTopic implements INodeType {
 				noDataExpression: true,
 				options: [
 					{ name: 'Automatic', value: 'auto' },
-					{ name: 'Message Group', value: 'group' },
 					{ name: 'Partition', value: 'partition' },
 				],
-			},
-			{
-				displayName: 'Message Group',
-				name: 'group',
-				type: 'string',
-				required: true,
-				default: '',
-				noDataExpression: true,
-				displayOptions: { show: { routing: ['group'] } },
 			},
 			{
 				displayName: 'Partition ID',
@@ -134,47 +127,76 @@ export class YdbTopic implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		let items = this.getInputData()
-		if (items.length === 0) return [[]]
+
+		if (items.length === 0) {
+			return [[]]
+		}
+
 		let topic = this.getNodeParameter('topic', 0)
 		let format = this.getNodeParameter('format', 0)
-		if (typeof topic !== 'string' || !topic.trim()) throw new TypeError('Specify a topic path')
-		if (format !== 'json' && format !== 'text') throw new TypeError('Select a payload format')
+
+		if (typeof topic !== 'string' || !topic.trim()) {
+			throw new TypeError('Specify a topic path')
+		}
+
+		if (format !== 'json' && format !== 'text') {
+			throw new TypeError('Select a payload format')
+		}
+
 		let route = routing(this)
+
 		using linked = linkOperation(this)
 		let { signal } = linked
+
 		using driver = await connect(this, signal)
 		using writer = createTopicWriter(driver, { topic, ...route })
+
 		let confirmed = 0
 		let bytes = 0
+
 		try {
 			for (let [index, item] of items.entries()) {
 				signal.throwIfAborted()
+
 				let text =
 					format === 'json'
 						? JSON.stringify(item.json)
 						: this.getNodeParameter('text', index)
-				if (typeof text !== 'string') throw new TypeError('Text must be a string')
+
+				if (typeof text !== 'string') {
+					throw new TypeError('Text must be a string')
+				}
+
 				let payload = Buffer.from(text)
+
 				writer.write(payload, {
 					metadataItems: metadata(this.getNodeParameter('metadata', index)),
 				})
+
 				bytes += payload.byteLength
+
 				if (index + 1 - confirmed >= 100 || bytes >= 8 * 1024 * 1024) {
 					// Drain each batch before admitting more messages to the writer.
 					// oxlint-disable-next-line no-await-in-loop
 					await writer.flush(signal)
+
 					confirmed = index + 1
 					bytes = 0
 				}
 			}
+
 			await writer.close(signal)
 		} catch (cause) {
-			if (signal.aborted) throw signal.reason
+			if (signal.aborted) {
+				throw signal.reason
+			}
+
 			throw new Error(
 				`YDB Topic publish failed after ${confirmed} confirmed items. Later items may have been written.`,
 				{ cause }
 			)
 		}
+
 		return [
 			items.map((_, item) => ({ json: { topic, acknowledged: true }, pairedItem: { item } })),
 		]

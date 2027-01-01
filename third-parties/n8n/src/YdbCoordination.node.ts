@@ -21,21 +21,28 @@ async function acquire(
 			? await session.mutex(key).tryLock(signal)
 			: await session.semaphore(key).tryAcquire({}, signal)
 	}
+
 	let timeout = AbortSignal.timeout(waitMs)
 	using wait = linkSignals(signal, timeout)
+
 	try {
 		return mutex
 			? await session.mutex(key).lock(wait.signal)
 			: await session.semaphore(key).acquire({}, wait.signal)
 	} catch (error) {
 		signal.throwIfAborted()
-		if (timeout.aborted && error === timeout.reason) return null
+
+		if (timeout.aborted && error === timeout.reason) {
+			return null
+		}
+
 		throw error
 	}
 }
 
 export class YdbCoordination implements INodeType {
 	methods = ydbMethods
+
 	description: INodeTypeDescription = {
 		...ydbNode,
 		name: 'ydbCoordination',
@@ -108,42 +115,65 @@ export class YdbCoordination implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		let items = this.getInputData()
-		if (!items.length) return [[], []]
+
+		if (!items.length) {
+			return [[], []]
+		}
+
 		let path = this.getNodeParameter('path', 0)
 		let key = this.getNodeParameter('key', 0)
 		let resource = this.getNodeParameter('resource', 0)
 		let waitMs = this.getNodeParameter('waitMs', 0)
 		let id = this.getNodeParameter('workflowId', 0)
-		if (typeof path !== 'string' || !path.trim())
+
+		if (typeof path !== 'string' || !path.trim()) {
 			throw new TypeError('Specify a coordination node path')
-		if (typeof key !== 'string' || !key.trim()) throw new TypeError('Specify a resource key')
-		if (resource !== 'mutex' && resource !== 'semaphore')
+		}
+
+		if (typeof key !== 'string' || !key.trim()) {
+			throw new TypeError('Specify a resource key')
+		}
+
+		if (resource !== 'mutex' && resource !== 'semaphore') {
 			throw new TypeError('Select a mutex or semaphore')
+		}
+
 		if (
 			typeof waitMs !== 'number' ||
 			!Number.isInteger(waitMs) ||
 			waitMs < 0 ||
 			waitMs > 300000
-		)
+		) {
 			throw new RangeError('Maximum wait must be between 0 and 300000 ms')
+		}
+
 		let workflowId = this.getWorkflow().id
-		if (typeof id !== 'string' || !id.trim() || id === workflowId)
+
+		if (typeof id !== 'string' || !id.trim() || id === workflowId) {
 			throw new TypeError('Specify a different workflow ID')
+		}
+
 		if (items.some((_, index) => index > 0 && this.getNodeParameter('key', index) !== key)) {
 			throw new Error('Group items by key before using YDB Coordination')
 		}
 
 		using startup = linkOperation(this)
 		using driver = await connect(this, startup.signal)
+
 		// Aborting the session transport would leave a queued request alive until session expiry.
 		using session = new CoordinationSession(driver, { path })
 		using operation = linkSignals(session.signal, this.getExecutionCancelSignal())
+
 		try {
 			await session.waitReady(startup.signal)
+
 			let lease = await acquire(session, key, resource === 'mutex', waitMs, operation.signal)
 			operation.signal.throwIfAborted()
-			if (!lease)
+
+			if (!lease) {
 				return [[], items.map((item, index) => ({ ...item, pairedItem: { item: index } }))]
+			}
+
 			try {
 				let child = await abortable(
 					session.signal,
@@ -159,17 +189,24 @@ export class YdbCoordination implements INodeType {
 						}),
 					})
 				)
+
 				operation.signal.throwIfAborted()
-				if (child.waitTill)
+
+				if (child.waitTill) {
 					throw new Error(
 						'The sub-workflow suspended. Its continuation cannot retain the YDB lease.'
 					)
+				}
+
 				// A child can reorder, combine or split the inputs. Pair the run with its batch once.
 				let outputs = child.data.map((branch) => branch?.map((item) => item.json) ?? [])
 				let pairedItem = items.map((_, item) => ({ item }))
+
 				return [[{ json: { executionId: child.executionId, outputs }, pairedItem }], []]
 			} finally {
-				if (!session.signal.aborted) await lease.release(AbortSignal.timeout(5_000))
+				if (!session.signal.aborted) {
+					await lease.release(AbortSignal.timeout(5_000))
+				}
 			}
 		} finally {
 			await session.close(AbortSignal.timeout(5_000))

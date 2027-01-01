@@ -14,67 +14,97 @@ export function object(value: unknown, label: string): IDataObject {
 			throw new TypeError(`${label} must contain valid JSON.`)
 		}
 	}
+
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		throw new TypeError(`${label} must be a JSON object.`)
 	}
+
 	return value as IDataObject
 }
 
 export function columnType(wire: WireType | undefined): string {
 	let type = wire?.type
+
 	switch (type?.case) {
 		case 'optionalType':
 			return columnType(type.value.item) + '?'
+
 		case 'typeId':
 			return typeToString(new p.PrimitiveType(type.value))
+
 		case 'decimalType':
 			return typeToString(new DecimalType(type.value.precision, type.value.scale))
+
 		default:
 			return type?.case ?? 'unknown'
 	}
 }
 
 function text(input: unknown): string {
-	if (typeof input !== 'string') throw new TypeError('Expected a string.')
+	if (typeof input !== 'string') {
+		throw new TypeError('Expected a string.')
+	}
+
 	return input
 }
 
 function number(input: unknown, integer = false): number {
-	if (integer && typeof input === 'string' && !/^-?\d+$/.test(input))
+	if (integer && typeof input === 'string' && !/^-?\d+$/.test(input)) {
 		throw new TypeError('Expected an integer.')
+	}
+
 	if (typeof input === 'string' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(input)) {
 		input = Number(input)
 	}
-	if (typeof input !== 'number' || !Number.isFinite(input))
+
+	if (typeof input !== 'number' || !Number.isFinite(input)) {
 		throw new TypeError('Expected a finite number.')
+	}
+
 	return input
 }
 
 function integer64(input: unknown) {
-	if (typeof input === 'number' && Number.isSafeInteger(input)) return BigInt(input)
-	if (typeof input === 'string' && /^-?\d{1,20}$/.test(input)) return BigInt(input)
+	if (typeof input === 'number' && Number.isSafeInteger(input)) {
+		return BigInt(input)
+	}
+
+	if (typeof input === 'string' && /^-?\d{1,20}$/.test(input)) {
+		return BigInt(input)
+	}
+
 	throw new TypeError('Use a decimal string for a 64-bit integer.')
 }
 
 function date(input: unknown) {
 	let day = text(input)
+
 	if (!/^(?:[+-]\d{6}|\d{4})-\d{2}-\d{2}$/.test(day)) {
 		throw new TypeError('Expected an ISO calendar date without a time.')
 	}
+
 	return Temporal.PlainDate.from(day, { overflow: 'reject' })
 }
 
 function binary(input: unknown) {
 	let bytes = Buffer.from(text(input), 'base64')
-	if (bytes.toString('base64') !== input) throw new TypeError('Expected base64 data.')
+
+	if (bytes.toString('base64') !== input) {
+		throw new TypeError('Expected base64 data.')
+	}
+
 	return bytes
 }
 
 let converters: Record<string, (input: unknown) => Value> = {
 	Bool: (v) => {
-		if (typeof v !== 'boolean') throw new TypeError('Expected a boolean.')
+		if (typeof v !== 'boolean') {
+			throw new TypeError('Expected a boolean.')
+		}
+
 		return new p.Bool(v)
 	},
+
 	Int8: (v) => new p.Int8(number(v, true)),
 	Int16: (v) => new p.Int16(number(v, true)),
 	Int32: (v) => new p.Int32(number(v, true)),
@@ -103,23 +133,38 @@ let converters: Record<string, (input: unknown) => Value> = {
 }
 
 export function bind(type: unknown, input: unknown): Value {
-	if (typeof type !== 'string') throw new TypeError('Expected a YDB type name.')
+	if (typeof type !== 'string') {
+		throw new TypeError('Expected a YDB type name.')
+	}
+
 	let optional = type.endsWith('?')
 	let name = optional ? type.slice(0, -1) : type
 	let decimal = /^Decimal\((\d+),(\d+)\)$/.exec(name)
 	let decimalType = decimal && new DecimalType(Number(decimal[1]), Number(decimal[2]))
-	if (!decimalType && !Object.hasOwn(converters, name))
+
+	if (!decimalType && !Object.hasOwn(converters, name)) {
 		throw new TypeError(`Unsupported YDB input type ${name}.`)
+	}
+
 	if (input === null) {
-		if (!optional) throw new TypeError(`A required ${name} value cannot be null.`)
-		if (decimalType) return new Optional(null, decimalType)
+		if (!optional) {
+			throw new TypeError(`A required ${name} value cannot be null.`)
+		}
+
+		if (decimalType) {
+			return new Optional(null, decimalType)
+		}
+
 		let id =
 			Id[(name === 'JsonDocument' ? 'JSON_DOCUMENT' : name.toUpperCase()) as keyof typeof Id]
+
 		return new Optional(null, new p.PrimitiveType(id))
 	}
+
 	let value: Value = decimalType
 		? new Decimal(text(input), decimalType)
 		: converters[name]!(input)
+
 	return optional ? new Optional<Type>(value) : value
 }
 
@@ -127,13 +172,27 @@ export function rowJson(row: Record<string, unknown>) {
 	return JSON.stringify(row, function (this: Record<string, unknown>, key, value: unknown) {
 		// Buffer.toJSON runs before the replacer. Use the actual field to include binary columns.
 		let original = this[key]
-		if (original instanceof Uint8Array) return Buffer.from(original).toString('base64')
-		if (typeof value === 'bigint') return value.toString()
+
+		if (original instanceof Uint8Array) {
+			return Buffer.from(original).toString('base64')
+		}
+
+		if (typeof value === 'bigint') {
+			return value.toString()
+		}
+
 		if (typeof value === 'number' && !Number.isFinite(value)) {
 			throw new TypeError('A non-finite query result cannot be represented in JSON.')
 		}
-		if (value instanceof Map) return [...value]
-		if (value instanceof Float32Array || value instanceof Int8Array) return Array.from(value)
+
+		if (value instanceof Map) {
+			return [...value]
+		}
+
+		if (value instanceof Float32Array || value instanceof Int8Array) {
+			return Array.from(value)
+		}
+
 		if (
 			value &&
 			typeof value === 'object' &&
@@ -142,6 +201,7 @@ export function rowJson(row: Record<string, unknown>) {
 		) {
 			throw new TypeError('Cast this result to a JSON-compatible type in YQL.')
 		}
+
 		return value
 	})
 }
