@@ -1,19 +1,6 @@
 import { type DriverValueDecoder, type SQL, isNoop, sql } from 'drizzle-orm'
 import { YdbColumn } from './columns.js'
-import { type ProjectedField, decoder } from './sources.js'
-
-function storage(column: YdbColumn) {
-	switch (column.columnType) {
-		case 'SmallSerial':
-			return 'Int16'
-		case 'Serial':
-			return 'Int32'
-		case 'BigSerial':
-			return 'Int64'
-		default:
-			return column.columnType
-	}
-}
+import { type ProjectedField, decoder, sameStorage } from './sources.js'
 
 function compatible(
 	left: DriverValueDecoder<unknown, unknown>,
@@ -26,11 +13,9 @@ function compatible(
 		)
 	}
 	return (
-		storage(left) === storage(right) &&
+		sameStorage(left, right) &&
 		left.dataType === right.dataType &&
-		isNoop(left.mapFromDriverValue) === isNoop(right.mapFromDriverValue) &&
-		left.vector?.type === right.vector?.type &&
-		left.vector?.dimensions === right.vector?.dimensions
+		isNoop(left.mapFromDriverValue) === isNoop(right.mapFromDriverValue)
 	)
 }
 

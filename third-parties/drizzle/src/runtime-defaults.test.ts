@@ -6,6 +6,7 @@ import { insert, update } from './mutations.ts'
 import type { Session } from './session.ts'
 
 let writer = {
+	all: vi.fn<Session['all']>(),
 	run: vi.fn<Session['run']>().mockResolvedValue(undefined),
 	execute: vi.fn<Session['execute']>(),
 }

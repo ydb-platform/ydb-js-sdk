@@ -134,6 +134,27 @@ export function bindCTEs(
 	return result.append(query)
 }
 
+function storage(column: YdbColumn) {
+	switch (column.columnType) {
+		case 'SmallSerial':
+			return 'Int16'
+		case 'Serial':
+			return 'Int32'
+		case 'BigSerial':
+			return 'Int64'
+		default:
+			return column.columnType
+	}
+}
+
+export function sameStorage(left: YdbColumn, right: YdbColumn) {
+	return (
+		storage(left) === storage(right) &&
+		left.vector?.type === right.vector?.type &&
+		left.vector?.dimensions === right.vector?.dimensions
+	)
+}
+
 export interface ProjectedField {
 	key: string
 	name: string

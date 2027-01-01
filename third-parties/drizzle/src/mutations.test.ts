@@ -4,6 +4,7 @@ import { expect, test, vi } from 'vitest'
 
 import { primaryKey, text, uint32, uint64, ydbTable } from './core.ts'
 import { insert, remove, update } from './mutations.ts'
+import { select } from './select.ts'
 import type { Session } from './session.ts'
 
 let users = ydbTable('users', {
@@ -14,6 +15,7 @@ let users = ydbTable('users', {
 })
 let row = { id: 1n, name: "Ann's" }
 let session = {
+	all: vi.fn<Session['all']>(),
 	execute: async () => {
 		throw new Error('Unexpected query execution')
 	},
@@ -189,4 +191,29 @@ test('only an empty record can request a default-only row', () => {
 	expect(() => builder.values([{}, new Map()])).toThrow(/plain object/u)
 	expect(() => builder.values(Object.create({ id: 2 }))).toThrow(/plain object/u)
 	expect(builder.values(Object.create(null)).toSQL()).toEqual(builder.values({}).toSQL())
+})
+
+test('INSERT SELECT validates the projected shape and never runs local defaults', () => {
+	let make = vi.fn(() => 42n)
+	let items = ydbTable('items', {
+		id: uint64().primaryKey(),
+		code: uint64().notNull().$defaultFn(make),
+	})
+	let source = select(session, { id: users.id }).from(users)
+	expect(() => insert(session, items, 'insert').select(source)).toThrow(/client-generated/u)
+	expect(make).not.toHaveBeenCalled()
+	expect(() => insert(session, items, 'upsert').select(source)).toThrow(/explicit value/u)
+	expect(() => insert(session, items, 'replace').select(source)).toThrow(/code/u)
+	expect(() =>
+		insert(session, users, 'insert').select(
+			select(session, { id: users.id, other: users.name }).from(users)
+		)
+	).toThrow(/Unknown target/u)
+	expect(() =>
+		insert(session, users, 'insert').select(
+			select(session, { id: users.name, name: users.name }).from(users)
+		)
+	).toThrow(/storage/u)
+	expect(() => insert(session, users, 'insert').select({})).toThrow(/YDB SELECT/u)
+	expect(session.all).not.toHaveBeenCalled()
 })
