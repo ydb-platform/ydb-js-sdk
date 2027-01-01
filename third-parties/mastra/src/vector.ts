@@ -28,13 +28,13 @@ import { type JsonData, SearchCollection } from '@ydbjs/search'
 import { JsonType, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
-import { bindFilter, bindGroup } from './vector-filter.js'
+import { bindFilter, bindGroup, memoryCleanup } from './vector-filter.js'
 import { type Layout, VectorTables, component, metadataNames } from './vector-table.js'
 
 export type YDBVectorOptions = QueryClientSource & {
 	id: string
 	disableInit?: boolean
-	/** Explicit opt-in for filter-based deletion and source replacement. */
+	/** Opt into atomic application deletes and source replacement. Memory cleanup is paged separately. */
 	maxGroupRows?: number
 }
 
@@ -516,22 +516,58 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 			throw new TypeError('Expected an array of up to 4096 IDs')
 		}
 
-		let keys = ids === undefined ? undefined : Array.from(ids, validId)
-		let condition =
-			keys === undefined
-				? { filter: bindFilter(filter, 'delete'), maxRows: this.#groupLimit() }
-				: undefined
+		if (ids !== undefined) {
+			let keys = Array.from(ids, validId)
+			let spec = await this.#tables.read(indexName, signal)
+			await using rows = open(this.#handle.client, this.tableName(indexName), spec)
+			await rows.delete(keys, signal)
+			return
+		}
 
+		let cleanup = memoryCleanup(indexName, filter)
+		if (cleanup) {
+			await this.#cleanup(indexName, cleanup, signal)
+			return
+		}
+
+		let bind = bindFilter(filter, 'delete')
+		let maxRows = this.#groupLimit()
 		let spec = await this.#tables.read(indexName, signal)
 		await using rows = open(this.#handle.client, this.tableName(indexName), spec)
 
-		if (keys) {
-			await rows.delete(keys, signal)
-		} else if (condition) {
-			await rows.deleteWhere(
-				{ filter: condition.filter(spec.metadataFields), maxRows: condition.maxRows },
-				signal
-			)
+		await rows.deleteWhere({ filter: bind(spec.metadataFields), maxRows }, signal)
+	}
+
+	async #cleanup(
+		indexName: string,
+		cleanup: NonNullable<ReturnType<typeof memoryCleanup>>,
+		signal = AbortSignal.timeout(120_000)
+	) {
+		let completed = 0
+
+		try {
+			let spec = await this.#tables.read(indexName, signal)
+			if (cleanup.dimension !== spec.dimension) {
+				throw new Error('Memory index name does not match the stored dimension')
+			}
+
+			await using rows = open(this.#handle.client, this.tableName(indexName), spec)
+			let filter = cleanup.bind(spec.metadataFields)
+			let limit = 256
+
+			for (;;) {
+				signal.throwIfAborted()
+
+				// Each page commits independently. Deleted keys no longer match the next page.
+				// oxlint-disable-next-line no-await-in-loop
+				let count = await rows.deletePage({ filter, limit }, signal)
+				completed += count
+				if (count < limit) return
+			}
+		} catch (error) {
+			// Memory catches background cleanup failures and can otherwise leave stale vectors silently.
+			this.logger.warn('YDB Memory vector cleanup did not complete', { completed })
+			throw error
 		}
 	}
 }

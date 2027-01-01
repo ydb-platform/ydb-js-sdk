@@ -1,17 +1,20 @@
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
 import { MessageList } from '@mastra/core/agent'
 import { type MastraDBMessage, MockMemory } from '@mastra/core/memory'
 import { SemanticRecall } from '@mastra/core/processors'
 import { RequestContext } from '@mastra/core/request-context'
+import { InMemoryStore } from '@mastra/core/storage'
 import type { MastraEmbeddingModel } from '@mastra/core/vector'
 import { LocalFilesystem, Workspace } from '@mastra/core/workspace'
+import { Memory } from '@mastra/memory'
 import { expect, inject, test } from 'vitest'
 
 import { YDBVector } from '../src/index.ts'
 
 // Expose the two protected hooks used by Mastra's memory and its recall processor.
-class Memory extends MockMemory {
+class TestMemory extends MockMemory {
 	createIndex() {
 		return this.createEmbeddingIndex(2)
 	}
@@ -50,7 +53,7 @@ test('Memory and SemanticRecall share an index and scope the nearest hit before 
 		id: randomUUID(),
 		connectionString: inject('connectionString'),
 	})
-	let memory = new Memory({ vector, embedder })
+	let memory = new TestMemory({ vector, embedder })
 	let { indexName } = await memory.createIndex()
 
 	try {
@@ -124,6 +127,67 @@ test('Memory and SemanticRecall share an index and scope the nearest hit before 
 		await vector.deleteIndex({ indexName, signal: AbortSignal.timeout(15_000) })
 	}
 })
+
+test.for([{}, { maxGroupRows: 64 }])(
+	'Memory deletes whole messages and threads across pages (%j)',
+	async (options, { signal }) => {
+		await using vector = new YDBVector({
+			id: randomUUID(),
+			connectionString: inject('connectionString'),
+			...options,
+		})
+
+		let memory = new Memory({
+			storage: new InMemoryStore(),
+			vector,
+			embedder,
+			options: {
+				lastMessages: 0,
+				semanticRecall: { scope: 'thread', topK: 1, messageRange: 0, maxChunkChars: 8 },
+			},
+		})
+
+		try {
+			await memory.createThread({ threadId: 'current', resourceId: 'user' })
+			await memory.createThread({ threadId: 'other', resourceId: 'user' })
+			let messages = Array.from({ length: 65 }, (_, i) =>
+				message('m-' + i, i === 0 ? 'a'.repeat(8 * 257) : 'row ' + i)
+			)
+			let remaining = message('remaining', 'b'.repeat(8 * 257))
+			let other = { ...message('other', 'keep'), threadId: 'other' }
+
+			await memory.saveMessages({ messages: [...messages, remaining] })
+			await memory.saveMessages({ messages: [other] })
+			await memory.settled()
+
+			let [indexName] = await vector.listIndexes(signal)
+			assert(indexName)
+			let count = async () => (await vector.describeIndex({ indexName, signal })).count
+			let before = await count()
+
+			await memory.deleteMessages(messages.map((entry) => entry.id))
+			await memory.settled()
+
+			let after = await count()
+			expect(before - after).toBe(257 + 64)
+			expect(after).toBe(257 + 1)
+
+			await memory.deleteThread('current')
+			await memory.settled()
+
+			expect(await count()).toBe(1)
+			let hits = await vector.query({ indexName, queryVector: [1, 0], signal })
+			expect(hits[0]?.metadata).toMatchObject({ message_id: 'other', thread_id: 'other' })
+		} finally {
+			await memory.settled()
+			let cleanup = AbortSignal.timeout(15_000)
+			let indexes = await vector.listIndexes(cleanup)
+			await Promise.all(
+				indexes.map((indexName) => vector.deleteIndex({ indexName, signal: cleanup }))
+			)
+		}
+	}
+)
 
 test('Workspace indexes optional metadata and excludes skill-scoped hits before topK', async ({
 	signal,

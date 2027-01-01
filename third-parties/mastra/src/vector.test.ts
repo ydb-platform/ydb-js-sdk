@@ -21,7 +21,7 @@ import {
 import { QueryClient, SessionPoolClosedError, query } from '@ydbjs/query'
 import { Double, Json, type Primitive, Uint64, Utf8 } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import {
 	resultPart,
@@ -34,7 +34,7 @@ let ready = { ready: true, status: Status.SUCCESS }
 let layout = { indexName: 'docs', dimension: 2, metadataFields: ['language'] }
 
 // Keep DDL metadata in the fixture, including across adapter instances. A live test checks YDB persistence.
-async function fixture(beforeDescribe?: () => Promise<void>) {
+async function fixture(beforeDescribe?: () => Promise<void>, affected = 3n) {
 	let table = create(DescribeTableResultSchema)
 	let created = 0
 	let dropped = 0
@@ -58,7 +58,7 @@ async function fixture(beforeDescribe?: () => Promise<void>) {
 
 			let cells: Primitive[] =
 				q.text.includes('COUNT(*)') || q.text.includes('ListLength')
-					? [new Uint64(3n)]
+					? [new Uint64(q.text.includes('ListLength') ? affected : 3n)]
 					: [new Utf8('a'), new Double(3), new Json('{"language":"ru"}')]
 			if (q.text.includes('AS `_search_score`, `metadata`, `embedding`')) {
 				cells.push(new Float32Vector([1, 0]))
@@ -494,4 +494,48 @@ test('oversized layout attributes and closed borrowed clients fail before RPC', 
 	await expect(store.describeIndex({ indexName: 'docs', signal })).rejects.toBeInstanceOf(
 		SessionPoolClosedError
 	)
+})
+
+test('Memory cleanup checks both index identity and the stored dimension', async ({ signal }) => {
+	using f = await fixture()
+	await using store = new YDBVector({ id: 'ydb', driver: f.server.driver })
+	let filter = { thread_id: 'current' }
+
+	await expect(
+		store.deleteVectors({ indexName: 'memory_messages_backup', filter, signal })
+	).rejects.toThrow(/maxGroupRows/)
+	expect(f.server.createCount).toBe(0)
+
+	let indexName = 'memory_messages_3'
+	await store.createIndex({ indexName, dimension: 2, signal })
+	await expect(store.deleteVectors({ indexName, filter, signal })).rejects.toThrow(/dimension/)
+	expect(f.server.executions).toHaveLength(0)
+})
+
+test('cancelling Memory cleanup after a committed page stops the next page', async ({ signal }) => {
+	class Store extends YDBVector {
+		warn = vi.spyOn(this.logger, 'warn').mockImplementation(() => {})
+	}
+
+	let controller = new AbortController()
+	using f = await fixture(async () => {
+		if (f.server.commits.length) controller.abort(new Error('stop cleanup'))
+	}, 256n)
+	await using store = new Store({ id: 'ydb', driver: f.server.driver })
+	let indexName = 'memory_observations_2'
+	await store.createIndex({ indexName, dimension: 2, signal })
+
+	await expect(
+		store.deleteVectors({
+			indexName,
+			filter: { thread_id: 'private' },
+			signal: AbortSignal.any([controller.signal, signal]),
+		})
+	).rejects.toThrow(/stop cleanup/)
+
+	expect(f.server.executions).toHaveLength(1)
+	expect(f.server.commits).toHaveLength(1)
+	expect(store.warn).toHaveBeenCalledWith('YDB Memory vector cleanup did not complete', {
+		completed: 256,
+	})
 })

@@ -193,6 +193,41 @@ export function bindFilter(filter: unknown, operation: 'query' | 'delete' = 'que
 	return visit(filter, 0, false)
 }
 
+// Memory discovers indexes by prefix. Only its canonical names and exact cleanup
+// predicates may bypass the opt-in budget for atomic application deletions.
+export function memoryCleanup(indexName: string, filter: unknown) {
+	let match = /^memory_(messages|observations)(?:_([1-9][0-9]{0,4}))?$/.exec(indexName)
+	if (!match) return
+
+	let messages = match[1] === 'messages'
+	let dimension = match[2] ? Number(match[2]) : 1536
+	if ((!messages && !match[2]) || (messages && match[2] === '1536') || dimension > 16384) {
+		return
+	}
+
+	let terms = entries(filter)
+	if (terms.length !== 1) return
+	let [name, value] = terms[0]!
+
+	if (name !== 'thread_id' && !(messages && name === 'message_id')) return
+
+	let condition = predicate(value)
+	if (name === 'thread_id') {
+		if (typeof value !== 'string' || !value.trim()) return
+	} else if (
+		typeof condition === 'string' ||
+		!('in' in condition) ||
+		condition.in.some((id) => !id.trim())
+	) {
+		return
+	}
+
+	return {
+		dimension,
+		bind: (fields: readonly string[]) => resolve([[name, condition]], fields, [], true, false),
+	}
+}
+
 export function bindGroup(filter: unknown) {
 	let group: Record<`meta_${string}`, string> = Object.create(null)
 	let names: string[] = []
