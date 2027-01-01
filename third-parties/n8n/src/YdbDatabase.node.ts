@@ -29,11 +29,17 @@ export class YdbDatabase implements INodeType {
 		loadOptions: {
 			async getColumns(this: ILoadOptionsFunctions) {
 				let table = this.getCurrentNodeParameter('table')
-				if (typeof table !== 'string' || !table) return []
+
+				if (typeof table !== 'string' || !table) {
+					return []
+				}
+
 				let signal = AbortSignal.timeout(10000)
 				using driver = await connect(this, signal)
 				await using client = new QueryClient(driver)
+
 				let schema = await describe(client, table, signal)
+
 				return Object.entries(schema.columns).map(([name, type]) => ({
 					name,
 					value: name,
@@ -42,6 +48,7 @@ export class YdbDatabase implements INodeType {
 			},
 		},
 	}
+
 	description: INodeTypeDescription = {
 		...ydbNode,
 		name: 'ydbDatabase',
@@ -139,37 +146,53 @@ export class YdbDatabase implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		let count = this.getInputData().length
-		if (!count) return [[]]
+
+		if (!count) {
+			return [[]]
+		}
+
 		let operation = this.getNodeParameter('operation', 0) as string
+
 		using linked = linkOperation(this)
 		let { signal } = linked
+
 		using driver = await connect(this, signal)
 		await using client = new QueryClient(driver)
+
 		if (operation === 'listTables') {
 			let tables = await listTables(
 				client,
 				this.getNodeParameter('directory', 0, '') as string,
 				signal
 			)
+
 			return [tables.map((json) => ({ json, pairedItem: { item: 0 } }))]
 		}
+
 		let schema =
 			operation === 'executeQuery'
 				? undefined
 				: await describe(client, this.getNodeParameter('table', 0) as string, signal)
-		if (schema && operation === 'describeTable')
+
+		if (schema && operation === 'describeTable') {
 			return [[{ json: schema, pairedItem: { item: 0 } }]]
-		if (schema && operation !== 'select')
+		}
+
+		if (schema && operation !== 'select') {
 			return [await write(this, client, schema, operation, count, signal)]
+		}
 
 		let maxRows = limit(this.getNodeParameter('maxRows', 0), 10000)
 		let output: INodeExecutionData[] = []
 		let bytes = 0
+
 		for (let index = 0; index < count; index++) {
-			if (output.length === 10_000)
+			if (output.length === 10_000) {
 				throw new RangeError(
 					'Node output exceeds 10,000 rows. Split the input into smaller batches.'
 				)
+			}
+
 			let request = schema
 				? select(
 						schema,
@@ -178,6 +201,7 @@ export class YdbDatabase implements INodeType {
 						maxRows
 					)
 				: statement(this, index)
+
 			// A query may depend on the previous item's committed write.
 			// oxlint-disable-next-line no-await-in-loop
 			let result = await executeQuery(
@@ -188,9 +212,14 @@ export class YdbDatabase implements INodeType {
 				false,
 				bytes
 			)
+
 			bytes = result.bytes
-			for (let json of result.rows) output.push({ json, pairedItem: { item: index } })
+
+			for (let json of result.rows) {
+				output.push({ json, pairedItem: { item: index } })
+			}
 		}
+
 		return [output]
 	}
 }

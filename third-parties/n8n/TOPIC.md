@@ -16,7 +16,7 @@ Replace **Inspect job** with your handler before using this pattern with real da
 
 **YDB Topic** sends one message per input item on a single writer.
 Use the entire JSON item or a UTF-8 text expression and optional metadata with string values.
-Select automatic routing, one message group or a fixed partition for the batch.
+Select **Automatic** to let YDB choose the partition, or **Partition** to send the entire batch to a specific partition ID.
 Each returned item links to its input and confirms acknowledgement.
 The operation can commit a prefix of the batch before an error.
 A lost response or cancellation leaves outstanding writes uncertain. Include a stable job ID and handle duplicates when retrying.
