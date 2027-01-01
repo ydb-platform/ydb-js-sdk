@@ -624,7 +624,11 @@ export class YDBVectorStore extends VectorStore {
 		vectors: ArrayLike<number>[],
 		operation: Abortable
 	) {
-		let rows = this.#search.vectors(vectors[0]!.length, this.#pendingDrop !== undefined)
+		let rows = this.#search.vectors(
+			vectors[0]!.length,
+			'write',
+			this.#pendingDrop !== undefined
+		)
 		let records = documents.map((row, i) => ({
 			...row,
 			embedding: embeddingValue(vectors[i]!),
@@ -726,7 +730,7 @@ export class YDBVectorStore extends VectorStore {
 		if (this.#dimension === undefined) return
 
 		await this.#ensureTable(operation)
-		let rows = this.#search.vectors(this.#dimension)
+		let rows = this.#search.vectors(this.#dimension, mode)
 
 		// A new store needs the first valid batch to create the table.
 		if (mode === 'read' || this.#initialization) {
@@ -893,7 +897,7 @@ export class YDBVectorStore extends VectorStore {
 			}
 
 			await this.#ensureTable(operation)
-			let rows = this.#search.vectors(this.#dimension)
+			let rows = this.#search.vectors(this.#dimension, 'read')
 			await this.#search.validate(rows, operation.signal)
 			await rows.indexes.semantic.create(operation.signal)
 		})

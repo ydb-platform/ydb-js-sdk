@@ -309,7 +309,9 @@ await using distances = new YDBVectorStore(embeddings, {
 ## Column Name Overrides
 
 The default table is `langchain_vectors`. New tables have four `NOT NULL` columns, a primary key `id` of type `Utf8`, `document` of type `Utf8`, `embedding` of type `String` and `metadata` of type `Json`.
-Compatible rows with non-null values in external tables remain readable. The adapter does not migrate existing tables.
+The adapter reads existing tables without migrating them. A document needs a non-empty ID and a non-null text value.
+If the metadata column contains SQL `NULL` or the JSON literal `null`, LangChain returns `metadata: {}`. Null members inside an object are preserved. Other top-level JSON values must be objects.
+Writes still require object metadata. Omit metadata to store an empty object.
 Use `columnMap` to select the corresponding physical columns.
 
 ```typescript

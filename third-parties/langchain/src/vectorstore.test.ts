@@ -1,9 +1,9 @@
 import { afterAll, expect, onTestFinished, test, vi } from 'vitest'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { SearchCollection } from '@ydbjs/search'
-import { fromYdb, toJs } from '@ydbjs/value'
+import { type Value, fromJs, fromYdb, toJs } from '@ydbjs/value'
 import { List } from '@ydbjs/value/list'
-import { DoubleType, JsonType, Utf8Type } from '@ydbjs/value/primitive'
+import { Json, Utf8 } from '@ydbjs/value/primitive'
 import type { Struct } from '@ydbjs/value/struct'
 import { Float32Vector } from '@ydbjs/value/vector'
 import { abortable } from '@ydbjs/abortable'
@@ -335,21 +335,28 @@ function batchIds(parameters?: QueryParameters) {
 }
 
 // Control session admission and responses while exercising real Search requests.
-function fakeClient(rows: unknown[][] = []) {
+function fakeClient(values: Value[][] = []) {
 	let execute = vi.fn(async (_query: string, _parameters?: QueryParameters) => {
-		return { resultSets: [{ rows }] }
+		return { resultSets: [{ rows: values }] }
 	})
 
 	let session = {
 		execute,
-		async *stream(query: string, parameters: QueryParameters, options: { rowMode: string }) {
+		async *stream(
+			query: string,
+			parameters: QueryParameters,
+			options: { rowMode: string; raw?: boolean }
+		) {
 			expect(options.rowMode).toBe('array')
 			let result = await execute(query, parameters)
 
-			let types = [new Utf8Type(), new DoubleType(), new Utf8Type(), new JsonType()]
-			if (query.includes('HybridRank')) types.splice(1, 1)
-			let columns = types.map((type, i) => ({ name: 'c' + i, type: type.encode() }))
-			for (let part of result.resultSets) yield { ...part, columns }
+			for (let { rows } of result.resultSets) {
+				let columns =
+					rows[0]?.map((value, i) => ({ name: 'c' + i, type: value.type.encode() })) ?? []
+				let decode = (value: Value) => (options.raw ? value.encode() : toJs(value))
+
+				yield { columns, rows: rows.map((row) => row.map(decode)) }
+			}
 		},
 	} as unknown as QueryExecutor
 
@@ -551,7 +558,9 @@ test('rejects mixed dimensions before schema setup and indexed dimension mismatc
 test.each([null, Number.NaN, Number.POSITIVE_INFINITY, '0.5'])(
 	'rejects invalid score %s without numeric coercion',
 	async (score) => {
-		let { client } = fakeClient([['one', score, 'one', {}]])
+		let { client } = fakeClient([
+			[new Utf8('one'), fromJs(score), new Utf8('one'), new Json('{}')],
+		])
 		await using store = YDBVectorStore.fromExistingTable(embeddings, {
 			queryClient: client,
 			table: 'vectors',
