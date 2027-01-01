@@ -11,8 +11,8 @@ import {
 } from 'drizzle-orm'
 import { YdbColumn, type YdbTable } from './core.js'
 import { checkPredicate, checkTable, compile } from './dialect.js'
-import { type Operand, YdbSelect, withQueries } from './select.js'
-import { bindCTEs, decoder, sameStorage } from './sources.js'
+import { type Operand, YdbSelect, bindQuery, withQueries } from './select.js'
+import { decoder, sameStorage } from './sources.js'
 import type { ExecuteOptions, Session } from './session.js'
 
 type Writer = Pick<Session, 'run' | 'execute'>
@@ -279,7 +279,7 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 					throw new Error(`Select an explicit value for client-generated column "${key}"`)
 			}
 			let write = sql`${commands[mode]} ${table} SELECT ${sql.join(fields, sql`, `)} FROM (${query}) AS src`
-			return new Mutation(session, table, bindCTEs(write, ctes, requires))
+			return new Mutation(session, table, bindQuery(write, ctes, requires))
 		},
 		values(input) {
 			let rows = Array.isArray(input) ? input : [input]
@@ -326,10 +326,11 @@ export function update<T extends YdbTable>(session: Writer, table: T) {
 	return {
 		set(values: UpdateSet<T>) {
 			let { columns, cells } = collect(table, [values], 'update')
-			let assignments = columns.map(
-				(column, index) =>
-					sql`${sql.identifier(column.name)} = ${sql.param(cells[index], column)}`
-			)
+			let assignments = columns.map((column, index) => {
+				let value = cells[index]
+				if (value instanceof SQL) checkPredicate(value)
+				return sql`${sql.identifier(column.name)} = ${sql.param(value, column)}`
+			})
 			return filtered(
 				session,
 				table,
