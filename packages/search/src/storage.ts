@@ -5,6 +5,7 @@ import { OperationParams_OperationMode, StatusIds_StatusCode as Status } from '@
 import {
 	type DescribeTableResult,
 	DescribeTableResultSchema,
+	type TableIndexDescription,
 	TableServiceDefinition,
 	VectorIndexSettings_VectorType as VectorType,
 } from '@ydbjs/api/table'
@@ -15,6 +16,7 @@ import { JsonType } from '@ydbjs/value/primitive'
 import { typeToString } from '@ydbjs/value/print'
 
 import { type Schema, base, object, vectorType } from './schema.js'
+import { validateIndex } from './validate-index.js'
 
 let marker = 'ydbjs_vectors_v1'
 let operationParams = { operationMode: OperationParams_OperationMode.SYNC }
@@ -216,7 +218,12 @@ type VectorLayout =
 			checked: Map<string, boolean>
 	  }
 
-function inspect(schema: Schema, table: DescribeTableResult, vectors: VectorLayout) {
+function inspect(
+	schema: Schema,
+	table: DescribeTableResult,
+	vectors: VectorLayout,
+	trackIndexes: boolean
+) {
 	let columns = new Map(table.columns.map(({ name, type }) => [name, type]))
 	let nullableJson = schema.nullableJson
 	let mismatches: Map<string, WireType | undefined> | undefined
@@ -238,7 +245,17 @@ function inspect(schema: Schema, table: DescribeTableResult, vectors: VectorLayo
 		}
 	}
 
-	return { nullableJson, mismatches, vectors, validated: false }
+	let indexes: Map<string, TableIndexDescription | true> | undefined
+	if (trackIndexes) {
+		indexes = new Map()
+		for (let [name, definition] of schema.indexes) {
+			let physical = definition.name ?? name
+			let index = table.indexes.find((item) => item.name === physical)
+			if (index) indexes.set(name, index)
+		}
+	}
+
+	return { nullableJson, mismatches, vectors, indexes, validated: false }
 }
 
 // Release the table description once all vectors have been checked. A caller
@@ -248,6 +265,9 @@ export class TableLayout {
 	#client: QueryClient
 	#state: ReturnType<typeof inspect> | undefined
 	#generation = 0
+
+	// Only callers that need index checks before an external operation retain index metadata.
+	trackIndexes = false
 
 	constructor(client: QueryClient, schema: Schema) {
 		this.#client = client
@@ -270,7 +290,7 @@ export class TableLayout {
 	remember(verified: boolean, table: DescribeTableResult, generation: number, validated = false) {
 		if (generation !== this.#generation) return
 
-		this.#state = inspect(this.#schema, table, verified)
+		this.#state = inspect(this.#schema, table, verified, this.trackIndexes)
 		this.#state.validated = validated
 	}
 
@@ -287,7 +307,7 @@ export class TableLayout {
 		let vectors = this.#schema.vectors.size
 			? { table, checked: new Map<string, boolean>() }
 			: true
-		let state = inspect(this.#schema, table, vectors)
+		let state = inspect(this.#schema, table, vectors, this.trackIndexes)
 
 		// A concurrent validation or index build may have invalidated this snapshot.
 		if (generation === this.#generation && this.#state === undefined) {
@@ -295,6 +315,26 @@ export class TableLayout {
 		}
 
 		return state
+	}
+
+	async checkSearch(signal: AbortSignal, names: readonly string[]) {
+		let state = this.#state ?? (await this.#describe(signal))
+
+		try {
+			for (let name of names) {
+				let index = state.indexes?.get(name)
+				if (index === true) continue
+
+				validateIndex(this.#schema, name, index)
+				state.indexes?.set(name, true)
+			}
+
+			this.#checkVectors(state)
+		} catch (error) {
+			// A later request may see a completed build or a newly created index.
+			if (state === this.#state) this.invalidate()
+			throw error
+		}
 	}
 
 	checkWrite(signal: AbortSignal, tx?: Transaction) {
@@ -348,7 +388,10 @@ export class TableLayout {
 	) {
 		let state = this.#state ?? (await this.#describe(signal, tx))
 		this.#checkColumns(state, fields)
+		return this.#checkVectors(state, names)
+	}
 
+	#checkVectors(state: ReturnType<typeof inspect>, names?: readonly string[]) {
 		let { vectors } = state
 		if (typeof vectors === 'boolean') return vectors
 

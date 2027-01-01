@@ -89,6 +89,9 @@ For asymmetric models use `embed` for documents and `embedQuery` for queries. Om
 Use one model and dimension per table. Return one finite, nonzero float vector per text in order and honor the signal. Unchanged documents skip the model call. Embedding runs outside the transaction and holds no session. A concurrent change during embedding raises `DocumentConflictError`.
 The default mode stays `fulltext`. Exact cosine search (`knn`) needs no vector index. After loading representative documents, call `await guides.createVectorIndex(signal)` once to enable `ann` and `hybrid`. The same index build precautions below apply.
 
+Before calling `embedQuery` or its `embed` fallback, `search()` checks the indexes required for the selected mode. ANN requires `semantic`. Hybrid requires both `semantic` and `lexical`. Missing, incompatible or unready indexes stop the request before the model call. The next search can retry the check.
+Successful checks reuse the cached table description. After external schema changes, call `validate({ mode })` or reopen the store. A schema change during embedding can still make the query fail.
+
 At startup, call `await guides.validate(signal)` for the default BM25 mode or `await guides.validate({ mode: 'hybrid' }, signal)` for both indexes. Mode `knn` checks the table alone and `ann` requires only the vector index. Validation checks schema and index readiness without calling the model. A document store configured with embeddings requires its model ID, vector format and dimensions to match the table attribute written by `create()`, even without an ANN index.
 Use a stable model ID including the model revision. Two providers reporting the same ID and dimension cannot be distinguished.
 
