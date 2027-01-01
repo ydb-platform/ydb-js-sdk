@@ -3,6 +3,7 @@ import {
 	EmptyFilter,
 	One,
 	SQL,
+	aliasedTableColumn,
 	and,
 	getOriginalColumnFromAlias,
 	getTableColumns,
@@ -143,7 +144,7 @@ function joinAlias(table: YdbTable, name: string) {
 	return getTableName(table) === name ? name + '_' : name
 }
 
-function joinKeys(keys: YdbColumn[], target: string[], alias: string) {
+function joinKeys(keys: (YdbColumn | SQL)[], target: string[], alias: string) {
 	return sql.join(
 		keys.map(
 			(field, i) => sql`${field} = ${sql.identifier(alias)}.${sql.identifier(target[i]!)}`
@@ -172,11 +173,6 @@ function children(
 			throw new Error(`Unknown relation "${current.name}.${key}"`)
 		if (config === undefined || config === false) continue
 		let relation = current.relations[key]!
-		if (relation.through || relation.throughTable)
-			throw new Error('YDB does not support through relations')
-		if (relation.isFilterReversed && relation.where !== EmptyFilter) {
-			throw new Error('YDB does not support reversed relation filters')
-		}
 		let child = schema[relation.targetTableName]
 		if (!child) throw new Error(`Missing table "${relation.targetTableName}" in relations`)
 		result.push({
@@ -194,6 +190,44 @@ function children(
 interface Parent {
 	rows: SQL
 	edge: Edge
+	keyNames: string[]
+}
+
+function hiddenName(table: YdbTable, name: string) {
+	let columns = Object.values(getTableColumns(table))
+	while (columns.some((column) => column.name === name)) name += '_'
+	return name
+}
+
+function joinParent(table: YdbTable, source: SQL, { rows, edge, keyNames }: Parent) {
+	let { through, throughTable } = edge.relation
+	let partition = edge.target
+	let hidden: SQL[] = []
+	let keys: (YdbColumn | SQL)[] = partition
+	if (through) {
+		checkTable(throughTable)
+		let link = joinAlias(table, 'link')
+		let target = keyColumns(through.target)
+		let on = joinKeys(
+			edge.target,
+			target.map((column) => column.name),
+			link
+		)
+		source.append(sql` INNER JOIN ${throughTable} AS ${sql.identifier(link)} ON ${on}`)
+
+		// A target can belong to several parents. Rank and group by the junction's
+		// parent key, which can differ in width from the target key.
+		partition = keyColumns(through.source).map((field) => aliasedTableColumn(field, link))
+		keys = partition.map((field, i) => {
+			let label = sql.identifier(hiddenName(table, '__parent' + i))
+			hidden.push(sql`${field} AS ${label}`)
+			return sql`${table}.${label}`
+		})
+	}
+	let alias = joinAlias(table, 'p')
+	let on = joinKeys(partition, keyNames, alias)
+	source.append(sql` LEFT SEMI JOIN ${rows} AS ${sql.identifier(alias)} ON ${on}`)
+	return { partition, hidden, keys }
 }
 
 function windowFields(
@@ -202,8 +236,7 @@ function windowFields(
 	partitionKeys: YdbColumn[],
 	orderBy: SQL
 ) {
-	let label = '__position'
-	while (fields.some((field) => field.name === label)) label += '_'
+	let label = hiddenName(table, '__position')
 	let partition = sql.join(partitionKeys, sql`, `)
 	let projected = fields.map((field) => sql`${field} AS ${sql.identifier(field.name)}`)
 	projected.push(
@@ -281,9 +314,10 @@ export function relationalSQL(
 		if (!output.length && !nested.length)
 			throw new Error(`No fields selected for "${current.name}"`)
 
+		let relation = parent?.edge.relation
 		let where = and(
 			predicate(table, params.where),
-			predicate(table, parent?.edge.relation.where)
+			relation?.isFilterReversed ? undefined : predicate(table, relation?.where)
 		)
 		let order =
 			params.orderBy === undefined ? undefined : relationsOrderToSQL(table, params.orderBy)
@@ -300,32 +334,28 @@ export function relationalSQL(
 		}
 		let orderBy = order ? sql` ORDER BY ${new SQL(order)}` : sql.empty()
 		let source = sql` FROM ${table}`
-		let keys = parent?.edge.target ?? []
+		let keys: (YdbColumn | SQL)[] = []
 		let rank: SQL | undefined
 		let fields = sql`${table}.*`
 		let rows = sql.raw('$r' + id)
 
 		if (parent) {
-			let alias = joinAlias(table, 'p')
-			let on = joinKeys(
-				keys,
-				parent.edge.source.map((c) => c.name),
-				alias
-			)
-			source.append(sql` LEFT SEMI JOIN ${parent.rows} AS ${sql.identifier(alias)} ON ${on}`)
+			let link = joinParent(table, source, parent)
+			keys = link.keys
 			if (order || params.limit !== undefined || params.offset !== undefined) {
 				// Extra SQL may depend on columns omitted from the public projection.
 				let projected = extras?.sql
 					? Object.values(columns)
 					: selected.map((key) => columns[key]!)
-				let needed = new Set([...keys, ...projected])
+				let needed = new Set([...parent.edge.target, ...projected])
 				for (let edge of nested) {
 					for (let field of edge.source) needed.add(field)
 				}
-				let window = windowFields(table, [...needed], keys, orderBy)
+				let window = windowFields(table, [...needed], link.partition, orderBy)
 				rank = window.rank
 				fields = window.fields
 			}
+			if (link.hidden.length) fields.append(sql`, ${sql.join(link.hidden, sql`, `)}`)
 		}
 
 		if (where) source.append(sql` WHERE ${where}`)
@@ -343,6 +373,19 @@ export function relationalSQL(
 				}
 		}
 
+		let bindings = nested.map((edge, i) => {
+			let keyNames = edge.source.map((c) => c.name)
+			let filter = edge.relation.isFilterReversed && predicate(table, edge.relation.where)
+			if (filter) {
+				// NULL cannot match on either join. Masking one key keeps the parent
+				// while excluding its children even when another row shares the key.
+				keyNames[0] = hiddenName(table, '__filter' + i)
+				fields.append(
+					sql`, IF(${filter}, ${edge.source[0]!}, NULL) AS ${sql.identifier(keyNames[0])}`
+				)
+			}
+			return { rows, edge, keyNames }
+		})
 		// Restrict children to the selected parents before ranking or grouping. Sibling
 		// collections are joined only after aggregation so their rows never multiply.
 		statements.append(sql`${rows} = SELECT ${fields}${source};\n`)
@@ -351,9 +394,10 @@ export function relationalSQL(
 		}
 
 		let from = sql` FROM ${rows} AS ${table}`
-		for (let edge of nested) {
+		for (let link of bindings) {
+			let { edge } = link
 			let name = joinAlias(table, 'j' + index)
-			let grouped = build(edge.child, edge.config, { rows, edge })
+			let grouped = build(edge.child, edge.config, link)
 			if (grouped.selection.length) {
 				decoders.push({
 					fieldType: 'Nested',
@@ -364,8 +408,8 @@ export function relationalSQL(
 				})
 			}
 			let on = joinKeys(
-				edge.source,
-				edge.target.map((_, i) => 'k' + i),
+				link.keyNames.map((key) => sql`${table}.${sql.identifier(key)}`),
+				link.keyNames.map((_, i) => 'k' + i),
 				name
 			)
 			from.append(sql` LEFT JOIN ${grouped.sql} AS ${sql.identifier(name)} ON ${on}`)
