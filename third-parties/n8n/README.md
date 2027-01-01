@@ -32,7 +32,7 @@ Do not enable a workflow before assigning its credentials.
 
 ## Connect to YDB
 
-For a **YDB** credential with a token, username and password or service account key, enter a connection string such as `grpcs://host:2135/database`.
+For every authentication method, enter the YDB **Connection String**, for example `grpcs://host:2135/database`.
 Use the endpoint and database path from your cluster or Yandex Cloud.
 For a private CA, paste the PEM certificate in the credential.
 For **Yandex Cloud Service Account Key**, paste the authorized key in JSON format.
@@ -44,11 +44,11 @@ Grant each credential the permissions needed by the connected nodes.
 
 ### Use the service account attached to the host
 
-On a trusted installation, set `N8N_YDB_METADATA_CONNECTION_STRING` to the same `grpcs://host:2135/database` on the n8n server and all workers, then restart them.
-Select **Metadata** under **Authentication**. No key or token is stored in the credential.
-The SDK obtains a token for the service account of the machine running the node. Credential tests and triggers may run on different machines from workflow steps.
-Grant the service account only the permissions needed by the workflows. Anyone who can create and use this credential can act with those permissions.
-Leave the variable unset to disable this mode. The server controls the database address and TLS trust roots.
+Select **Metadata** to use the service account of the machine running the node.
+Leave **Metadata Endpoint** empty to use the SDK's default instance metadata service, or specify the full token URL for a local metadata proxy.
+The connection string and optional CA certificate identify the YDB server. Each credential can point to a different database.
+The n8n server and workers must be able to reach the token service and the database.
+Only allow trusted administrators to configure these credentials. Use TLS and a trusted database endpoint because the server receives the worker's token.
 
 ## Remember a conversation
 

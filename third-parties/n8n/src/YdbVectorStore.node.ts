@@ -12,7 +12,7 @@ import type {
 	SupplyData,
 } from 'n8n-workflow'
 
-import { connect, operationSignal, ydbMethods, ydbNode } from './connection.js'
+import { connect, linkOperation, ydbMethods, ydbNode } from './connection.js'
 import {
 	type Context,
 	type Lookup,
@@ -150,7 +150,8 @@ export class YdbVectorStore implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		let mode = this.getNodeParameter('mode', 0)
 		if (mode === 'load' || mode === 'retrieve-as-tool') return await executeSearch(this, lookup)
-		let signal = operationSignal(this)
+		using linked = linkOperation(this)
+		let { signal } = linked
 		using driver = await connect(this, signal)
 		await using store = await vectorStore(this, { driver })
 		if (mode === 'index' || mode === 'fulltext') {
@@ -199,7 +200,8 @@ export class YdbVectorStore implements INodeType {
 	async supplyData(this: ISupplyDataFunctions): Promise<SupplyData> {
 		if (this.getNodeParameter('mode', 0) !== 'retrieve') return supplySearch(this, lookup)
 		let compressor = await reranker(this)
-		let driver = await connect(this, operationSignal(this))
+		using startup = linkOperation(this)
+		let driver = await connect(this, startup.signal)
 		try {
 			let store = await vectorStore(this, { driver })
 			return {

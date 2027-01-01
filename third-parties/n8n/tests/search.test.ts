@@ -6,6 +6,7 @@ import { expect, inject, test, vi } from 'vitest'
 
 import { YdbDocumentStore } from '../src/YdbDocumentStore.node.ts'
 import { YdbSearch } from '../src/YdbSearch.node.ts'
+import { supplySearch } from '../src/search.ts'
 import { YdbVectorStore } from '../src/YdbVectorStore.node.ts'
 
 type Fields = Record<string, unknown>
@@ -75,6 +76,26 @@ function fixture(signal: AbortSignal) {
 		},
 	}
 }
+
+test('Retriever closes each lookup signal without cancelling the workflow or caller', async ({
+	signal,
+}) => {
+	let ctx = fixture(signal).context({ mode: 'retriever' })
+	let caller = new AbortController()
+	let lookups: AbortSignal[] = []
+	let reader = supplySearch(ctx, async (_ctx, _client, text, _index, lookup) => {
+		lookup.throwIfAborted()
+		lookups.push(lookup)
+		if (text === 'fail') throw new Error('Lookup failed')
+		return []
+	}).response as { invoke(text: string, options: { signal: AbortSignal }): Promise<unknown> }
+	let options = { signal: caller.signal }
+	await expect(reader.invoke('ok', options)).resolves.toEqual([])
+	await expect(reader.invoke('fail', options)).rejects.toThrow('Lookup failed')
+	expect(lookups.map((lookup) => lookup.aborted)).toEqual([true, true])
+	expect(signal.aborted).toBe(false)
+	expect(caller.signal.aborted).toBe(false)
+})
 
 let rows = [
 	{ id: 'one', text: 'Restore', metadata: { source: 'guide' } },
