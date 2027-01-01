@@ -732,3 +732,24 @@ test('invalid context boundaries and stale-read options fail before opening a se
 
 	expect(server.createCount).toBe(0)
 })
+
+test('a fallback query encoder must return exactly one embedding', async ({ signal }) => {
+	using server = await startClientServer()
+	mockTables(server, embedding.model, primaryKey)
+	await using sql = query(server.driver)
+	await using store = new DocumentStore(sql, {
+		table: 'docs',
+		embedding: {
+			...embedding,
+			embed: async () => [
+				[1, 0],
+				[0, 1],
+			],
+		},
+	})
+
+	await expect(store.search({ mode: 'knn', text: 'restore', limit: 1 }, signal)).rejects.toThrow(
+		/one embedding/
+	)
+	expect(server.executions).toHaveLength(0)
+})
