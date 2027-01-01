@@ -176,7 +176,7 @@ let searchArticles = createYDBSearchTool({
       signal
     )
   },
-  passage: ({ id, fields }) => ({ id: String(id.articleId), text: fields.body }),
+  passage: ({ key, fields }) => ({ id: String(key.articleId), text: fields.body }),
 })
 ```
 

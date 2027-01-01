@@ -98,8 +98,8 @@ test('single-column ranges preserve Uint64 bounds and include vectors by default
 }) => {
 	await using rows = new SearchCollection(sql, {
 		table,
-		id: new Uint64Type(),
-		fields: { embedding: { vector: Float32Vector, dimensions: 2 } },
+		primaryKey: ['id'],
+		fields: { id: new Uint64Type(), embedding: { vector: Float32Vector, dimensions: 2 } },
 	})
 
 	await rows.create(signal)

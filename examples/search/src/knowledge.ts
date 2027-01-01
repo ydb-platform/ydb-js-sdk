@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { Driver } from '@ydbjs/core'
 import { query } from '@ydbjs/query'
-import { SearchCollection } from '@ydbjs/search'
+import { SearchCollection, defineCollection } from '@ydbjs/search'
 import { Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
@@ -18,7 +18,7 @@ await using table = temporaryTable(sql, 'knowledge')
 let signal = AbortSignal.timeout(120_000)
 
 // Requires HybridRank and full-text indexes with prefix columns.
-await using articles = new SearchCollection(sql, {
+let definition = defineCollection({
 	table: table.name,
 	primaryKey: ['language', 'articleId'],
 
@@ -47,6 +47,8 @@ await using articles = new SearchCollection(sql, {
 		},
 	},
 })
+
+await using articles = new SearchCollection(sql, definition)
 
 await articles.create(signal)
 
@@ -114,8 +116,8 @@ let lexical = await titleByLanguage.search(
 )
 
 assert.equal(lexical.length, 1)
-assert.equal(lexical[0]?.id.language, russian.language)
-assert.equal(lexical[0]?.id.articleId, russian.articleId)
+assert.equal(lexical[0]?.key.language, russian.language)
+assert.equal(lexical[0]?.key.articleId, russian.articleId)
 
 console.log('BM25 matches', lexical)
 
@@ -135,13 +137,14 @@ let hybrid = await articles.hybrid(
 assert(hybrid.length > 0)
 
 for (let hit of hybrid) {
-	assert.equal(hit.id.language, 'ru')
+	assert.equal(hit.key.language, 'ru')
 	assert(hit.fields.year >= 2024)
 }
 
 console.log('Hybrid ranking', hybrid)
 
-await articles.delete([english], signal)
+let englishRows = translations.filter((row) => row.language === 'en')
+await articles.delete(englishRows.map(articles.keyOf), signal)
 
 let remaining = await articles.get([english, russian], { fields: ['title'] }, signal)
 assert.equal(remaining.length, 1)

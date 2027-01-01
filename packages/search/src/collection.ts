@@ -31,7 +31,6 @@ import { ann, fulltext, hybrid, knn } from './search.js'
 import type {
 	Ann,
 	CollectionDefinition,
-	Columns,
 	Definition,
 	Fields,
 	Filter,
@@ -44,6 +43,7 @@ import type {
 	KeyInput,
 	KeyRange,
 	KeySpec,
+	KeyValue,
 	Knn,
 	NonEmpty,
 	Patch,
@@ -62,7 +62,7 @@ import {
 	describeTable,
 } from './storage.js'
 import { checkProjection, describeCollection, validateDescription } from './validate.js'
-import { Batch, batch, decode, decodePart, encodeRow } from './values.js'
+import { Batch, batch, decode, decodePart, encodeRow, scalar } from './values.js'
 
 /** completed counts only records in acknowledged batches. A failed write may have committed. */
 export class SearchImportError extends Error {
@@ -83,6 +83,7 @@ type Run = <T>(
 export type SearchRecords<K extends KeySpec, F extends Fields> = Pick<
 	Documents<K, F>,
 	| 'primaryKey'
+	| 'keyOf'
 	| 'get'
 	| 'getRange'
 	| 'upsert'
@@ -93,16 +94,40 @@ export type SearchRecords<K extends KeySpec, F extends Fields> = Pick<
 	| 'replaceWhere'
 >
 
-type RecordReader = { get(...args: never[]): Promise<unknown[]> }
+type RecordReader = { get(...args: never[]): Promise<unknown[]>; readonly primaryKey: KeySpec }
+type Declaration = { readonly primaryKey: KeySpec; readonly fields: Fields }
 
-export type InferRow<C extends RecordReader> = Awaited<ReturnType<C['get']>>[number]
-export type InferInput<C extends { upsert(records: never): unknown }> = Parameters<
-	C['upsert']
->[0][number]
-export type InferId<C extends RecordReader & { readonly primaryKey: readonly string[] }> =
-	C['primaryKey'] extends readonly [infer Name extends keyof InferRow<C>]
-		? InferRow<C>[Name]
-		: Pick<InferRow<C>, C['primaryKey'][number] & keyof InferRow<C>>
+export type InferRow<C extends RecordReader | Declaration> = C extends Declaration
+	? Row<C['fields']>
+	: C extends RecordReader
+		? Awaited<ReturnType<C['get']>>[number]
+		: never
+
+export type InferInput<C extends { upsert(records: never): unknown } | Declaration> =
+	C extends Declaration
+		? RecordInput<C['fields']>
+		: C extends { upsert(records: readonly (infer R)[]): unknown }
+			? R
+			: never
+
+export type InferId<C extends RecordReader | Declaration> = C['primaryKey'] extends readonly [
+	infer Name extends keyof InferRow<C>,
+]
+	? InferRow<C>[Name]
+	: Pick<InferRow<C>, C['primaryKey'][number] & keyof InferRow<C>>
+
+let schemas = new WeakMap<object, Schema>()
+
+export function defineCollection<
+	const K extends KeySpec,
+	const F extends Fields,
+	const I extends Indexes = {},
+>(definition: Definition<K, F, I>): CollectionDefinition<K, F, I> {
+	let schema = new Schema(definition)
+	schemas.set(schema.definition, schema)
+
+	return schema.definition as CollectionDefinition<K, F, I>
+}
 
 class Documents<K extends KeySpec, F extends Fields> {
 	#schema: Schema
@@ -126,9 +151,23 @@ class Documents<K extends KeySpec, F extends Fields> {
 	}
 
 	get primaryKey() {
-		return this.#schema.primaryKey as K extends readonly string[]
-			? Readonly<K>
-			: readonly ['id']
+		return this.#schema.primaryKey as Readonly<K>
+	}
+
+	readonly keyOf = <R extends Pick<RecordInput<F>, K[number] & keyof F>>(
+		row: R
+	): KeyValue<K, F> => {
+		let schema = this.#schema
+		let parts = schema.primaryKey.map((name) => {
+			let property = row && Object.getOwnPropertyDescriptor(row, name)
+			if (!property || !('value' in property)) {
+				throw new TypeError(`Missing primary key field "${name}"`)
+			}
+
+			return scalar(schema.columns.get(name)!, property.value).value
+		})
+
+		return resultKey(schema, parts) as KeyValue<K, F>
 	}
 
 	#execute<T>(
@@ -144,19 +183,19 @@ class Documents<K extends KeySpec, F extends Fields> {
 	}
 
 	/** All declared columns are required. One invocation commits one batch, or joins the caller's transaction. */
-	upsert(records: readonly RecordInput<K, F>[], signal?: AbortSignal): Promise<void> {
+	upsert(records: readonly RecordInput<F>[], signal?: AbortSignal): Promise<void> {
 		return this.#run(signal, (operation) => this.#write(this.#prepare(records), operation))
 	}
 
 	/** Validate and snapshot a batch before an asynchronous step such as table creation. No I/O until invoked. */
-	prepareUpsert(records: readonly RecordInput<K, F>[]) {
+	prepareUpsert(records: readonly RecordInput<F>[]) {
 		let rows = this.#prepare(records)
 
 		return (signal?: AbortSignal) =>
 			this.#run(signal, (operation) => this.#write(rows, operation))
 	}
 
-	#prepare(records: readonly RecordInput<K, F>[]) {
+	#prepare(records: readonly RecordInput<F>[]) {
 		if (!Array.isArray(records)) {
 			throw new TypeError('Expected an array of records')
 		}
@@ -182,21 +221,21 @@ class Documents<K extends KeySpec, F extends Fields> {
 		})
 	}
 
-	delete(ids: readonly KeyInput<K, F>[], signal?: AbortSignal): Promise<void> {
+	delete(keys: readonly KeyInput<K, F>[], signal?: AbortSignal): Promise<void> {
 		return this.#run(signal, async (operation) => {
-			if (!Array.isArray(ids)) {
-				throw new TypeError('Expected an array of IDs')
+			if (!Array.isArray(keys)) {
+				throw new TypeError('Expected an array of keys')
 			}
 
-			if (!ids.length) {
+			if (!keys.length) {
 				return
 			}
 
-			positive(ids.length, 'Number of IDs', 4096)
+			positive(keys.length, 'Number of keys', 4096)
 
 			let schema = this.#schema
-			let keys = Array.from(ids, (id) => encodeKey(schema, id))
-			let { text, params } = compileFragment(deleteStatement(schema, keys))
+			let encoded = Array.from(keys, (key) => encodeKey(schema, key))
+			let { text, params } = compileFragment(deleteStatement(schema, encoded))
 
 			await this.#layout.checkKey(operation, this.#tx)
 
@@ -211,7 +250,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 	}
 
 	count(signal?: AbortSignal): Promise<bigint>
-	count(settings: { filter: Filter<Columns<K, F>> }, signal?: AbortSignal): Promise<bigint>
+	count(settings: { filter: Filter<F> }, signal?: AbortSignal): Promise<bigint>
 	count(settings?: { filter: unknown } | AbortSignal, signal?: AbortSignal): Promise<bigint> {
 		return this.#run(settings instanceof AbortSignal ? settings : signal, async (operation) => {
 			let where = fragment``
@@ -255,9 +294,9 @@ class Documents<K extends KeySpec, F extends Fields> {
 	}
 
 	/** Update only the supplied fields. Missing IDs stay absent. */
-	patch(id: KeyInput<K, F>, changes: Patch<F, K>, signal?: AbortSignal): Promise<void> {
+	patch(key: KeyInput<K, F>, changes: Patch<F, K>, signal?: AbortSignal): Promise<void> {
 		return this.#run(signal, async (operation) => {
-			let { text, params } = compileFragment(patchStatement(this.#schema, id, changes))
+			let { text, params } = compileFragment(patchStatement(this.#schema, key, changes))
 
 			await this.#layout.checkFields(operation, Object.keys(changes), undefined, this.#tx)
 
@@ -273,7 +312,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 
 	/** Reject the entire operation when more than maxRows match. */
 	deleteWhere(
-		request: { filter: NonEmpty<Filter<Columns<K, F>>>; maxRows: number },
+		request: { filter: NonEmpty<Filter<F>>; maxRows: number },
 		signal?: AbortSignal
 	): Promise<number> {
 		return this.#run(signal, (operation) => {
@@ -289,7 +328,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 	replaceWhere(
 		request: {
 			filter: Group<K extends readonly [string] ? ResultFields<K, F> : F>
-			records: readonly RecordInput<K, F>[]
+			records: readonly RecordInput<F>[]
 			maxRows: number
 		},
 		signal?: AbortSignal
@@ -311,7 +350,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 	getRange(
 		request: { filter: KeyRange<K, F>; limit: number; fields?: never },
 		signal?: AbortSignal
-	): Promise<Row<K, F>[]>
+	): Promise<Row<F>[]>
 	getRange(
 		request: { filter: unknown; limit: number; fields?: readonly string[] },
 		signal?: AbortSignal
@@ -336,15 +375,15 @@ class Documents<K extends KeySpec, F extends Fields> {
 		})
 	}
 
-	/** Return found records in first-requested order, skipping duplicate and missing IDs. */
+	/** Return found records in first-requested order, skipping duplicate and missing keys. */
 	get<const S extends readonly (keyof ResultFields<K, F> & string)[]>(
-		ids: readonly KeyInput<K, F>[],
+		keys: readonly KeyInput<K, F>[],
 		settings: { fields: S },
 		signal?: AbortSignal
 	): Promise<(KeyFields<K, F> & SelectedFields<ResultFields<K, F>, S>)[]>
-	get(ids: readonly KeyInput<K, F>[], signal?: AbortSignal): Promise<Row<K, F>[]>
+	get(keys: readonly KeyInput<K, F>[], signal?: AbortSignal): Promise<Row<F>[]>
 	get(
-		ids: readonly KeyInput<K, F>[],
+		keys: readonly KeyInput<K, F>[],
 		settings?: { fields: readonly string[] } | AbortSignal,
 		signal?: AbortSignal
 	): Promise<unknown[]> {
@@ -363,21 +402,21 @@ class Documents<K extends KeySpec, F extends Fields> {
 				names = schema.lookup
 			}
 
-			if (!Array.isArray(ids)) {
-				throw new TypeError('Expected an array of IDs')
+			if (!Array.isArray(keys)) {
+				throw new TypeError('Expected an array of keys')
 			}
 
-			if (!ids.length) {
+			if (!keys.length) {
 				return Promise.resolve([])
 			}
 
-			positive(ids.length, 'Number of IDs', 4096)
+			positive(keys.length, 'Number of keys', 4096)
 
 			let unique = new Map<unknown, EncodedKey>()
 
-			for (let id of ids) {
-				let key = encodeKey(schema, id)
-				unique.set(keyToken(key), key)
+			for (let key of keys) {
+				let encoded = encodeKey(schema, key)
+				unique.set(keyToken(encoded), encoded)
 			}
 
 			let condition = keyCondition(schema, [...unique.values()])
@@ -400,8 +439,8 @@ class Documents<K extends KeySpec, F extends Fields> {
 		await this.#layout.checkFields(operation, names, undefined, this.#tx)
 
 		return this.#execute(operation, true, async (executor) => {
-			let rows: Row<K, F>[] = []
-			let found = keys && new Map<unknown, Row<K, F>>()
+			let rows: Row<F>[] = []
+			let found = keys && new Map<unknown, Row<F>>()
 			let raw = this.#layout.raw(names)
 			let stream = executor.stream<unknown[]>(text, params, {
 				rowMode: 'array',
@@ -421,7 +460,7 @@ class Documents<K extends KeySpec, F extends Fields> {
 				checkProjection(schema, part, names)
 
 				for (let row of part.rows) {
-					let record = decode(schema, names, row, 0) as Row<K, F>
+					let record = decode(schema, names, row, 0) as Row<F>
 
 					if (keys && found) {
 						let token = resultToken(schema, row)
@@ -543,7 +582,7 @@ export class SearchCollection<
 	constructor(source: SQLClient | QueryClient, definition: Definition<K, F, I>) {
 		let operations = new Operations(source)
 		let { client } = operations
-		let schema = new Schema(definition)
+		let schema = schemas.get(definition) ?? new Schema(definition)
 		let layout = new TableLayout(client, schema)
 
 		super(client, schema, operations.run.bind(operations), layout)
@@ -566,7 +605,7 @@ export class SearchCollection<
 
 	/** Commit one page of matching rows. Repeat until fewer than limit are removed. */
 	deletePage(
-		request: { filter: NonEmpty<Filter<Columns<K, F>>>; limit: number },
+		request: { filter: NonEmpty<Filter<F>>; limit: number },
 		signal?: AbortSignal
 	): Promise<number> {
 		return this.#operations.run(signal, (operation) => {
@@ -578,7 +617,7 @@ export class SearchCollection<
 
 	/** Pull the source once and commit each batch separately. SearchImportError.completed excludes any unconfirmed batch. */
 	import(
-		source: AsyncIterable<RecordInput<K, F>> | Iterable<RecordInput<K, F>>,
+		source: AsyncIterable<RecordInput<F>> | Iterable<RecordInput<F>>,
 		settings: { batchSize?: number } | AbortSignal = {},
 		signal?: AbortSignal
 	): Promise<number> {
@@ -602,10 +641,7 @@ export class SearchCollection<
 					4096
 				)
 
-				let iterator:
-					| AsyncIterator<RecordInput<K, F>>
-					| Iterator<RecordInput<K, F>>
-					| undefined
+				let iterator: AsyncIterator<RecordInput<F>> | Iterator<RecordInput<F>> | undefined
 				let completed = 0
 				let current = new Batch(this.#schema)
 
@@ -791,7 +827,7 @@ export class SearchCollection<
 	}
 
 	/** Build a parenthesized predicate without WHERE, using logical field names. */
-	where(expression: Filter<Columns<K, F>>, settings?: { alias: string }): Fragment {
+	where(expression: Filter<F>, settings?: { alias: string }): Fragment {
 		if (settings === undefined) {
 			return filter(this.#schema, expression)
 		}
@@ -890,7 +926,7 @@ export class SearchCollection<
 				checkProjection(this.#schema, part, plan.names, plan.scored)
 
 				for (let row of part.rows) {
-					let id = resultKey(this.#schema, row)
+					let key = resultKey(this.#schema, row)
 					let fields = decode(
 						this.#schema,
 						plan.names,
@@ -906,9 +942,9 @@ export class SearchCollection<
 							)
 						}
 
-						result.push({ id, fields, score } as T)
+						result.push({ key, fields, score } as T)
 					} else {
-						result.push({ id, fields } as T)
+						result.push({ key, fields } as T)
 					}
 				}
 			}
@@ -919,7 +955,7 @@ export class SearchCollection<
 
 	/** Rank all matching rows. Cosine queries exclude stored vectors with unsafe norms. */
 	knn<const S extends Projection<ResultFields<K, F>> = undefined>(
-		query: Knn<K, F, S>,
+		query: Knn<F, S>,
 		signal?: AbortSignal
 	): Promise<ScoredHit<K, F, S>[]> {
 		return this.#operations.run(signal, (operation) => {
@@ -939,7 +975,7 @@ export class SearchCollection<
 
 	/** Rank by BM25 with the selected index's analyzer and corpus statistics. */
 	fulltext<const S extends Projection<ResultFields<K, F>> = undefined>(
-		query: Fulltext<F, I, S>,
+		query: Fulltext<K, F, I, S>,
 		signal?: AbortSignal
 	): Promise<ScoredHit<K, F, S>[]> {
 		return this.#operations.run(signal, (operation) => {
@@ -949,7 +985,7 @@ export class SearchCollection<
 
 	/** Rank the union of both candidate pools. candidateFilter applies after fusion. */
 	hybrid<const S extends Projection<ResultFields<K, F>> = undefined>(
-		query: Hybrid<F, I, S>,
+		query: Hybrid<K, F, I, S>,
 		signal?: AbortSignal
 	): Promise<Hit<K, F, S>[]> {
 		return this.#operations.run(signal, (operation) => {

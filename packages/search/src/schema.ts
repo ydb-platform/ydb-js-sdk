@@ -174,11 +174,7 @@ function checkedIndex(schema: Schema, name: string, input: Index): Index {
 		for (let key of prefix) {
 			let type = schema.columns.get(key)
 
-			if (
-				(key === 'id' && schema.shorthand) ||
-				key === index.field ||
-				!(keyType(type) || type instanceof BoolType)
-			) {
+			if (key === index.field || !(keyType(type) || type instanceof BoolType)) {
 				throw new TypeError(`Invalid prefix column "${key}" for ${name}`)
 			}
 		}
@@ -236,8 +232,7 @@ function checkedIndex(schema: Schema, name: string, input: Index): Index {
 
 type Layout = {
 	table: string
-	id?: Key
-	primaryKey?: readonly string[]
+	primaryKey: readonly string[]
 	fields: Fields
 	columns?: Readonly<Partial<Record<string, string>>>
 	indexes?: Indexes
@@ -258,7 +253,6 @@ export class Schema {
 	readonly row: StructType
 	readonly primaryKey: readonly string[]
 	readonly keyPositions: readonly number[]
-	readonly shorthand: boolean
 	readonly #upsert: Fragment
 	readonly scoreAlias: UnsafeString
 
@@ -266,29 +260,11 @@ export class Schema {
 	readonly lookup: readonly string[]
 
 	constructor(definition: Layout) {
-		options(
-			definition,
-			['id', 'primaryKey', 'table', 'fields', 'indexes', 'columns'],
-			'collection'
-		)
+		options(definition, ['primaryKey', 'table', 'fields', 'indexes', 'columns'], 'collection')
 		this.table = definition.table
 		this.tableId = Object.freeze(quote(this.table))
 
-		let { id, primaryKey } = definition
-		this.shorthand = Object.hasOwn(definition, 'id')
-
-		if (this.shorthand === Object.hasOwn(definition, 'primaryKey')) {
-			throw new TypeError('Specify either id or primaryKey')
-		}
-
-		if (this.shorthand) {
-			if (!keyType(id)) {
-				throw new TypeError('id must be a Utf8 or integer key type from @ydbjs/value')
-			}
-
-			this.columns.set('id', id)
-			primaryKey = ['id']
-		}
+		let { primaryKey } = definition
 
 		if (!Array.isArray(primaryKey) || primaryKey.length === 0) {
 			throw new TypeError('primaryKey must be a non-empty array of field names')
@@ -305,11 +281,7 @@ export class Schema {
 
 		for (let [name, field] of Object.entries(input)) {
 			quote(name)
-			if (
-				(name === 'id' && this.shorthand) ||
-				name.startsWith('$') ||
-				name.startsWith('__ydb_')
-			) {
+			if (name.startsWith('$') || name.startsWith('__ydb_')) {
 				throw new TypeError(`Reserved field "${name}"`)
 			}
 
@@ -370,10 +342,6 @@ export class Schema {
 			}
 		}
 
-		if (this.shorthand && this.columns.size === 1) {
-			throw new TypeError('A collection requires at least one field')
-		}
-
 		let indexes = definition.indexes
 		if (indexes !== undefined) {
 			object(indexes, 'indexes')
@@ -416,7 +384,7 @@ export class Schema {
 
 		this.definition = Object.freeze({
 			table: this.table,
-			...(this.shorthand ? { id: id! } : { primaryKey: this.primaryKey }),
+			primaryKey: this.primaryKey,
 			fields: Object.freeze(fields),
 			...(columns && { columns }),
 			indexes: Object.freeze(Object.fromEntries(this.indexes)),

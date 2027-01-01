@@ -448,7 +448,7 @@ export class YDBVector extends MastraVector implements AsyncDisposable {
 				throw new Error('Expected object metadata in YDBVector')
 			}
 
-			let item: QueryResult = { id: hit.id, score, metadata: metadata as Metadata }
+			let item: QueryResult = { id: hit.key, score, metadata: metadata as Metadata }
 			if ('embedding' in hit.fields) {
 				item.vector = Array.from(hit.fields.embedding)
 			}

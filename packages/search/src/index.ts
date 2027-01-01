@@ -1,5 +1,6 @@
 export {
 	SearchCollection,
+	defineCollection,
 	SearchImportError,
 	type SearchRecords,
 	type InferId,

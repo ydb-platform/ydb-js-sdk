@@ -53,6 +53,7 @@ test('jsonFilter validates and snapshots a map before requesting embeddings', ()
 })
 
 let fields = {
+	id: new Utf8Type(),
 	metadata: new JsonType(),
 	extra: new OptionalType(new JsonType()),
 	body: new Utf8Type(),
@@ -60,7 +61,7 @@ let fields = {
 
 let schema = new Schema({
 	table: 'docs',
-	id: new Utf8Type(),
+	primaryKey: ['id'],
 	fields,
 	columns: { metadata: 'doc-meta' },
 })

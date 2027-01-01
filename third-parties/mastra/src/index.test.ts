@@ -190,7 +190,7 @@ test('Mastra delegates full-text and hybrid requests without owning the SQL pool
 				{ text, vector: [1, 0], prefix: { language: 'en' }, fields: ['body'], limit: 5 },
 				operation
 			),
-		passage: ({ id, fields }) => ({ id: String(id.articleId), text: fields.body }),
+		passage: ({ key, fields }) => ({ id: String(key.articleId), text: fields.body }),
 	})
 
 	expect(await bm25.execute!({ text: 'setup' }, { abortSignal: signal })).toEqual([])

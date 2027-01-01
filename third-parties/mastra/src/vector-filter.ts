@@ -163,7 +163,10 @@ export function bindFilter(filter: unknown, operation: 'query' | 'delete' = 'que
 			if (name === '$and' || name === '$or') {
 				let branches = list(value, name, (branch) => visit(branch, depth + 1, negated))
 
-				groups.push((fields) => ({ [name]: branches.map((branch) => branch(fields)) }))
+				groups.push((fields) => {
+					let conditions = branches.map((branch) => branch(fields))
+					return name === '$and' ? { $and: conditions } : { $or: conditions }
+				})
 			} else if (name === '$not') {
 				let child = visit(value, depth + 1, true)
 

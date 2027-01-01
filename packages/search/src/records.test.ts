@@ -11,8 +11,8 @@ import { mockTables } from './table.fixtures.ts'
 
 let definition = {
 	table: 'passages',
-	id: new Uint64Type(),
-	fields: { source: new Utf8Type(), body: new Utf8Type() },
+	primaryKey: ['id'] as const,
+	fields: { id: new Uint64Type(), source: new Utf8Type(), body: new Utf8Type() },
 }
 
 let first = { id: 1n, source: 'docs', body: 'first' }

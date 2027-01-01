@@ -4,9 +4,9 @@ import { expect, test } from 'vitest'
 import { rerank } from './ranking.ts'
 
 let hits = [
-	{ id: 'a', fields: { body: 'Install' }, score: 1 },
-	{ id: 'b', fields: { body: 'Install again' }, score: 1 },
-	{ id: 'c', fields: { body: 'Troubleshoot' }, score: 0 },
+	{ key: 'a', fields: { body: 'Install' }, score: 1 },
+	{ key: 'b', fields: { body: 'Install again' }, score: 1 },
+	{ key: 'c', fields: { body: 'Troubleshoot' }, score: 0 },
 ]
 
 function getText(hit: { fields: { body: string } }) {
@@ -36,8 +36,8 @@ test('reranking is stable, projects only texts and keeps the original scores', a
 })
 
 test('hybrid order is the tiebreaker and no retrieval score is manufactured', async () => {
-	let unscored = hits.map(({ id, fields }) => {
-		return { id, fields: { body: fields.body } }
+	let unscored = hits.map(({ key, fields }) => {
+		return { key, fields: { body: fields.body } }
 	})
 
 	let results = await rerank(unscored, { query, getText, limit: 4, score: async () => [0, 0, 0] })

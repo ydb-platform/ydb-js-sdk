@@ -10,8 +10,9 @@ declare let vector: Float32Array
 
 await using collection = new SearchCollection(sql, {
 	table: 'guides',
-	id: new Utf8Type(),
+	primaryKey: ['id'],
 	fields: {
+		id: new Utf8Type(),
 		body: new Utf8Type(),
 		features: { vector: Float32Vector, dimensions: 384 },
 	},
@@ -31,7 +32,7 @@ let diverse = await collection.ann(
 // @ts-expect-error MMR uses the vector in YDB without adding it to the projection.
 void diverse[0]!.fields.features
 
-let id: string = diverse[0]!.id
+let id: string = diverse[0]!.key
 let similarity: number = diverse[0]!.score
 let text: string = diverse[0]!.fields.body
 void [id, similarity, text]

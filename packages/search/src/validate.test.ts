@@ -24,8 +24,9 @@ import { describeCollection, validateDescription } from './validate.js'
 function articles() {
 	return new Schema({
 		table: 'articles',
-		id: new Uint64Type(),
+		primaryKey: ['id'],
 		fields: {
+			id: new Uint64Type(),
 			language: new Utf8Type(),
 			body: new Utf8Type(),
 			embedding: { vector: Float32Vector, dimensions: 3 },
