@@ -52,6 +52,10 @@ class Statements<R extends TablesRelationalConfig> {
 		return select(this.#session, fields)
 	}
 
+	selectDistinct<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {
+		return select(this.#session, fields, [], true)
+	}
+
 	insert<T extends YdbTable>(table: T) {
 		return insert(this.#session, table, 'insert')
 	}

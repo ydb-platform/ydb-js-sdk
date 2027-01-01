@@ -79,6 +79,7 @@ interface Join {
 interface SelectConfig {
 	from: Source
 	ctes: readonly YdbCTE[]
+	distinct: boolean
 	fields: YdbSelection | undefined
 	joins: Join[]
 	where?: SQL | undefined
@@ -145,7 +146,7 @@ function clauses<T>(
 }
 
 function projection(
-	{ from, fields, joins, groupBy, having, orderBy }: SelectConfig,
+	{ from, fields, joins, groupBy, having, distinct, orderBy }: SelectConfig,
 	nested: boolean
 ) {
 	let sources = new Map<Relation, 'inner' | 'left'>([[relation(from), 'inner']])
@@ -225,9 +226,13 @@ function projection(
 					`LEFT JOIN projection "${name}" requires a non-nullable column in "${sourceName(table)}"`
 				)
 			}
-			// A hidden match marker must not add another grouping key.
+			// A hidden key must not affect grouping or distinguish otherwise identical rows.
 			let marker =
-				groupBy?.length || having ? sql`IF(COUNT(${column}) > 0ul, true, null)` : column
+				groupBy?.length || having
+					? sql`IF(COUNT(${column}) > 0ul, true, null)`
+					: distinct
+						? sql`IF(${column} IS NOT NULL, true, null)`
+						: column
 			index = expressions.push(marker) - 1
 		}
 		markers.set(name, index)
@@ -235,8 +240,10 @@ function projection(
 
 	let next = 0
 	let projected: ProjectedField[] = []
-	let groupedNames =
-		groupBy?.length || (nested && orderBy?.length) ? new Map<Field, string>() : undefined
+	let projectedNames =
+		groupBy?.length || distinct || (nested && orderBy?.length)
+			? new Map<Field, string>()
+			: undefined
 	if (orderBy && !nested) orderColumns(orderBy, (column) => aliases.add(column.name))
 	let list = expressions.map((field, index) => {
 		let name: string
@@ -259,15 +266,15 @@ function projection(
 		}
 
 		let value = expression(field)
-		groupedNames?.set(value, name)
+		projectedNames?.set(value, name)
 		return sql`${value} AS ${sql.identifier(name)}`
 	})
 	if (nested && orderBy)
 		orderColumns(orderBy, (column) => {
-			if (aliases.has(column.name) && !groupedNames?.has(column as YdbColumn))
+			if (aliases.has(column.name) && !projectedNames?.has(column as YdbColumn))
 				throw new Error(`ORDER BY column "${column.name}" is shadowed by a SELECT alias`)
 		})
-	return { list, columns, markers, projected, groupedNames }
+	return { list, columns, markers, projected, projectedNames }
 }
 
 function rewrite<T>(items: T[], map: (item: T) => T) {
@@ -290,11 +297,12 @@ function pagination(value: number, clause: string) {
 }
 
 function build(config: SelectConfig, nested = false) {
-	let { list, columns, markers, projected, groupedNames } = projection(config, nested)
+	let { list, columns, markers, projected, projectedNames } = projection(config, nested)
 	if (nested && config.ctes.length)
 		throw new Error('Declare named expressions in the outer query')
 	let requires: YdbCTE[] = []
-	let query = sql`SELECT ${sql.join(list, sql`, `)} FROM ${sourceSQL(config.from, requires)}`
+	let keyword = config.distinct ? sql`SELECT DISTINCT` : sql`SELECT`
+	let query = sql`${keyword} ${sql.join(list, sql`, `)} FROM ${sourceSQL(config.from, requires)}`
 	for (let { table, kind, on } of config.joins) {
 		let join = kind === 'left' ? sql`LEFT JOIN` : sql`INNER JOIN`
 		query.append(sql` ${join} ${sourceSQL(table, requires)} ON ${on}`)
@@ -303,17 +311,17 @@ function build(config: SelectConfig, nested = false) {
 	if (config.groupBy?.length) query.append(sql` GROUP BY ${sql.join(config.groupBy, sql`, `)}`)
 	if (config.having) query.append(sql` HAVING ${config.having}`)
 	if (config.orderBy?.length) {
-		// After aggregation, YQL resolves ORDER BY against the projected names.
-		let order = groupedNames
+		// After aggregation or DISTINCT, YQL resolves ORDER BY against the projected names.
+		let order = projectedNames
 			? config.orderBy.map((field) => {
-					if (groupedNames.has(field)) return sql.identifier(groupedNames.get(field)!)
+					if (projectedNames.has(field)) return sql.identifier(projectedNames.get(field)!)
 					if (field instanceof SQL) {
 						let [first, ...rest] = field.queryChunks
 						if (
 							(first instanceof YdbColumn || first instanceof SQL) &&
-							groupedNames.has(first)
+							projectedNames.has(first)
 						)
-							return new SQL([sql.identifier(groupedNames.get(first)!), ...rest])
+							return new SQL([sql.identifier(projectedNames.get(first)!), ...rest])
 					}
 					return field
 				})
@@ -559,7 +567,8 @@ export interface YdbSelectBuilder<Fields extends YdbSelection | undefined> {
 export function select<Fields extends YdbSelection | undefined = undefined>(
 	session: Pick<Session, 'all'>,
 	fields?: Fields,
-	ctes: readonly YdbCTE[] = []
+	ctes: readonly YdbCTE[] = [],
+	distinct = false
 ): YdbSelectBuilder<Fields> {
 	if (fields !== undefined && (!fields || typeof fields !== 'object' || Array.isArray(fields))) {
 		throw new TypeError('Expected an object of fields in select()')
@@ -571,6 +580,7 @@ export function select<Fields extends YdbSelection | undefined = undefined>(
 				from,
 				fields,
 				joins: [],
+				distinct,
 				ctes,
 			})
 		},
@@ -584,6 +594,9 @@ export function withQueries(session: Pick<Session, 'all'>, ctes: readonly YdbCTE
 	return {
 		select<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {
 			return select(session, fields, ctes)
+		},
+		selectDistinct<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {
+			return select(session, fields, ctes, true)
 		},
 	}
 }

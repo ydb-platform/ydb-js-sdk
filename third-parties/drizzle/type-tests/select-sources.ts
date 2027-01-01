@@ -101,3 +101,16 @@ let dynamic = db
 	.from(people)
 	.leftJoin(boss, eq(people.managerId, boss.id))
 expectTypeOf<Awaited<typeof dynamic>>().toEqualTypeOf<{ id: bigint; boss: bigint | null }[]>()
+
+let unique = db.$with('unique').as(db.selectDistinct({ owner: orders.userId }).from(orders))
+let distinct = db
+	.with(unique)
+	.selectDistinct()
+	.from(unique)
+	.orderBy(({ owner }) => owner)
+expectTypeOf<Awaited<typeof distinct>>().toEqualTypeOf<{ owner: bigint }[]>()
+let distinctJoin = db
+	.selectDistinct()
+	.from(users)
+	.leftJoin(manager, eq(users.managerId, manager.id))
+expectTypeOf<Awaited<typeof distinctJoin>>().toEqualTypeOf<Awaited<typeof reports>>()
