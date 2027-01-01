@@ -1,3 +1,4 @@
+export { countIf, sumIf } from './aggregates.js'
 export {
 	YdbTable,
 	YdbIndexView,
