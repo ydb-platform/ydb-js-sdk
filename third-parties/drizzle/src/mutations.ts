@@ -1,3 +1,4 @@
+import { isPromise } from 'node:util/types'
 import {
 	type GetColumnData,
 	QueryPromise,
@@ -22,7 +23,9 @@ type InsertMode = keyof typeof commands
 type Values<Model> = { [K in keyof Model]: Model[K] | SQL }
 type UpsertModel<T extends YdbTable> = T['$inferInsert'] & {
 	[
-		K in keyof T['_']['columns'] as T['_']['columns'][K]['_']['isPrimaryKey'] extends true
+		K in keyof T['_']['columns'] as T['_']['columns'][K]['_'] extends
+			| { isPrimaryKey: true }
+			| { hasRuntimeDefault: true }
 			? K
 			: never
 	]: GetColumnData<T['_']['columns'][K]>
@@ -134,6 +137,28 @@ export class Mutation<T extends YdbTable = YdbTable> extends QueryPromise<void> 
 	}
 }
 
+function omitted(field: YdbColumn, mode: InsertMode | 'update', key: string) {
+	if (mode === 'update') return field.onUpdateFn
+	if (mode === 'insert') {
+		if (field.defaultFn) return field.defaultFn
+		if (field.default === undefined && field.onUpdateFn) return field.onUpdateFn
+	}
+	// A client-generated value in UPSERT would also overwrite an existing row.
+	if (mode === 'upsert' && (field.defaultFn || field.onUpdateFn)) {
+		throw new Error(
+			`Supply an explicit value for "${key}" in upsert or use insert() or update()`
+		)
+	}
+	if (
+		mode === 'replace' ||
+		(mode === 'upsert' && field.primary) ||
+		(!field.hasDefault && (field.notNull || field.primary))
+	) {
+		throw new Error(`Missing value for column "${key}" in ${mode}`)
+	}
+	return undefined
+}
+
 function collect(
 	table: YdbTable,
 	rows: readonly Record<string, unknown>[],
@@ -145,11 +170,13 @@ function collect(
 	let fields = Object.entries(schema)
 	let columns: YdbColumn[] = []
 	let cells: unknown[] = []
+	let pending: Array<{ index: number; generate: () => unknown }> | undefined
 	for (let [index, row] of rows.entries()) {
 		if (!row || typeof row !== 'object' || Array.isArray(row)) {
 			throw new TypeError('Expected a row object')
 		}
-		for (let key of Object.keys(row)) {
+		let supplied = Object.keys(row)
+		for (let key of supplied) {
 			if (!Object.hasOwn(schema, key)) throw new Error(`Unknown column "${key}"`)
 		}
 		let position = 0
@@ -157,17 +184,12 @@ function collect(
 			let own = Object.hasOwn(row, key)
 			let value = own ? row[key] : undefined
 			if (value === undefined) {
-				// REPLACE resets omitted columns even when the row already exists.
-				if (
-					mode === 'replace' ||
-					(mode === 'upsert' && column.primary) ||
-					(mode !== 'update' && !column.hasDefault && (column.notNull || column.primary))
-				) {
-					throw new Error(`Missing value for column "${key}" in ${mode}`)
-				}
+				let generate = omitted(column, mode, key)
 				if (!own && key in row && Object.getPrototypeOf(row) !== Object.prototype)
 					throw new TypeError(`Use a plain object with "${key}" as an own property`)
-				continue
+				if (!generate) continue
+				pending ??= []
+				pending.push({ index: cells.length, generate })
 			}
 			if (value === null && column.notNull) throw new Error(`Column "${key}" cannot be null`)
 			if (mode === 'update' && column.primary) {
@@ -179,14 +201,29 @@ function collect(
 			cells.push(value)
 		}
 		if (position !== columns.length) throw new Error('All rows must specify the same columns')
-		if (position === 0 && mode === 'insert') {
+		if (!supplied.length && (mode === 'insert' || mode === 'update')) {
 			let prototype = Object.getPrototypeOf(row)
 			if (prototype !== Object.prototype && prototype !== null)
-				throw new TypeError('Use a plain object for a default-only insert')
+				throw new TypeError(`Use a plain object for a default-only ${mode}`)
 		}
 	}
 	if (!columns.length && (mode !== 'insert' || !fields.some(([, field]) => field.hasDefault)))
 		throw new Error(`No values provided for ${mode}`)
+	// Validate the full batch first. The same generated values are used by toSQL() and all session attempts.
+	if (pending) {
+		for (let { index, generate } of pending) {
+			let field = columns[index % columns.length]!
+			let value = generate()
+			if (isPromise(value)) {
+				// The synchronous builder cannot return the invalid promise to its caller.
+				void value.catch(() => {})
+				throw new TypeError(`Expected a synchronous value for "${field.name}"`)
+			}
+			if (value === undefined || (value === null && field.notNull))
+				throw new TypeError(`Invalid generated value for "${field.name}"`)
+			cells[index] = value
+		}
+	}
 	return { columns, cells }
 }
 

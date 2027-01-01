@@ -56,7 +56,7 @@ class Statements<R extends TablesRelationalConfig> {
 		return insert(this.#session, table, 'insert')
 	}
 
-	/** Supply the full key. Omitted columns keep their values on existing rows and use server defaults on new rows. */
+	/** Supply the full key and client-generated fields. Omitted columns keep existing values or use server defaults on insert. */
 	upsert<T extends YdbTable>(table: T) {
 		return insert(this.#session, table, 'upsert')
 	}

@@ -60,6 +60,7 @@
 		"drizzle-orm": "1.0.0-rc.6"
 	},
 	"devDependencies": {
+		"@ydbjs/api": "^7.0.0-alpha.1",
 		"@ydbjs/core": "~7.0.0-alpha.1",
 		"@ydbjs/query": "^7.0.0-alpha.1",
 		"drizzle-orm": "1.0.0-rc.6"

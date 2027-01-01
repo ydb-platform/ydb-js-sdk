@@ -8,6 +8,7 @@ import {
 	type ColumnBuilderBaseConfig,
 	type ColumnBuilderRuntimeConfig,
 	type ColumnType,
+	type SQL,
 	entityKind,
 	isSQLWrapper,
 } from 'drizzle-orm'
@@ -73,9 +74,42 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 		)
 	}
 
+	/** Called synchronously once per omitted INSERT value when values() builds a statement. */
+	$defaultFn(fn: T extends { isAutoincrement: true } ? never : () => T['data'] | SQL) {
+		if (typeof fn !== 'function') throw new TypeError('Expected a synchronous default function')
+		if (this.#config.hasDefault) throw new Error('Column already has a default')
+		return new YdbColumnBuilder<T & { hasDefault: true; hasRuntimeDefault: true }>(
+			...this.#options({ defaultFn: fn, hasDefault: true })
+		)
+	}
+
+	/** Fills an omitted SET value once per UPDATE and supplies INSERT values without another default. */
+	$onUpdateFn(
+		fn: T extends { isPrimaryKey: true } | { isAutoincrement: true }
+			? never
+			: () => T['data'] | SQL
+	) {
+		if (typeof fn !== 'function') throw new TypeError('Expected a synchronous update function')
+		if (this.#config.onUpdateFn) throw new Error('Column already has an update function')
+		if (
+			this.#config.hasDefault &&
+			this.#config.default === undefined &&
+			!this.#config.defaultFn
+		)
+			throw new Error('Serial columns cannot have update functions')
+		return new YdbColumnBuilder<T & { hasDefault: true; hasRuntimeDefault: true }>(
+			...this.#options({ onUpdateFn: fn })
+		)
+	}
+
+	$onUpdate(fn: Parameters<this['$onUpdateFn']>[0]) {
+		return this.$onUpdateFn(fn)
+	}
+
 	build(table: YdbTable, key: string) {
 		let field = new YdbColumn(table, {
 			...this.#config,
+			hasDefault: this.#config.hasDefault || this.#config.onUpdateFn !== undefined,
 			name: this.#config.name || key,
 		})
 		if (this.#config.vector)
