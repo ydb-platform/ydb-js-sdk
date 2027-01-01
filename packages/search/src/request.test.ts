@@ -238,7 +238,7 @@ test('only unambiguous indexes can be omitted and hybrid budgets follow the requ
 	let ambiguous = new Schema({
 		table: 'docs',
 		fields,
-		id: docs.id,
+		id: docs.definition.id!,
 		indexes: {
 			...Object.fromEntries(docs.indexes),
 			another: { kind: 'fulltext', field: 'language' },

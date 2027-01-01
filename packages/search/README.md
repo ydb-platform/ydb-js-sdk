@@ -4,7 +4,7 @@ Search YDB row tables by vector similarity, full-text relevance or a combination
 The alpha targets the [YDB main build exercised in CI](../../.github/workflows/search.yml).
 Search sends typed parameters through Query v7 and requires YDB to support implicit parameter types.
 The [catalog](../../examples/search/src/catalog.ts) builds a vector index with `createIndex`, selects candidates with `ann` and reranks them with `knn`.
-The [knowledge base](../../examples/search/src/knowledge.ts) shows BM25 and hybrid search.
+The [knowledge base](../../examples/search/src/knowledge.ts) uses a composite key to keep translations of the same article separate in BM25 and hybrid search.
 The TypeScript examples create uniquely named tables and remove them on exit.
 
 Install compatible versions of `@ydbjs/core`, `@ydbjs/query`, `@ydbjs/value` and `@ydbjs/search` together. The first three are peer dependencies. An adapter that accepts the application's SQL tag and Value classes must share those package instances. If a valid tag or type is rejected, check for duplicate installations with `npm ls @ydbjs/core @ydbjs/query @ydbjs/value`.
@@ -99,11 +99,55 @@ await using docs = new SearchCollection(sql, {
 ```
 
 Construction checks the definition locally.
-Use a row table with one primary key. The logical key is always `id`.
+Use a row table. The `id` shorthand declares a single key column. To name key columns explicitly, declare them in `fields` and supply `primaryKey` in YDB key order.
 Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
 `validate()` checks the full read and write contract, including undeclared required columns without defaults. For a read-only projection over an incompatible layout, such as a table with a nullable embedding, query the table directly with the SQL tag.
 The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
 Supply an optional final `AbortSignal` to bound the operation, including retries.
+
+### Use a composite primary key
+
+Two tenants can store the same document number. Use both columns to identify a document.
+
+```ts
+await using documents = new SearchCollection(sql, {
+  table: 'documents',
+  primaryKey: ['tenantId', 'documentId'],
+
+  fields: {
+    tenantId: new Utf8Type(),
+    documentId: new Uint64Type(),
+    title: new Utf8Type(),
+    embedding: { vector: Float32Vector, dimensions: 3 },
+  },
+
+  indexes: {
+    embeddingByTenant: {
+      kind: 'vector',
+      field: 'embedding',
+      prefix: ['tenantId'],
+      similarity: 'cosine',
+    },
+  },
+})
+
+let key = { tenantId: 'west', documentId: 42n }
+
+await documents.patch(key, { title: 'Restore a backup' }, signal)
+let [row] = await documents.get([key], { fields: ['title'] }, signal)
+let hits = await documents.ann(
+  { prefix: { tenantId: key.tenantId }, vector: [1, 0, 0], fields: ['title'], limit: 5 },
+  signal
+)
+```
+
+The example assumes the table and index already exist. See [provisioning](#provision-a-new-table) for setup.
+Use required Utf8, Int32, Uint32, Int64 or Uint64 fields. Each key column appears exactly once. For a definition stored in a variable, keep the order with `primaryKey: ['tenantId', 'documentId'] as const`.
+`documents.primaryKey` lists the logical column names. `columns` can map each one to a physical name.
+`upsert`, `import` and `get` use flat records. The projection above returns `tenantId`, `documentId` and `title`.
+Each search hit carries the entire key in `hit.id`. Pass it directly to `patch`, or use `get([hit.id])` and `delete([hit.id])`. A key object must contain exactly the named key columns.
+For a single named key such as `primaryKey: ['sku']`, use `get(['A42'])`. The row has a `sku` field and the hit has a scalar `id`.
+The primary key identifies a row. A prefix selects an index partition for the search. Enforce access permissions in application code.
 
 ### Map an existing table
 
@@ -247,12 +291,13 @@ No data is sampled. A successful check does not establish vector quality, concur
 When creating a vector table, Search records each physical vector column's codec, dimensions and optional `model` ID in a versioned table attribute. The serialized layout must fit in 4,096 bytes.
 The first vector write, vector index build or `DocumentStore.add()` with embeddings checks this layout via `DescribeTable` unless creation or validation has already checked it. This requires permission to describe the table.
 `await docs.validateVectors(signal)` checks the vector layout without requiring an index or checking the nullability of unrelated columns. A mismatch throws. For application tables created outside Search, a vector index can confirm format and dimensions. Without either source of information, the method returns `false`. A declared `model` always requires a matching table attribute.
-The first point lookup, write or search checks the physical primary key with `DescribeTable` unless creation or validation has already confirmed it. Grant schema read permission. The collection caches a successful check and uses the caller's session inside a transaction.
+The first point lookup, write or search checks the ordered physical primary key with `DescribeTable` unless creation or validation has already confirmed it. Grant schema read permission. The collection caches a successful check and uses the caller's session inside a transaction.
+`patch` and `delete` also send explicit key columns to YDB. Key columns cannot be patched.
 Reopen the collection or run `validate()` after replacing the table or changing its schema. Coordinate DDL with writers. A schema check cannot protect against a concurrent table replacement.
 
 ## Write records
 
-`id` is the only primary key and must be unique across the collection. Prefixes group index entries and do not provide tenant isolation.
+The complete primary key must be unique within each batch. Individual components may repeat.
 For [full-text indexes](https://ydb.tech/docs/en/dev/fulltext-indexes?version=main#relevance), integer IDs map directly to document IDs. With a Utf8 key, YDB main manages an extra row ID and unique index. Keep using your own string IDs for writes, lookups and deletes.
 Supply every field, including explicit `null` for absent `OptionalType` values. For `Optional<Json>`, JavaScript `null` means SQL `NULL` and `new Json('null')` means a present JSON null. Lookups and search hits preserve this distinction. Other JSON values decode to native JavaScript values.
 Keep exact numeric IDs in typed columns because JSON uses JavaScript number precision.
@@ -277,7 +322,7 @@ let total = await docs.count({ filter: { language: 'en' } }, signal)
 await docs.patch(1n, { title: 'Updated guide' }, signal)
 ```
 
-`get` returns flat rows and always includes the ID. Without `fields` it reads all columns including vectors. `count(signal)` counts the whole collection and returns a bigint. `patch` changes the supplied columns of an existing row only. An absent key stays absent. Use explicit null to clear a nullable field. The primary key is immutable.
+`get` returns flat rows and always includes every key column. Without `fields` it reads all columns including vectors. `count(signal)` counts the whole collection and returns a bigint. `patch` changes the supplied columns of an existing row only. An absent key stays absent. Use explicit null to clear a nullable field. The primary key is immutable.
 
 To refresh passages, declare a required source column and use one replacement per source. Compute embeddings before calling the method.
 
@@ -300,9 +345,9 @@ let removed = await passages.deleteWhere(
 )
 ```
 
-Both methods require `serializableReadWrite` or `strictSerializableReadWrite` and check the single-column primary key through `DescribeTable` on the same lease before reading keys.
+Both methods require `serializableReadWrite` or `strictSerializableReadWrite` and check the entire primary key through `DescribeTable` on the same lease before reading keys.
 Both methods return the number of previously matching rows. Each reads at most `maxRows + 1` keys and writes in the same serializable transaction. A scan can still examine many rows. Set `maxRows` from 1 to 4,096. Exceeding the budget fails the entire operation. For replacement the budget covers the union of old and new IDs.
-`deleteWhere` requires a nonempty filter. `replaceWhere` accepts equality on one or more required string, integer or boolean fields other than the ID. Each incoming record must match all of them. Existing IDs outside the group are rejected. Supply one nonempty complete batch. Use `deleteWhere` to remove a group entirely.
+`deleteWhere` requires a nonempty filter. `replaceWhere` accepts equality on one or more required string, integer or boolean fields and can scope a group by a component of a composite key. Each incoming record must match all of them. Existing IDs outside the group are rejected. Supply one nonempty complete batch. Use `deleteWhere` to remove a group entirely.
 Scope all operations in trusted code. A filter may still match the whole table. After a lost commit response inspect the group before deciding whether to retry.
 
 ## Combine search records and application SQL
@@ -355,7 +400,7 @@ let titles = await docs.hybrid(
 )
 ```
 
-- `knn` ranks matching rows exactly. Use `filter: { id: { in: candidateIds } }` to rerank a non-empty list of ANN candidates. Separate search calls can observe different snapshots.
+- `knn` ranks matching rows exactly. Use `filter: { id: { in: candidateIds } }` to rerank a non-empty list of ANN candidates. For composite keys use `filter: { $or: candidates.map(hit => hit.id) }` on a non-empty candidate list. Independent `in` lists would also match combinations missing from the list. Separate search calls can observe different snapshots.
 - `ann` searches a named vector index. Bind every declared prefix column by equality. An approximate search can miss neighbors or return fewer hits.
 - `fulltext` uses BM25 with standard tokenization and lowercase normalization by default. A prefixed index computes statistics separately per group.
 - `hybrid` uses native reciprocal rank fusion. Both indexes must have the same prefix fields. Each branch admits up to its own `candidates` count (1–65,536, default 10 × `limit` per branch). Weights default to 1 each and affect ranking, not admission to the pool. The optional `candidateFilter` runs after fusion, before the final limit.
@@ -397,7 +442,7 @@ Select only the fields you need because the result is materialized in memory.
 
 Use `mmr` with `knn`, `ann` or `hybrid` to select diverse results in YDB. Set `limit <= mmr.fetchK <= 256`.
 The original search determines the candidate pool. Hybrid search fuses both branches first and applies any `candidateFilter` before selecting up to `fetchK` candidates. Its default budget per branch is 10 × `fetchK`.
-MMR picks the highest query cosine first, then balances query cosine against the largest cosine with a previous selection. Use nonzero vectors. The default `lambda` is 0.5. Set it to 0 for diversity after the first result or 1 for pure query cosine. Ties within the pool favor the smaller primary key.
+MMR picks the highest query cosine first, then balances query cosine against the largest cosine with a previous selection. Use nonzero vectors. The default `lambda` is 0.5. Set it to 0 for diversity after the first result or 1 for pure query cosine. Ties within the pool favor the smaller primary key in the declared column order.
 One snapshot query returns the selected fields in MMR order. Candidate vectors stay in YDB unless explicitly projected. Vector hits retain their original score. Hybrid hits have no score.
 The [standalone YQL example](../../examples/search/mmr.yql) shows the same selection on a fixed pool.
 

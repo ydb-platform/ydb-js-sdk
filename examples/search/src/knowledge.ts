@@ -20,23 +20,24 @@ let signal = AbortSignal.timeout(120_000)
 // Requires HybridRank and full-text indexes with prefix columns.
 await using articles = new SearchCollection(sql, {
 	table: table.name,
-	id: new Uint64Type(),
+	primaryKey: ['language', 'articleId'],
 
 	fields: {
-		title: new Utf8Type(),
 		language: new Utf8Type(),
+		articleId: new Uint64Type(),
+		title: new Utf8Type(),
 		year: new Uint32Type(),
 		embedding: { vector: Float32Vector, dimensions: 3 },
 	},
 
 	indexes: {
-		lexical: {
+		titleByLanguage: {
 			kind: 'fulltext',
 			field: 'title',
 			prefix: ['language'],
 		},
 
-		semantic: {
+		embeddingByLanguage: {
 			kind: 'vector',
 			field: 'embedding',
 			prefix: ['language'],
@@ -51,11 +52,11 @@ await articles.create(signal)
 
 let imported = await articles.import(
 	[
-		{ id: 1n, title: 'Сбой питания', language: 'ru', year: 2025, embedding: [1, 0, 0] },
-		{ id: 2n, title: 'Сбой сети', language: 'ru', year: 2022, embedding: [9, 1, 0] },
-		{ id: 3n, title: 'Перезапуск', language: 'ru', year: 2026, embedding: [4, 1, 0] },
-		{ id: 4n, title: 'Power outage', language: 'en', year: 2025, embedding: [1, 0, 0] },
-		{ id: 5n, title: 'Monitoring', language: 'en', year: 2026, embedding: [0, 0, 1] },
+		{ articleId: 1n, title: 'Сбой питания', language: 'ru', year: 2025, embedding: [1, 0, 0] },
+		{ articleId: 2n, title: 'Сбой сети', language: 'ru', year: 2022, embedding: [9, 1, 0] },
+		{ articleId: 3n, title: 'Перезапуск', language: 'ru', year: 2026, embedding: [4, 1, 0] },
+		{ articleId: 1n, title: 'Power outage', language: 'en', year: 2025, embedding: [1, 0, 0] },
+		{ articleId: 2n, title: 'Network issue', language: 'en', year: 2026, embedding: [0, 0, 1] },
 	],
 	{ batchSize: 2 },
 	signal
@@ -63,10 +64,21 @@ let imported = await articles.import(
 
 assert.equal(imported, 5)
 
-await articles.createIndex('lexical', signal)
-await articles.validate({ indexes: ['lexical'] }, signal)
+let russian = { language: 'ru', articleId: 1n }
+let english = { language: 'en', articleId: 1n }
 
-await articles.createIndex('semantic', signal)
+await articles.patch(english, { title: 'Power failure' }, signal)
+
+let translations = await articles.get([russian, english], { fields: ['title'] }, signal)
+assert.deepEqual(
+	translations.map((row) => row.title),
+	['Сбой питания', 'Power failure']
+)
+
+await articles.createIndex('titleByLanguage', signal)
+await articles.validate({ indexes: ['titleByLanguage'] }, signal)
+
+await articles.createIndex('embeddingByLanguage', signal)
 await articles.validate(signal)
 
 let text = 'сбой'
@@ -85,7 +97,8 @@ let lexical = await articles.fulltext(
 )
 
 assert.equal(lexical.length, 1)
-assert.equal(lexical[0]?.id, 1n)
+assert.equal(lexical[0]?.id.language, russian.language)
+assert.equal(lexical[0]?.id.articleId, russian.articleId)
 
 console.log('BM25 matches', lexical)
 
@@ -96,7 +109,7 @@ let hybrid = await articles.hybrid(
 		vector: [1, 0, 0],
 		prefix,
 		candidateFilter: recent,
-		fields: ['title', 'year', 'language'],
+		fields: ['title', 'year'],
 		limit: 5,
 	},
 	signal
@@ -105,8 +118,14 @@ let hybrid = await articles.hybrid(
 assert(hybrid.length > 0)
 
 for (let hit of hybrid) {
-	assert.equal(hit.fields.language, 'ru')
+	assert.equal(hit.id.language, 'ru')
 	assert(hit.fields.year >= 2024)
 }
 
 console.log('Hybrid ranking', hybrid)
+
+await articles.delete([english], signal)
+
+let remaining = await articles.get([english, russian], { fields: ['title'] }, signal)
+assert.equal(remaining.length, 1)
+assert.equal(remaining[0]?.language, 'ru')

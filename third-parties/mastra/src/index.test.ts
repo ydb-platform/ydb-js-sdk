@@ -1,7 +1,9 @@
+import { create } from '@bufbuild/protobuf'
+import { DescribeTableResultSchema } from '@ydbjs/api/table'
 import { expect, test } from 'vitest'
 import { query } from '@ydbjs/query'
 import { DocumentStore, SearchCollection } from '@ydbjs/search'
-import { Utf8Type } from '@ydbjs/value/primitive'
+import { Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import { resultPart, startClientServer } from '../../../packages/query/src/client.fixtures.ts'
@@ -137,16 +139,24 @@ test('Mastra delegates full-text and hybrid requests without owning the SQL pool
 		},
 	})
 
-	mockTables(server)
+	let tables = mockTables(server)
+	tables.set(
+		'/local/articles',
+		create(DescribeTableResultSchema, {
+			primaryKey: ['language', 'articleId'],
+		})
+	)
+
 	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
 	await using manuals = new DocumentStore(sql, { table: 'manuals' })
 
 	await using articles = new SearchCollection(sql, {
 		table: 'articles',
-		id: new Utf8Type(),
+		primaryKey: ['language', 'articleId'],
 		fields: {
-			body: new Utf8Type(),
 			language: new Utf8Type(),
+			articleId: new Uint64Type(),
+			body: new Utf8Type(),
 			embedding: { vector: Float32Vector, dimensions: 2 },
 		},
 		indexes: {
@@ -174,7 +184,7 @@ test('Mastra delegates full-text and hybrid requests without owning the SQL pool
 				{ text, vector: [1, 0], prefix: { language: 'en' }, fields: ['body'], limit: 5 },
 				operation
 			),
-		passage: ({ id, fields }) => ({ id, text: fields.body }),
+		passage: ({ id, fields }) => ({ id: String(id.articleId), text: fields.body }),
 	})
 
 	expect(await bm25.execute!({ text: 'setup' }, { abortSignal: signal })).toEqual([])

@@ -1,32 +1,43 @@
 import { type Fragment, type QueryClient, type Transaction, fragment, join } from '@ydbjs/query'
 import { compileFragment } from '@ydbjs/query/interop'
-import { List, ListType } from '@ydbjs/value/list'
+import { Tuple } from '@ydbjs/value/tuple'
 import { BoolType, type Primitive, Uint64 } from '@ydbjs/value/primitive'
 
 import { filter } from './filter.js'
+import {
+	type EncodedKey,
+	encodeKey,
+	keyCondition,
+	keyToken,
+	resultToken,
+	resultValues,
+	rowKey,
+} from './keys.js'
 import { type Schema, entries, keyType, options, positive } from './schema.js'
 import { checkPrimaryKey, checkVectors, describeTable } from './storage.js'
 import { batch, encodeField, scalar } from './values.js'
 
 export function patchStatement(schema: Schema, id: unknown, changes: unknown) {
-	let columns = ['id']
-	let assignments = entries(changes, 'patch').map(([name, value]) => {
-		let type = schema.columns.get(name)
-		if (!type || name === 'id' || value === undefined) {
-			throw new TypeError(`Invalid patch field "${name}"`)
-		}
-
-		columns.push(name)
-		return fragment`${encodeField(schema, name, type, value)}`
-	})
-
-	if (!assignments.length) {
+	let patch = entries(changes, 'patch')
+	if (!patch.length) {
 		throw new TypeError('Expected at least one patch field')
 	}
 
-	let key = scalar(schema.id, id)
+	let key = encodeKey(schema, id)
+	let names = [...schema.primaryKey]
+	let values = (key instanceof Tuple ? key.items : [key]).map((part) => fragment`${part}`)
 
-	return fragment`UPDATE ${schema.tableId} ON (${schema.columnList(columns)}) VALUES (${key}, ${join(assignments, ', ')})`
+	for (let [name, value] of patch) {
+		let type = schema.columns.get(name)
+		if (!type || schema.primaryKey.includes(name) || value === undefined) {
+			throw new TypeError(`Invalid patch field "${name}"`)
+		}
+
+		names.push(name)
+		values.push(fragment`${encodeField(schema, name, type, value)}`)
+	}
+
+	return fragment`UPDATE ${schema.tableId} ON (${schema.columnList(names)}) VALUES (${join(values, ', ')})`
 }
 
 function replacement(schema: Schema, group: unknown, records: unknown, maxRows: number) {
@@ -39,7 +50,10 @@ function replacement(schema: Schema, group: unknown, records: unknown, maxRows: 
 	let rows = batch(schema, records)
 	let conditions = entries(group, 'replacement filter').map(([name, input]) => {
 		let type = schema.columns.get(name)
-		if (name === 'id' || (!keyType(type) && !(type instanceof BoolType))) {
+		if (
+			(schema.primaryKey.length === 1 && schema.primaryKey.includes(name)) ||
+			(!keyType(type) && !(type instanceof BoolType))
+		) {
 			throw new TypeError(
 				`Expected a required string, integer or boolean group field, got "${name}"`
 			)
@@ -84,7 +98,7 @@ export function groupWrite(
 			: undefined
 
 	let table = schema.tableId
-	let keyColumn = schema.column('id')
+	let columns = schema.columnList(schema.primaryKey)
 	let scope = next?.where ?? filter(schema, request.filter)
 	let limit = new Uint64(BigInt(maxRows + 1))
 	let select: Fragment
@@ -92,17 +106,17 @@ export function groupWrite(
 
 	if (next) {
 		let ids = next.rows.items.map((row) => {
-			let key = row.items[schema.idPosition] as Primitive
-			retained.add(key.value)
+			let key = rowKey(schema, row)
+			retained.add(keyToken(key))
 			return key
 		})
 
 		// Read both the current group and every incoming key in the same serializable attempt.
-		let incoming = new List(ids, new ListType(schema.id))
-		select = fragment`SELECT ${keyColumn} AS \`id\`, (${next.where}) AS matchesGroup FROM ${table}
-			WHERE (${next.where}) OR ${keyColumn} IN ${incoming}`
+		let incoming = keyCondition(schema, ids)
+		select = fragment`SELECT ${columns}, (${next.where}) AS \`__ydb_matches_group\` FROM ${table}
+			WHERE (${next.where}) OR ${incoming}`
 	} else {
-		select = fragment`SELECT ${keyColumn} FROM ${table} WHERE ${scope}`
+		select = fragment`SELECT ${columns} FROM ${table} WHERE ${scope}`
 	}
 
 	let lookup = compileFragment(fragment`${select} LIMIT ${limit}`)
@@ -124,7 +138,7 @@ export function groupWrite(
 
 		let {
 			resultSets: [result],
-		} = await tx.execute<[[unknown, boolean?]]>(lookup.text, lookup.params, {
+		} = await tx.execute<[unknown[]]>(lookup.text, lookup.params, {
 			rowMode: 'array',
 			signal,
 		})
@@ -136,15 +150,15 @@ export function groupWrite(
 			throw new RangeError(`More than maxRows (${maxRows}) records matched`)
 		}
 
-		let obsolete: Primitive[] = []
+		let obsolete: EncodedKey[] = []
 
-		for (let [id, matches] of result.rows) {
-			if (next && matches !== true) {
+		for (let row of result.rows) {
+			if (next && row[schema.primaryKey.length] !== true) {
 				throw new Error('Replacement ID belongs to another group')
 			}
 
-			if (!retained.has(id)) {
-				obsolete.push(scalar(schema.id, id))
+			if (!retained.has(resultToken(schema, row))) {
+				obsolete.push(resultValues(schema, row))
 			}
 		}
 
@@ -158,10 +172,8 @@ export function groupWrite(
 		}
 
 		if (obsolete.length) {
-			let ids = new List(obsolete, new ListType(schema.id))
-			statements.push(
-				fragment`DELETE FROM ${table} WHERE ${keyColumn} IN ${ids} AND ${scope}`
-			)
+			let ids = keyCondition(schema, obsolete)
+			statements.push(fragment`DELETE FROM ${table} WHERE ${ids} AND ${scope}`)
 		}
 
 		if (statements.length) {

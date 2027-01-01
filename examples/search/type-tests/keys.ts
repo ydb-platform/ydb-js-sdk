@@ -1,0 +1,92 @@
+import type { SQLClient, TX } from '@ydbjs/query'
+import { type InferId, type InferInput, type InferRow, SearchCollection } from '@ydbjs/search'
+import { OptionalType } from '@ydbjs/value/optional'
+import { Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
+import { Float32Vector } from '@ydbjs/value/vector'
+
+declare let sql: SQLClient
+declare let tx: TX
+
+let fields = {
+	tenant: new Utf8Type(),
+	id: new Uint64Type(),
+	title: new Utf8Type(),
+	author: new OptionalType(new Utf8Type()),
+	embedding: { vector: Float32Vector, dimensions: 2 },
+}
+
+let table = 'documents'
+await using docs = new SearchCollection(sql, {
+	table,
+	fields,
+	primaryKey: ['tenant', 'id'],
+	columns: { tenant: 'owner', id: 'doc_number' },
+	indexes: {
+		byTenant: { kind: 'vector', field: 'embedding', prefix: ['tenant'], similarity: 'cosine' },
+		global: { kind: 'vector', field: 'embedding', similarity: 'cosine' },
+		titles: { kind: 'fulltext', field: 'title', prefix: ['tenant'] },
+	},
+})
+
+let key: InferId<typeof docs> = { tenant: 'west', id: 8n }
+let prefix = { tenant: 'west' }
+let vector = [1, 0]
+let row: InferInput<typeof docs> = { ...key, title: 'Search', author: null, embedding: vector }
+let names: readonly ['tenant', 'id'] = docs.primaryKey
+
+await docs.upsert([row])
+let [stored] = await docs.get([key])
+let record: InferRow<typeof docs> = stored!
+let [summary] = await docs.get([key], { fields: ['title'] })
+let number: bigint = summary!.id
+let owner: string = summary!.tenant
+void [record, number, owner, names]
+
+let records = docs.withTransaction(tx)
+let other: InferId<typeof records> = key
+await records.patch(other, { title: 'Updated' })
+await records.delete([{ tenant: 'east', id: new Uint64(8n) }])
+
+let [hit] = await docs.ann({ index: 'byTenant', vector, prefix, fields: ['title'], limit: 1 })
+await docs.fulltext({ text: 'search', filter: { id: 8n }, prefix, limit: 5 })
+await docs.get([hit!.id])
+let title: string = hit!.fields.title
+let id: bigint = hit!.id.id
+void [title, id]
+
+// @ts-expect-error Both parts of a composite key are required.
+await docs.get([{ id: 8n }])
+// @ts-expect-error The ID column alone is not the primary key.
+await docs.delete([8n])
+// @ts-expect-error The key is immutable even in a patch with mutable fields.
+await records.patch(key, { tenant: 'east', title: 'Moved' })
+// @ts-expect-error Unknown components are not part of this key.
+await docs.get([{ ...key, extra: true }])
+// @ts-expect-error A lookup only includes projected columns and the primary key.
+void summary!.embedding
+// @ts-expect-error Column was not requested.
+void hit!.fields.author
+// @ts-expect-error Key columns are already available on hit.id.
+void hit!.fields.tenant
+// @ts-expect-error Key columns must exist.
+void new SearchCollection(sql, { table, fields, primaryKey: ['missing'] })
+// @ts-expect-error Key columns cannot repeat.
+void new SearchCollection(sql, { table, fields, primaryKey: ['id', 'id'] })
+// @ts-expect-error Nullable fields cannot be key columns.
+void new SearchCollection(sql, { table, fields, primaryKey: ['author'] })
+// @ts-expect-error Vectors cannot be key columns.
+void new SearchCollection(sql, { table, fields, primaryKey: ['embedding'] })
+// @ts-expect-error A primary key needs at least one column.
+void new SearchCollection(sql, { table, fields, primaryKey: [] })
+// @ts-expect-error The two key declaration forms are mutually exclusive.
+void new SearchCollection(sql, { table, fields, id: new Utf8Type(), primaryKey: ['tenant'] })
+
+await using items = new SearchCollection(sql, {
+	table: 'items',
+	fields: { sku: new Utf8Type(), title: new Utf8Type() },
+	primaryKey: ['sku'],
+})
+let sku: InferId<typeof items> = 'a'
+await items.get([sku])
+// @ts-expect-error Single-column lookups use scalar values.
+await items.get([{ sku }])

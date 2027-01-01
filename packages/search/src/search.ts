@@ -137,7 +137,7 @@ function select(schema: Schema, request: Common, plan: Plan) {
 			})
 		)
 	} else {
-		let columns = [fragment`${schema.column('id')}`]
+		let columns = [schema.columnList(schema.primaryKey)]
 		if (plan.score) {
 			columns.push(fragment`${plan.score} AS ${schema.scoreAlias}`)
 		}
@@ -210,6 +210,15 @@ export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }
 	})
 }
 
+function textFilter(schema: Schema, index: Index, input: unknown) {
+	let excluded = [...(index.prefix ?? []), index.field]
+	if (schema.shorthand) {
+		excluded.push('id')
+	}
+
+	return filter(schema, input, { excluded })
+}
+
 export function fulltext(
 	schema: Schema,
 	request: Common & Text & { prefix?: unknown; filter?: unknown }
@@ -228,11 +237,7 @@ export function fulltext(
 	conditions.push(fragment`${score} > 0`)
 
 	if (request.filter !== undefined) {
-		conditions.push(
-			filter(schema, request.filter, {
-				excluded: ['id', ...(index.prefix ?? []), index.field],
-			})
-		)
+		conditions.push(textFilter(schema, index, request.filter))
 	}
 
 	return select(schema, request, {
@@ -355,9 +360,7 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 	let conditions = prefix(schema, keys, request.prefix)
 
 	if (request.candidateFilter !== undefined) {
-		conditions.push(
-			filter(schema, request.candidateFilter, { excluded: ['id', ...keys, text.field] })
-		)
+		conditions.push(textFilter(schema, text, request.candidateFilter))
 	}
 
 	let relevance = fragment`FulltextScore(${schema.column(text.field)}, ${searchText(request.text)})`

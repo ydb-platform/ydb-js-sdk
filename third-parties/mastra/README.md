@@ -147,7 +147,9 @@ The default document search uses BM25. With an embedding model, choose `mode: 'k
 
 ## Search an application collection
 
-For a `SearchCollection` with a `body` field and text and vector indexes prefixed by `language`, keep the prefix and result limit in application code. The embedding function belongs to the application.
+Suppose each translation in a `SearchCollection` has a `body` field and a composite key `['language', 'articleId']`.
+Both the text and vector indexes use `language` as a prefix.
+The application fixes the language, so the tool can return just the article number as a string. The embedding function belongs to the application.
 
 ```ts
 let searchArticles = createYDBSearchTool({
@@ -168,7 +170,7 @@ let searchArticles = createYDBSearchTool({
       signal
     )
   },
-  passage: ({ id, fields }) => ({ id: String(id), text: fields.body }),
+  passage: ({ id, fields }) => ({ id: String(id.articleId), text: fields.body }),
 })
 ```
 
