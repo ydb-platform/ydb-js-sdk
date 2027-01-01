@@ -8,7 +8,7 @@ import {
 	sql,
 } from 'drizzle-orm'
 import type { YdbColumn, YdbTable } from './core.js'
-import { checkTable, compile } from './dialect.js'
+import { checkPredicate, checkTable, compile } from './dialect.js'
 import type { ExecuteOptions, Session } from './session.js'
 
 type Writer = Pick<Session, 'run'>
@@ -73,7 +73,8 @@ function collect(
 		}
 		let position = 0
 		for (let [key, column] of fields) {
-			let value = Object.hasOwn(row, key) ? row[key] : undefined
+			let own = Object.hasOwn(row, key)
+			let value = own ? row[key] : undefined
 			if (value === undefined) {
 				// REPLACE resets omitted columns even when the row already exists.
 				if (
@@ -82,6 +83,8 @@ function collect(
 				) {
 					throw new Error(`Missing value for column "${key}" in ${mode}`)
 				}
+				if (!own && key in row && Object.getPrototypeOf(row) !== Object.prototype)
+					throw new TypeError(`Use a plain object with "${key}" as an own property`)
 				continue
 			}
 			if (value === null && column.notNull) throw new Error(`Column "${key}" cannot be null`)
@@ -130,6 +133,7 @@ function filtered(session: Writer, query: SQL) {
 		where(condition: SQL | undefined) {
 			if (!(condition instanceof SQL))
 				throw new TypeError('Expected a SQL condition in where()')
+			checkPredicate(condition)
 			return new Mutation(session, sql`${query} WHERE ${condition}`)
 		},
 	}
@@ -139,10 +143,11 @@ export function update<T extends YdbTable>(session: Writer, table: T) {
 	return {
 		set(values: UpdateSet<T>) {
 			let { columns, cells } = collect(table, [values], 'update')
-			let assignments = columns.map(
-				(column, index) =>
-					sql`${sql.identifier(column.name)} = ${sql.param(cells[index], column)}`
-			)
+			let assignments = columns.map((column, index) => {
+				let value = cells[index]
+				if (value instanceof SQL) checkPredicate(value)
+				return sql`${sql.identifier(column.name)} = ${sql.param(value, column)}`
+			})
 			return filtered(session, sql`UPDATE ${table} SET ${sql.join(assignments, sql`, `)}`)
 		},
 	}
