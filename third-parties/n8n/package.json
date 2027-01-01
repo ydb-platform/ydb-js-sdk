@@ -42,7 +42,9 @@
 			"dist/YdbChatMemory.node.js",
 			"dist/YdbVectorStore.node.js",
 			"dist/YdbSearch.node.js",
-			"dist/YdbDocumentStore.node.js"
+			"dist/YdbDocumentStore.node.js",
+			"dist/YdbDatabase.node.js",
+			"dist/YdbQueryTool.node.js"
 		]
 	},
 	"publishConfig": {
@@ -55,12 +57,15 @@
 		"test:integration": "cd ../.. && vitest --run --project int third-parties/n8n/tests --no-passWithNoTests"
 	},
 	"dependencies": {
+		"@bufbuild/protobuf": "^2.16.0",
 		"@langchain/core": ">=1.1.29 <2.0.0",
 		"@n8n/ai-node-sdk": "0.40.19",
 		"@ydbjs/abortable": "^7.0.0-alpha.1",
+		"@ydbjs/api": "^7.0.0-alpha.2",
 		"@ydbjs/auth": "^7.0.0-alpha.1",
 		"@ydbjs/auth-yandex-cloud": "^0.3.0-alpha.1",
 		"@ydbjs/core": "~7.0.0-alpha.2",
+		"@ydbjs/error": "^7.0.0-alpha.1",
 		"@ydbjs/langchain": "^0.3.0-alpha.2",
 		"@ydbjs/query": "^7.0.0-alpha.2",
 		"@ydbjs/search": "^7.0.0-alpha.1",

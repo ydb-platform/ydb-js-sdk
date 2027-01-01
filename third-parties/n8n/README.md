@@ -8,6 +8,7 @@ The development target is n8n 2.50.23 with `n8n-workflow` 2.50.16 and `@n8n/ai-n
 
 - [Remember a conversation](#remember-a-conversation)
 - [Search manuals and product data](SEARCH.md)
+- [Query and write tables or expose a read-only query to an agent](DATABASE.md)
 
 ## Install from a checkout
 
