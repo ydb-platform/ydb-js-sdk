@@ -215,6 +215,7 @@ export class YdbSearch implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
+		icon: 'file:../icons/search.svg',
 		name: 'ydbSearch',
 		displayName: 'YDB Search',
 		description: 'Search YDB by text, vector similarity or hybrid rank',

@@ -30,6 +30,7 @@ export class YdbDocumentStore implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
+		icon: 'file:../icons/document-store.svg',
 		name: 'ydbDocumentStore',
 		displayName: 'YDB Document Store',
 		group: ['transform'],
