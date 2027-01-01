@@ -21,6 +21,8 @@ import type {
 	TableRelationalConfig,
 	TablesRelationalConfig,
 } from 'drizzle-orm/relations'
+import { orderColumns } from './order-columns.js'
+import { bindQuery } from './select.js'
 import { YdbColumn } from './columns.js'
 import { predicate, record } from './relations-filters.js'
 import { joinAlias, joinKeys, keyColumns, parentKeys } from './relations-keys.js'
@@ -245,6 +247,17 @@ export function relationalSQL(
 		)
 		let order =
 			params.orderBy === undefined ? undefined : relationsOrderToSQL(table, params.orderBy)
+		if (!parent && order) {
+			orderColumns(order, (field) => {
+				let name = field.name
+				if (
+					(selected.includes(name) && columns[name] !== field) ||
+					nested.some((edge) => edge.key === name) ||
+					extras?.selection.some((extra) => extra.key === name)
+				)
+					throw new Error(`ORDER BY column "${name}" is shadowed by a relational field`)
+			})
+		}
 		let orderBy = order ? sql` ORDER BY ${new SQL(order)}` : sql.empty()
 		let keys: (YdbColumn | SQL)[] = []
 		let rank: SQL | undefined
@@ -346,5 +359,5 @@ export function relationalSQL(
 	}
 
 	let result = build(root, config)
-	return { sql: statements.append(result.sql), selection: result.selection }
+	return { sql: bindQuery(statements.append(result.sql)), selection: result.selection }
 }
