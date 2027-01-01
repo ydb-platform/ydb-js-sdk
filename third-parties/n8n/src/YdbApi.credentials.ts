@@ -6,15 +6,6 @@ export class YdbApi implements ICredentialType {
 	documentationUrl = 'https://ydb.tech/docs/en/reference/ydb-sdk/auth'
 	properties: INodeProperties[] = [
 		{
-			displayName: 'Connection String',
-			name: 'connectionString',
-			type: 'string',
-			default: '',
-			placeholder: 'grpcs://host:2135/database',
-			required: true,
-			description: 'Endpoint and database path. Use grpcs:// for TLS.',
-		},
-		{
 			displayName: 'Authentication',
 			name: 'auth',
 			type: 'options',
@@ -22,9 +13,32 @@ export class YdbApi implements ICredentialType {
 			options: [
 				{ name: 'Access Token', value: 'token' },
 				{ name: 'Username and Password', value: 'password' },
-				{ name: 'Yandex Cloud Service Account', value: 'serviceAccount' },
+				{ name: 'Yandex Cloud Service Account Key', value: 'serviceAccount' },
+				{
+					name: 'Metadata',
+					value: 'metadata',
+					description: 'Use the service account attached to the worker',
+				},
 				{ name: 'Anonymous', value: 'anonymous' },
 			],
+		},
+		{
+			displayName:
+				'Use the service account attached to the n8n host. Configure N8N_YDB_METADATA_CONNECTION_STRING on the server and each worker.',
+			name: 'metadataNotice',
+			type: 'notice',
+			displayOptions: { show: { auth: ['metadata'] } },
+			default: '',
+		},
+		{
+			displayName: 'Connection String',
+			name: 'connectionString',
+			displayOptions: { hide: { auth: ['metadata'] } },
+			type: 'string',
+			default: '',
+			placeholder: 'grpcs://host:2135/database',
+			required: true,
+			description: 'Endpoint and database path. Use grpcs:// for TLS.',
 		},
 		{
 			displayName: 'Access Token',
@@ -63,6 +77,7 @@ export class YdbApi implements ICredentialType {
 		{
 			displayName: 'CA Certificate (PEM)',
 			name: 'ca',
+			displayOptions: { hide: { auth: ['metadata'] } },
 			type: 'string',
 			default: '',
 			typeOptions: { rows: 4 },
