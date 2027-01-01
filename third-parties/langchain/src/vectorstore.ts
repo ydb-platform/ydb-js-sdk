@@ -4,7 +4,7 @@ import { abortable, linkSignals } from '@ydbjs/abortable'
 import { loggers } from '@ydbjs/debug'
 import { type QueryClient, identifier } from '@ydbjs/query'
 import { type QueryClientHandle, type QueryClientSource, inQueryScope } from '@ydbjs/query/interop'
-import { jsonObject } from '@ydbjs/search'
+import { maxBatchRows, maxVectorDimensions } from '@ydbjs/search/interop'
 import { Float32Vector } from '@ydbjs/value/vector'
 import type { Callbacks } from '@langchain/core/callbacks/manager'
 import type { EmbeddingsInterface } from '@langchain/core/embeddings'
@@ -18,6 +18,7 @@ import { type RunnableConfig, ensureConfig } from '@langchain/core/runnables'
 import { Document } from '@langchain/core/documents'
 import type { BaseRetriever, BaseRetrieverInput } from '@langchain/core/retrievers'
 
+import { DocumentBatches, type DocumentRow } from './batches.js'
 import { acquireClient } from './connection.js'
 import { SearchRetriever, assertQuery } from './retriever.js'
 import { DocumentSearch, metadataFilter, searchLayout } from './search.js'
@@ -275,12 +276,21 @@ function documentIds(documents: Document[], options: YDBVectorStoreAddOptions) {
 	return options.ids === undefined ? ids : ids.slice()
 }
 
-function documentFields({ pageContent, metadata = {} }: Document) {
-	if (typeof pageContent !== 'string' || !pageContent.isWellFormed()) {
-		throw new YDBVectorStoreArgumentError('Expected a Unicode string for pageContent.')
+function validateCoordinates(vector: ArrayLike<number>) {
+	for (let index = 0; index < vector.length; index++) {
+		let coordinate = vector[index]!
+		if (!Number.isFinite(coordinate) || !Number.isFinite(Math.fround(coordinate))) {
+			throw new YDBVectorStoreArgumentError(`Vector coordinate ${index} must be finite.`)
+		}
+	}
+}
+
+function embeddingValue(vector: ArrayLike<number>) {
+	if (Array.isArray(vector) || vector instanceof Float32Array || vector instanceof Float64Array) {
+		return vector
 	}
 
-	return { pageContent, metadata: jsonObject(metadata) }
+	return new Float32Vector(vector)
 }
 
 function assertPositiveInteger(option: string, value: number): void {
@@ -387,8 +397,8 @@ export class YDBVectorStore extends VectorStore {
 		this.#batchSize = settings.batchSize ?? 32
 		assertPositiveInteger('batchSize', this.#batchSize)
 
-		if (this.#batchSize > 4096) {
-			throw new YDBVectorStoreConfigError('batchSize cannot exceed 4096.')
+		if (this.#batchSize > maxBatchRows) {
+			throw new YDBVectorStoreConfigError(`batchSize cannot exceed ${maxBatchRows}.`)
 		}
 
 		if ('dropExistingTable' in config) {
@@ -502,39 +512,78 @@ export class YDBVectorStore extends VectorStore {
 		}
 	}
 
-	/**
-	 * Insert or replace documents using pre-computed embedding vectors.
-	 *
-	 * Uses `UPSERT` semantics: if a document with the same ID already exists it
-	 * is overwritten, not duplicated.  Documents without an explicit `id` receive
-	 * a random UUID.
-	 *
-	 * @param vectors - Embedding vectors, one per document (same order).
-	 * @param documents - Documents to store.
-	 * @returns The ID of every inserted/updated document (same order as input).
-	 */
+	/** Upsert precomputed embeddings in input order. Each write batch commits independently. */
 	async addVectors(
 		vectors: ArrayLike<number>[],
 		documents: Document[],
 		options: YDBVectorStoreAddOptions = {}
 	): Promise<string[]> {
-		return this.#run(options, async (operation) => {
+		return this.#run(options, (operation) => {
 			assertSameLength('vectors', vectors.length, 'documents', documents.length)
 			let ids = documentIds(documents, options)
-			this.#validateDimensions(vectors)
+			let dimension = this.#validateDimensions(vectors)
 
-			for (let i = 0; i < vectors.length; i += this.#batchSize) {
-				// oxlint-disable-next-line no-await-in-loop
-				await this.#writeBatch(
-					vectors.slice(i, i + this.#batchSize),
-					documents.slice(i, i + this.#batchSize).map(documentFields),
-					ids.slice(i, i + this.#batchSize),
-					operation
-				)
+			return this.#writeDocuments(documents, ids, operation, dimension, vectors)
+		})
+	}
+
+	/**
+	 * Embed and upsert documents in order, within the row and byte limits.
+	 * Earlier batches stay committed if a later batch fails. Use stable IDs for retries.
+	 */
+	async addDocuments(
+		documents: Document[],
+		options: YDBVectorStoreAddOptions = {}
+	): Promise<string[]> {
+		return this.#run(options, (operation) => {
+			let ids = documentIds(documents, options)
+			let dimension = this.#search.vectorDimensions(this.#pendingDrop !== undefined)
+
+			return this.#writeDocuments(documents, ids, operation, dimension)
+		})
+	}
+
+	async #writeDocuments(
+		documents: Document[],
+		ids: string[],
+		operation: { signal: AbortSignal },
+		dimension: number | undefined,
+		vectors?: ArrayLike<number>[]
+	) {
+		let batches = new DocumentBatches(documents, ids, this.#batchSize)
+
+		// Wait for each write before requesting more embeddings.
+		/* oxlint-disable no-await-in-loop */
+		for (;;) {
+			operation.signal.throwIfAborted()
+
+			let batch = batches.next(dimension)
+			if (!batch) return ids
+
+			let { offset, rows } = batch
+
+			if (!vectors && offset === 0 && this.#dimension !== undefined) {
+				await this.#checkIndex(operation, 'write')
 			}
 
-			return ids
-		})
+			let embeddings = vectors
+				? vectors.slice(offset, offset + rows.length)
+				: await this.#embedDocuments(rows, operation.signal, dimension)
+
+			dimension = embeddings[0]!.length
+			await this.#writeBatch(rows, embeddings, operation)
+		}
+		/* oxlint-enable no-await-in-loop */
+	}
+
+	async #embedDocuments(batch: DocumentRow[], signal: AbortSignal, dimension?: number) {
+		let texts = batch.map((row) => row.document)
+		let vectors = await abortable(signal, this.embeddings.embedDocuments(texts))
+
+		assertSameLength('vectors', vectors.length, 'documents', batch.length)
+		this.#validateDimensions(vectors, dimension)
+
+		return vectors
 	}
 
 	#validateDimensions(
@@ -550,9 +599,9 @@ export class YDBVectorStore extends VectorStore {
 				)
 			}
 
-			if (!Number.isSafeInteger(length) || length < 1 || length > 16384) {
+			if (!Number.isSafeInteger(length) || length < 1 || length > maxVectorDimensions) {
 				throw new YDBVectorStoreArgumentError(
-					'Vector dimension must be a positive integer up to 16384.'
+					`Vector dimension must be a positive integer up to ${maxVectorDimensions}.`
 				)
 			}
 
@@ -564,91 +613,28 @@ export class YDBVectorStore extends VectorStore {
 				)
 			}
 
-			for (let index = 0; index < length; index++) {
-				if (
-					!Number.isFinite(vector[index]) ||
-					!Number.isFinite(Math.fround(vector[index]!))
-				) {
-					throw new YDBVectorStoreArgumentError(
-						`Vector coordinate ${index} must be finite.`
-					)
-				}
-			}
+			validateCoordinates(vector)
 		}
 
 		return dimension
 	}
 
 	async #writeBatch(
+		documents: DocumentRow[],
 		vectors: ArrayLike<number>[],
-		documents: ReturnType<typeof documentFields>[],
-		ids: string[],
 		operation: Abortable
-	): Promise<void> {
+	) {
 		let rows = this.#search.vectors(vectors[0]!.length, this.#pendingDrop !== undefined)
-		let batch = documents.map((doc, i) => {
-			let vector = vectors[i]!
+		let records = documents.map((row, i) => ({
+			...row,
+			embedding: embeddingValue(vectors[i]!),
+		}))
 
-			return {
-				id: ids[i]!,
-				document: doc.pageContent,
-				metadata: doc.metadata,
-				embedding:
-					Array.isArray(vector) ||
-					vector instanceof Float32Array ||
-					vector instanceof Float64Array
-						? vector
-						: new Float32Vector(vector),
-			}
-		})
-
-		let write = rows.prepareUpsert(batch)
+		let write = rows.prepareUpsert(records)
 
 		await this.#ensureTable(operation, rows)
 		await this.#search.validate(rows, operation.signal)
 		await write(operation.signal)
-	}
-
-	/**
-	 * Embed and upsert documents in batches of at most `batchSize`.
-	 * Each batch commits separately; completed batches remain if a later batch fails.
-	 * IDs must be unique across the call and are resolved before embedding.
-	 * Supply stable IDs when retrying a failed call.
-	 */
-	async addDocuments(
-		documents: Document[],
-		options: YDBVectorStoreAddOptions = {}
-	): Promise<string[]> {
-		return this.#run(options, async (operation) => {
-			let ids = documentIds(documents, options)
-			let dimension = this.#dimension
-
-			for (let i = 0; i < documents.length; i += this.#batchSize) {
-				operation.signal?.throwIfAborted()
-				let batch = documents.slice(i, i + this.#batchSize).map(documentFields)
-
-				if (i === 0 && this.#dimension !== undefined) {
-					// oxlint-disable-next-line no-await-in-loop
-					await this.#checkIndex(operation, 'write')
-				}
-
-				// oxlint-disable-next-line no-await-in-loop
-				let vectors = await abortable(
-					operation.signal,
-					this.embeddings.embedDocuments(
-						batch.map((doc) => {
-							return doc.pageContent
-						})
-					)
-				)
-				assertSameLength('vectors', vectors.length, 'documents', batch.length)
-				dimension = this.#validateDimensions(vectors, dimension)
-				// oxlint-disable-next-line no-await-in-loop
-				await this.#writeBatch(vectors, batch, ids.slice(i, i + this.#batchSize), operation)
-			}
-
-			return ids
-		})
 	}
 
 	override async similaritySearch(

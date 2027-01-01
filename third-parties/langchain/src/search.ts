@@ -264,11 +264,19 @@ export class DocumentSearch implements AsyncDisposable {
 		return (this.#text ??= textRows(this.#client, this.#layout))
 	}
 
+	vectorDimensions(afterDrop: boolean) {
+		if (afterDrop) return this.#layout.indexVectorDimension
+
+		return (
+			this.#layout.indexVectorDimension ??
+			this.#vectors?.definition.fields.embedding.dimensions
+		)
+	}
+
 	vectors(dimensions: number, afterDrop = false) {
 		// A batch queued behind DROP must capture its values against the next table.
 		let rows = afterDrop ? undefined : this.#vectors
-		let expected =
-			this.#layout.indexVectorDimension ?? rows?.definition.fields.embedding.dimensions
+		let expected = this.vectorDimensions(afterDrop)
 
 		if (expected !== undefined && expected !== dimensions) {
 			throw new YDBVectorStoreArgumentError(

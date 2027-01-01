@@ -203,7 +203,9 @@ Invalid IDs fail before embedding or schema initialization.
 For `fromTexts()`, pass one metadata object for all texts or an array with one entry per text.
 
 `batchSize` limits both embedding requests and write batches. It defaults to 32 documents.
-A write batch can contain up to 4,096 rows and 8 MiB of estimated payload, including metadata and packed vectors.
+Both `addDocuments()` and `addVectors()` split writes automatically at 4,096 rows or 8 MiB of estimated payload, including IDs, text, serialized metadata and packed vectors.
+When the dimension is unknown, the first request reserves space for the largest supported vector per document. Subsequent requests use the actual dimension.
+A document that cannot fit on its own fails before embedding. If it fits only with a smaller vector, the store embeds it alone and checks the actual size before writing.
 `addDocuments()` captures text and serializes metadata for the current batch before requesting embeddings. Invalid JSON fails the batch before calling the model.
 Keep inputs for later batches intact until the promise settles. Batches commit sequentially and independently.
 If a later batch fails, earlier writes remain. Generated IDs stay fixed during internal retries. Supply stable IDs when retrying a failed call.

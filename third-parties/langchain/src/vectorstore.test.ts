@@ -1244,6 +1244,25 @@ test('an invalid first batch does not fix a dimension or run schema setup', asyn
 	expect(create).toHaveBeenCalledOnce()
 })
 
+test('an oversized row rejects the pending batch before embedding or writing', async () => {
+	let { client, execute, create } = fakeClient()
+	let embedDocuments = vi.fn(embeddings.embedDocuments)
+	await using store = new YDBVectorStore(
+		{ ...embeddings, embedDocuments },
+		{ queryClient: client }
+	)
+
+	let documents = [
+		{ pageContent: 'first', metadata: {} },
+		{ pageContent: 'second', metadata: { payload: 'x'.repeat(8 * 1024 * 1024) } },
+	]
+
+	await expect(store.addDocuments(documents)).rejects.toThrow(/8 MiB/)
+	expect(embedDocuments).not.toHaveBeenCalled()
+	expect(create).not.toHaveBeenCalled()
+	expect(execute).not.toHaveBeenCalled()
+})
+
 test('metadata must be valid JSON before requesting embeddings', async () => {
 	let { client, create } = fakeClient()
 	let embedDocuments = vi.fn(embeddings.embedDocuments)
