@@ -116,7 +116,7 @@ export function bindCTEs(
 	query: SQL,
 	ctes: readonly YdbCTE[],
 	requires: readonly YdbCTE[],
-	resolve?: (expression: SQL, required: YdbCTE[]) => SQL
+	resolve: (expression: SQL, required: YdbCTE[]) => SQL
 ) {
 	if (!ctes.length && !requires.length) return query
 	let result = sql.empty()
@@ -130,7 +130,7 @@ export function bindCTEs(
 			throw new TypeError('Expected a $with() source')
 		if (declared.has(cte._.alias)) throw new Error(`Duplicate CTE "${cte._.alias}"`)
 		let dependencies = [...cte._.requires]
-		let body = resolve ? resolve(cte._.sql, dependencies) : cte._.sql
+		let body = resolve(cte._.sql, dependencies)
 		dependencies.forEach(checkBinding)
 		declared.set(cte._.alias, cte)
 		result.append(sql`${binding(cte)} = ${body};\n`)

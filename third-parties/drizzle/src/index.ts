@@ -6,7 +6,7 @@ import {
 	acquireQueryClient,
 } from '@ydbjs/query/interop'
 import { type SQL, type TablesRelationalConfig, TransactionRollbackError } from 'drizzle-orm'
-import { $with, type YdbCTE, type YdbSelection, select, withQueries } from './select.js'
+import { $with, type YdbCTE, type YdbSelection, bindQuery, select, withQueries } from './select.js'
 import type { YdbIndexView, YdbTable } from './core.js'
 import { YdbCount } from './count.js'
 import { insert, remove, update } from './mutations.js'
@@ -46,8 +46,8 @@ class Statements<R extends TablesRelationalConfig> {
 	}
 
 	/** Returns native rows from one result set. A statement without results returns an empty array. */
-	execute(query: SQL, options?: ExecuteOptions) {
-		return this.#session.execute(query, options)
+	async execute(query: SQL, options?: ExecuteOptions) {
+		return this.#session.execute(bindQuery(query), options)
 	}
 
 	/** Await a row count or select it as an uncorrelated scalar. For per-key counts use GROUP BY. */
