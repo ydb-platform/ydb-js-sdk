@@ -13,7 +13,19 @@ export class Session {
 		this.#client = client
 	}
 
-	async execute(query: SQL, { signal, timeout }: ExecuteOptions = {}) {
+	execute(query: SQL, options?: ExecuteOptions) {
+		return this.#execute<Record<string, unknown>>(query, 'object', options)
+	}
+
+	all(query: SQL, options?: ExecuteOptions) {
+		return this.#execute<unknown[]>(query, 'array', options)
+	}
+
+	async #execute<Row>(
+		query: SQL,
+		rowMode: 'object' | 'array',
+		{ signal, timeout }: ExecuteOptions = {}
+	) {
 		if (inQueryScope(this.#client)) {
 			throw new Error(
 				'Cannot start a separate query inside a callback on the same QueryClient.'
@@ -25,7 +37,7 @@ export class Session {
 			parameters['$p' + i] = params[i] as JSValue
 		}
 		let { resultSets } = await this.#client.retrySession({ signal, timeout }, (executor) =>
-			executor.execute<[Record<string, unknown>]>(sql, parameters)
+			executor.execute<[Row]>(sql, parameters, { rowMode })
 		)
 		if (resultSets.length > 1) {
 			throw new Error(

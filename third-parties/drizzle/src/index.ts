@@ -5,9 +5,11 @@ import {
 	acquireQueryClient,
 } from '@ydbjs/query/interop'
 import type { SQL } from 'drizzle-orm'
+import { type YdbSelection, select } from './select.js'
 import pkg from '../package.json' with { type: 'json' }
 import { type ExecuteOptions, Session } from './session.js'
 
+export type { YdbSelect, YdbSelection } from './select.js'
 export type { ExecuteOptions } from './session.js'
 
 class YdbDatabase implements AsyncDisposable {
@@ -26,6 +28,10 @@ class YdbDatabase implements AsyncDisposable {
 	/** Returns native rows from one result set. A statement without results returns an empty array. */
 	execute(query: SQL, options?: ExecuteOptions) {
 		return this.#session.execute(query, options)
+	}
+
+	select<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {
+		return select(this.#session, fields)
 	}
 
 	close() {
