@@ -4,6 +4,11 @@ Use the YDB JavaScript SDK v7 from a self-hosted n8n instance.
 The package is ESM only. Use Node.js 24.22.3 or later on the 24.x line, or Node.js 26.13.1 or later.
 The development target is n8n 2.50.23 with `n8n-workflow` 2.50.16 and `@n8n/ai-node-sdk` 0.40.19.
 
+## Choose a workflow
+
+- [Remember a conversation](#remember-a-conversation)
+- [Search manuals and product data](SEARCH.md)
+
 ## Install from a checkout
 
 Run these commands from the repository root with npm 11.

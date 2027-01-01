@@ -1,0 +1,94 @@
+{
+	"name": "Answer from YDB manuals with a direct retriever",
+	"active": false,
+	"nodes": [
+		{
+			"id": "input",
+			"name": "Ask the manual",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.3,
+			"position": [0, 0],
+			"parameters": {
+				"options": {}
+			}
+		},
+		{
+			"id": "qa",
+			"name": "Answer from manuals",
+			"type": "@n8n/n8n-nodes-langchain.chainRetrievalQa",
+			"typeVersion": 1.5,
+			"position": [280, 0],
+			"parameters": {
+				"promptType": "auto",
+				"options": {}
+			}
+		},
+		{
+			"id": "model",
+			"name": "Chat model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.2,
+			"position": [210, 220],
+			"parameters": {
+				"model": {
+					"__rl": true,
+					"mode": "id",
+					"value": "gpt-4o-mini"
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "manuals",
+			"name": "Manual search",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbSearch",
+			"typeVersion": 1,
+			"position": [480, 220],
+			"parameters": {
+				"mode": "retriever",
+				"source": "documents",
+				"searchMode": "fulltext",
+				"table": "n8n_manuals",
+				"topK": 3
+			}
+		}
+	],
+	"connections": {
+		"Ask the manual": {
+			"main": [
+				[
+					{
+						"node": "Answer from manuals",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Chat model": {
+			"ai_languageModel": [
+				[
+					{
+						"node": "Answer from manuals",
+						"type": "ai_languageModel",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Manual search": {
+			"ai_retriever": [
+				[
+					{
+						"node": "Answer from manuals",
+						"type": "ai_retriever",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	}
+}

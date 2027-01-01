@@ -1,0 +1,121 @@
+{
+	"name": "Find a passage and its context in YDB",
+	"active": false,
+	"nodes": [
+		{
+			"id": "manual",
+			"name": "Run example",
+			"type": "n8n-nodes-base.manualTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"id": "create",
+			"name": "Create manuals table",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDocumentStore",
+			"typeVersion": 1,
+			"position": [240, 0],
+			"parameters": {
+				"mode": "create",
+				"table": "n8n_manuals",
+				"useEmbeddings": false
+			}
+		},
+		{
+			"id": "upsert",
+			"name": "Save the Studio manual",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDocumentStore",
+			"typeVersion": 1,
+			"position": [480, 0],
+			"parameters": {
+				"mode": "upsert",
+				"table": "n8n_manuals",
+				"id": "studio-manual",
+				"content": "chunks",
+				"chunks": "[\"Charge the Studio headphones.\",\"To start pairing, hold the power button for five seconds.\",\"Select Studio in the Bluetooth menu.\"]",
+				"metadata": "{\"productId\":\"9007199254740993\",\"source\":\"Studio headphones manual\"}"
+			}
+		},
+		{
+			"id": "search",
+			"name": "Find pairing instructions",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbSearch",
+			"typeVersion": 1,
+			"position": [720, 0],
+			"parameters": {
+				"mode": "load",
+				"source": "documents",
+				"table": "n8n_manuals",
+				"searchMode": "fulltext",
+				"query": "pairing",
+				"topK": 1
+			}
+		},
+		{
+			"id": "context",
+			"name": "Read surrounding steps",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDocumentStore",
+			"typeVersion": 1,
+			"position": [960, 0],
+			"parameters": {
+				"mode": "context",
+				"table": "n8n_manuals",
+				"id": "={{ $json.id }}",
+				"version": "={{ $json.metadata.version }}",
+				"around": "={{ $json.metadata.chunkIndex }}",
+				"before": 1,
+				"after": 1
+			}
+		}
+	],
+	"connections": {
+		"Run example": {
+			"main": [
+				[
+					{
+						"node": "Create manuals table",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Create manuals table": {
+			"main": [
+				[
+					{
+						"node": "Save the Studio manual",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Save the Studio manual": {
+			"main": [
+				[
+					{
+						"node": "Find pairing instructions",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Find pairing instructions": {
+			"main": [
+				[
+					{
+						"node": "Read surrounding steps",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	}
+}
