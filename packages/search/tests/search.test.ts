@@ -801,6 +801,10 @@ test.runIf(main)(
 		expect(await store.search({ text: 'obsolete', limit: 5 }, signal)).toEqual([])
 		expect(await passages.count({ filter: { documentId: id } }, signal)).toBe(3n)
 
+		await store.add({ id, chunks: chunks.slice(0, 2), expectedVersion: update.version }, signal)
+		expect(await store.search({ text: 'three', limit: 5 }, signal)).toEqual([])
+		expect(await passages.count({ filter: { documentId: id } }, signal)).toBe(2n)
+
 		expect(await store.delete(id, signal)).toBe(true)
 		expect(await store.delete(id, signal)).toBe(false)
 		expect(await store.get(id, signal)).toBeUndefined()
@@ -1106,6 +1110,7 @@ test('new vector tables reject a different codec, dimension or model before inde
 	let cases = [
 		{ ...embedding, dimensions: 3 },
 		{ ...embedding, model: 'en-v2' },
+		{ vector: embedding.vector, dimensions: embedding.dimensions },
 		{ ...embedding, vector: Int8Vector },
 	]
 

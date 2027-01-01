@@ -103,14 +103,16 @@ test('rerank rejects missing or invalid scores and propagates provider errors', 
 		})
 	).rejects.toThrow(/one score/)
 
-	await expect(
-		rerank(hits, {
-			...request,
-			score: async () => {
-				return [1, NaN, 0]
-			},
-		})
-	).rejects.toThrow(/finite/)
+	await Promise.all(
+		[NaN, Infinity, -Infinity].map((invalid) =>
+			expect(
+				rerank(hits, {
+					...request,
+					score: async () => [1, invalid, 0],
+				})
+			).rejects.toThrow(/finite/)
+		)
+	)
 
 	let failure = new Error('unavailable')
 	await expect(
@@ -121,4 +123,17 @@ test('rerank rejects missing or invalid scores and propagates provider errors', 
 			},
 		})
 	).rejects.toBe(failure)
+})
+
+test('reranking keeps scores paired with the candidates sent to the scorer', async ({ signal }) => {
+	let candidates = [...hits]
+	let scores = Promise.withResolvers<number[]>()
+	let pending = rerank(
+		candidates,
+		{ query, getText, limit: 1, score: () => scores.promise },
+		signal
+	)
+	candidates.reverse()
+	scores.resolve([1, 0, 0])
+	expect(await pending).toEqual([{ hit: hits[0], rerankScore: 1 }])
 })
