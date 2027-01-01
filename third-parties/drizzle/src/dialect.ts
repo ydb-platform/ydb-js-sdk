@@ -31,6 +31,8 @@ export function checkPredicate(condition: SQL) {
 					'Use the original expression instead of a SELECT alias in a predicate'
 				)
 			if (part instanceof SQL) visit(part.queryChunks)
+			else if (part instanceof Param && part.value instanceof SQL)
+				visit(part.value.queryChunks)
 			else if (Array.isArray(part)) visit(part)
 		}
 	}
