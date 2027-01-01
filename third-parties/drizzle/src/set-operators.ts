@@ -1,36 +1,37 @@
 import { type DriverValueDecoder, type SQL, isNoop, sql } from 'drizzle-orm'
 import { YdbColumn } from './columns.js'
-import { type ProjectedField, decoder } from './sources.js'
+import { ListDecoder } from './list-decoder.js'
+import { type ProjectedField, decoder, sameStorage } from './sources.js'
 
-function storage(column: YdbColumn) {
-	switch (column.columnType) {
-		case 'SmallSerial':
-			return 'Int16'
-		case 'Serial':
-			return 'Int32'
-		case 'BigSerial':
-			return 'Int64'
-		default:
-			return column.columnType
-	}
+type Decoder = DriverValueDecoder<unknown, unknown>
+
+// Drizzle wraps each mapWith(fn) in a fresh object. Other decoders can depend on their receiver.
+function functionWrapper(codec: Decoder) {
+	return (
+		Object.getPrototypeOf(codec) === Object.prototype &&
+		Object.hasOwn(codec, 'mapFromDriverValue') &&
+		Reflect.ownKeys(codec).length === 1
+	)
 }
 
-function compatible(
-	left: DriverValueDecoder<unknown, unknown>,
-	right: DriverValueDecoder<unknown, unknown>
-) {
+function compatible(left: Decoder, right: Decoder): boolean {
+	if (left === right) return true
+	if (left instanceof ListDecoder)
+		return right instanceof ListDecoder && left.compatible(right, compatible)
+	if (right instanceof ListDecoder) return false
+
 	if (!(left instanceof YdbColumn && right instanceof YdbColumn)) {
+		if (isNoop(left.mapFromDriverValue) && isNoop(right.mapFromDriverValue)) return true
 		return (
-			left.mapFromDriverValue === right.mapFromDriverValue ||
-			(isNoop(left.mapFromDriverValue) && isNoop(right.mapFromDriverValue))
+			left.mapFromDriverValue === right.mapFromDriverValue &&
+			functionWrapper(left) &&
+			functionWrapper(right)
 		)
 	}
 	return (
-		storage(left) === storage(right) &&
+		sameStorage(left, right) &&
 		left.dataType === right.dataType &&
-		isNoop(left.mapFromDriverValue) === isNoop(right.mapFromDriverValue) &&
-		left.vector?.type === right.vector?.type &&
-		left.vector?.dimensions === right.vector?.dimensions
+		isNoop(left.mapFromDriverValue) === isNoop(right.mapFromDriverValue)
 	)
 }
 

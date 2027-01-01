@@ -9,8 +9,9 @@ function escapeBytes(bytes: Uint8Array) {
 		.replace(/../gu, '\\x$&')
 }
 
-function quote(text: string) {
-	if (!text.isWellFormed()) throw new TypeError('Expected well-formed Unicode in DEFAULT')
+export function quote(text: string) {
+	if (!text.isWellFormed())
+		throw new TypeError('Expected well-formed Unicode in a YQL string literal')
 	// Drizzle splits migration files at the breakpoint marker even inside literals.
 	let escaped = text.replace(/[\p{Cc}\p{Zl}\p{Zp}"\\]|-(?=-> statement-breakpoint)/gu, (ch) =>
 		escapeBytes(Buffer.from(ch))
@@ -18,12 +19,15 @@ function quote(text: string) {
 	return '"' + escaped + '"'
 }
 
-export function defaultLiteral(field: YdbColumn): string {
-	let input = field.default
-	if (typeof input === 'number' && !Number.isFinite(input)) {
+function checkFinite(field: YdbColumn, value: unknown) {
+	if (typeof value === 'number' && !Number.isFinite(value)) {
 		throw new RangeError(`Expected a finite DEFAULT for "${field.name}"`)
 	}
-	let encoded = field.mapToDriverValue(input)
+}
+
+export function defaultLiteral(field: YdbColumn): string {
+	checkFinite(field, field.default)
+	let encoded = field.mapToDriverValue(field.default)
 	if (encoded instanceof Decimal) {
 		let { precision, scale } = encoded.type
 		return `Decimal(${quote(encoded.toString())}, ${precision}, ${scale})`
@@ -32,6 +36,7 @@ export function defaultLiteral(field: YdbColumn): string {
 
 	let type = field.getSQLType()
 	let value = encoded.value
+	if (field.customCodec) checkFinite(field, value)
 	if (encoded instanceof Uuid) return `Uuid(${quote(encoded.toString())})`
 	if (type === 'Bool' && typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
 	if ((type === 'String' || type === 'Yson') && value instanceof Uint8Array) {

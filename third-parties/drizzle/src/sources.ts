@@ -10,12 +10,17 @@ import {
 	aliasedTableSQL,
 	entityKind,
 	getTableColumns,
-	getTableName,
 	isTableAlias,
 	sql,
 } from 'drizzle-orm'
 import { YdbColumn, columnConfig } from './columns.js'
-import { YdbIndexView, YdbTable, type YdbTableWithColumns, checkTable } from './table.js'
+import {
+	YdbIndexView,
+	YdbTable,
+	type YdbTableWithColumns,
+	checkTable,
+	tableSourceName,
+} from './table.js'
 
 type AliasedTable<T extends YdbTable, Name extends string> = YdbTableWithColumns<{
 	name: Name
@@ -72,7 +77,7 @@ export type Relation = YdbTable | YdbSubquery
 export type Source = Relation | YdbIndexView
 
 export function sourceName(source: Relation) {
-	return source instanceof YdbSubquery ? source._.alias : getTableName(source)
+	return source instanceof YdbSubquery ? source._.alias : tableSourceName(source)
 }
 
 export function sourceFields(source: Relation) {
@@ -134,6 +139,28 @@ export function bindCTEs(
 	return result.append(query)
 }
 
+function storage(column: YdbColumn) {
+	switch (column.columnType) {
+		case 'SmallSerial':
+			return 'Int16'
+		case 'Serial':
+			return 'Int32'
+		case 'BigSerial':
+			return 'Int64'
+		default:
+			return column.columnType
+	}
+}
+
+export function sameStorage(left: YdbColumn, right: YdbColumn) {
+	return (
+		storage(left) === storage(right) &&
+		left.customCodec === right.customCodec &&
+		left.vector?.type === right.vector?.type &&
+		left.vector?.dimensions === right.vector?.dimensions
+	)
+}
+
 export interface ProjectedField {
 	key: string
 	name: string
@@ -141,11 +168,17 @@ export interface ProjectedField {
 	notNull: boolean
 }
 
-export function decoder(field: ProjectedField['field']): DriverValueDecoder<unknown, unknown> {
-	if (field instanceof YdbColumn) return field
-	// SQL.mapWith stores its decoder on the expression, omitted from Drizzle's declarations.
+type Decoder = DriverValueDecoder<unknown, unknown>
+let expressionDecoder = Symbol('expressionDecoder')
+
+export function decoder(field: ProjectedField['field']): Decoder {
 	let expression = field instanceof SQL.Aliased ? field.sql : field
-	return (expression as SQL & { decoder: DriverValueDecoder<unknown, unknown> }).decoder
+	// SQL.mapWith stores its decoder on the expression, omitted from Drizzle's declarations.
+	let origin =
+		expression instanceof YdbColumn
+			? expression
+			: (expression as SQL & { decoder: Decoder }).decoder
+	return (origin as Decoder & { [expressionDecoder]?: Decoder })[expressionDecoder] ?? origin
 }
 
 export function derived<Name extends string, Row, With extends boolean>(
@@ -171,9 +204,13 @@ export function derived<Name extends string, Row, With extends boolean>(
 		let column = new YdbColumn(source as unknown as Table, { ...config, notNull })
 		if (origin instanceof YdbColumn) {
 			if (origin.vector) Object.defineProperty(column, 'vector', { value: origin.vector })
+			if (origin.customCodec)
+				Object.defineProperty(column, 'customCodec', { value: origin.customCodec })
 			column.mapToDriverValue = origin.mapToDriverValue
 			column.mapFromDriverValue = origin.mapFromDriverValue
 		} else {
+			// UNION must compare the original decoder even after repeated projections.
+			Object.defineProperty(column, expressionDecoder, { value: origin })
 			column.mapFromDriverValue = (value) => origin.mapFromDriverValue(value)
 		}
 		columns[key] = column

@@ -19,7 +19,9 @@ import type {
 } from 'drizzle-orm/query-builders/select.types'
 import { orderColumns } from './order-columns.js'
 import { YdbColumn } from './columns.js'
-import { type YdbIndexView, YdbTable } from './table.js'
+import { YdbIndexView, YdbTable } from './table.js'
+import { YdbFulltextScore } from './fulltext.js'
+import { YdbHybridRank } from './hybrid.js'
 import { combine } from './set-operators.js'
 import { checkPredicate, compile } from './dialect.js'
 import {
@@ -101,7 +103,7 @@ interface SelectConfig {
 	fields: YdbSelection | undefined
 	joins: Join[]
 	where?: SQL | undefined
-	orderBy?: Field[]
+	orderBy?: Field[] | YdbHybridRank
 	groupBy?: Field[]
 	having?: SQL | undefined
 	limit?: number
@@ -171,7 +173,7 @@ function clauses<T>(
 }
 
 function projection(
-	{ from, fields, joins, groupBy, having, distinct, orderBy }: SelectConfig,
+	{ from, fields, joins, groupBy, having, distinct, orderBy: order }: SelectConfig,
 	nested: boolean
 ) {
 	let sources = new Map<Relation, boolean>([[relation(from), false]])
@@ -269,10 +271,16 @@ function projection(
 		markers.set(name, index)
 	}
 
+	let orderBy = order instanceof YdbHybridRank ? [order.query] : order
 	let next = 0
 	let projected: ProjectedField[] = []
 	let projectedNames =
-		groupBy?.length || distinct || aliases.size || (nested && orderBy?.length)
+		groupBy?.length ||
+		distinct ||
+		aliases.size ||
+		(nested && orderBy?.length) ||
+		(from instanceof YdbIndexView &&
+			expressions.some((field) => field instanceof YdbFulltextScore))
 			? new Map<Field, string>()
 			: undefined
 	let reserved = orderBy && !nested && projectedNames ? new Set(aliases) : aliases
@@ -321,6 +329,17 @@ function pagination(value: number, clause: string) {
 	return new Uint64(BigInt(value))
 }
 
+// SQL.append() can change an attached predicate even after it becomes part of a subquery.
+class IndexPredicate extends SQL {
+	static override readonly [entityKind] = 'YdbIndexPredicate'
+	readonly table: YdbTable
+
+	constructor(table: YdbTable, predicate: SQL) {
+		super([predicate])
+		this.table = table
+	}
+}
+
 function plan(config: SelectConfig, nested: boolean) {
 	let { list, columns, markers, projected, projectedNames, aliases } = projection(config, nested)
 	let requires: YdbCTE[] = []
@@ -330,7 +349,13 @@ function plan(config: SelectConfig, nested: boolean) {
 		query.append(sql` ${joinSQL[kind]} ${sourceSQL(table, requires)}`)
 		if (on) query.append(sql` ON ${on}`)
 	}
-	if (config.where) query.append(sql` WHERE ${config.where}`)
+	if (config.where) {
+		let where =
+			config.from instanceof YdbIndexView
+				? new IndexPredicate(config.from.table, config.where)
+				: config.where
+		query.append(sql` WHERE ${where}`)
+	}
 	if (config.groupBy?.length) query.append(sql` GROUP BY ${sql.join(config.groupBy, sql`, `)}`)
 	if (config.having) query.append(sql` HAVING ${config.having}`)
 	return { query, columns, markers, projected, projectedNames, aliases, requires }
@@ -371,7 +396,20 @@ function build(config: SelectConfig, mode: 'query' | 'nested' | 'branch' = 'quer
 	let { query, columns, markers, projected, projectedNames, aliases, requires } =
 		config.combined ?? plan(config, mode !== 'query')
 	if (config.combined) query = sql`${query}`
-	if (config.orderBy?.length) {
+	if (config.orderBy instanceof YdbHybridRank) {
+		if (
+			config.combined ||
+			config.from !== config.orderBy.table ||
+			config.joins.length ||
+			config.groupBy ||
+			config.distinct
+		)
+			throw new Error(
+				'HybridRank requires a read from its base table without VIEW, joins, grouping, DISTINCT or UNION'
+			)
+		if (config.limit === undefined) throw new Error('HybridRank requires a LIMIT')
+		query.append(sql` ORDER BY ${config.orderBy.query}`)
+	} else if (config.orderBy?.length) {
 		let order = projectedNames
 			? config.orderBy.map((field) => orderExpression(field, projectedNames, aliases))
 			: config.orderBy
@@ -386,7 +424,7 @@ function build(config: SelectConfig, mode: 'query' | 'nested' | 'branch' = 'quer
 	return { query, columns, markers, projected, aliases, requires }
 }
 
-interface Operand<R> extends QueryPromise<R[]> {
+export interface Operand<R> extends QueryPromise<R[]> {
 	readonly _: { dynamic: boolean }
 	getSQL(): SQL
 }
@@ -525,7 +563,11 @@ export class YdbSelect<
 		if (typeof where === 'function') where = where(callbackFields(this.#config, 'predicate'))
 		if (where !== undefined && !(where instanceof SQL))
 			throw new TypeError('Expected a SQL condition in where()')
-		if (where) checkPredicate(where)
+		if (where)
+			checkPredicate(
+				where,
+				this.#config.from instanceof YdbIndexView ? this.#config.from.table : undefined
+			)
 		return this.#set('where', where)
 	}
 
@@ -551,9 +593,17 @@ export class YdbSelect<
 
 	orderBy(
 		this: 'orderBy' extends Used ? never : this,
-		...orderBy: Grouping<Selection<Fields, From, Joined>>
+		...orderBy: Grouping<Selection<Fields, From, Joined>> | [YdbHybridRank]
 	) {
-		return this.#set('orderBy', clauses(this.#config, 'orderBy', orderBy))
+		if (orderBy[0] instanceof YdbHybridRank) {
+			if (orderBy.length !== 1)
+				throw new Error('HybridRank must be the only ORDER BY expression')
+			return this.#set('orderBy', orderBy[0])
+		}
+		return this.#set(
+			'orderBy',
+			clauses(this.#config, 'orderBy', orderBy as Grouping<Selection<Fields, From, Joined>>)
+		)
 	}
 
 	limit(this: 'limit' extends Used ? never : this, limit: number) {
@@ -562,6 +612,13 @@ export class YdbSelect<
 
 	offset(this: 'offset' extends Used ? never : this, offset: number) {
 		return this.#set('offset', offset)
+	}
+
+	static writeSource(source: unknown) {
+		if (!(source instanceof YdbSelect))
+			throw new TypeError('Expected a YDB SELECT as the write source')
+		let { query, projected, requires } = build(source.#config, 'branch')
+		return { query, projected, requires, ctes: source.#config.ctes }
 	}
 
 	#union(other: Operand<Row<Fields, From, Joined, Nullable>>, all: boolean) {
@@ -625,6 +682,8 @@ export class YdbSelect<
 	// Drizzle renders a WITH reference as a table name. Resolve every nested reference
 	// before rendering, even without with(), or a physical table could shadow the CTE.
 	static #resolveQuery(query: SQL, required?: YdbCTE[]): SQL {
+		if (query instanceof IndexPredicate) checkPredicate(query, query.table)
+
 		function resolve(part: SQLChunk): SQLChunk {
 			if (part instanceof YdbSelect && required) {
 				let nested = build(part.#config, 'nested')

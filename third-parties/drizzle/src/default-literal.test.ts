@@ -40,6 +40,7 @@ test('DEFAULT uses the same range and precision checks as bound values', () => {
 			})
 		)
 	).toThrow(/rounding/u)
+	expect(() => createTable(ydbTable('items', { id, n: json().default(NaN) }))).toThrow(RangeError)
 	expect(() => createTable(ydbTable('items', { id, n: double().default(Infinity) }))).toThrow(
 		RangeError
 	)
