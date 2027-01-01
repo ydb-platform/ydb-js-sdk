@@ -2,7 +2,7 @@
 
 The [manual projection workflow](workflows/template-cdc.json) copies the latest text for each manual into a separate YDB table.
 Deleting a manual clears the text and leaves a marker that prevents a late job from restoring the old content.
-This example uses YDB Trigger and YDB Database without an embedding service.
+YDB Topic Reader receives table changes in **Table Changes (CDC)** mode. YDB Database applies them to the projection without an embedding service.
 
 ## Set up the example
 

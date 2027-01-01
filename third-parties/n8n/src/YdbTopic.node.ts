@@ -61,12 +61,12 @@ export class YdbTopic implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
-		icon: 'file:../icons/topic.svg',
+		icon: 'file:../icons/topic-writer.svg',
 		name: 'ydbTopic',
-		displayName: 'YDB Topic',
-		description: 'Publish one message per input item and wait for acknowledgements',
+		displayName: 'YDB Topic Writer',
+		description: 'Publish each input item to a YDB topic and wait for acknowledgement',
 		group: ['output'],
-		defaults: { name: 'YDB Topic' },
+		defaults: { name: 'YDB Topic Writer' },
 		inputs: ['main'],
 		outputs: ['main'],
 		properties: [
@@ -193,7 +193,7 @@ export class YdbTopic implements INodeType {
 			}
 
 			throw new Error(
-				`YDB Topic publish failed after ${confirmed} confirmed items. Later items may have been written.`,
+				`YDB Topic Writer failed after ${confirmed} confirmed items. Later items may have been written.`,
 				{ cause }
 			)
 		}

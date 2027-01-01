@@ -137,19 +137,19 @@ export class YdbTrigger implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
-		icon: `={{ $parameter.format === 'cdc' ? 'file:../icons/cdc.svg' : 'file:../icons/trigger.svg' }}`,
+		icon: 'file:../icons/topic-reader.svg',
 		name: 'ydbTrigger',
-		displayName: 'YDB Trigger',
-		description:
-			'Run a workflow for messages or table changes and commit offsets after success',
+		displayName: 'YDB Topic Reader',
+		description: 'Start a workflow from topic messages or a table changefeed (CDC)',
 		group: ['trigger'],
-		defaults: { name: 'YDB Trigger' },
+		defaults: { name: 'YDB Topic Reader' },
 		inputs: [],
 		outputs: ['main'],
 		properties: [
 			{
 				displayName: 'Message Format',
 				name: 'format',
+				description: 'Use Table Changes (CDC) for a native YDB JSON changefeed.',
 				type: 'options',
 				default: 'json',
 				options: [
@@ -189,7 +189,7 @@ export class YdbTrigger implements INodeType {
 
 		if (!manual && this.getWorkflowSettings().engineType === 'v2') {
 			throw new Error(
-				'Use Engine v1. YDB Trigger must wait for workflow completion before committing offsets.'
+				'Use Engine v1. YDB Topic Reader must wait for workflow completion before committing offsets.'
 			)
 		}
 
