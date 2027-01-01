@@ -19,6 +19,7 @@ import {
 	type WriteStream,
 	failureResponse,
 	initResponse,
+	makeFakeTopicDriver,
 	nextRequest,
 	writeResponse,
 } from './writer.fixtures.ts'
@@ -223,6 +224,15 @@ test('rejects an explicit empty producer id', () => {
 	expect(() => new TopicWriter(driver, { topic: '/t', producer: '' })).toThrow(/producer/)
 })
 
+test('includes an explicit partition zero in the writer init request', async (tc) => {
+	let { driver, waitForNextStream } = makeFakeTopicDriver()
+	using writer = createTopicWriter(driver, { topic: '/t', partitionId: 0n })
+	let stream = await waitForNextStream()
+	let init = await stream.waitForInit()
+	expect(init.partitioning).toEqual({ case: 'partitionId', value: 0n })
+	await writer.close(tc.signal)
+})
+
 test('resends unacked messages under the same generated producer id', async (tc) => {
 	// The generated producer id is what makes reconnect resends safe: the second
 	// stream must init with the SAME id so the server can deduplicate the resend.
@@ -366,6 +376,23 @@ test('keeps the transaction identity on writes resent after a reconnect', async 
 })
 
 // ── graceful-drain failure fails the tx commit ───────────────────────────────────
+
+test('cancels the transaction commit while a write is awaiting its ACK', async () => {
+	let { driver, waitForNextStream } = makeFakeTopicDriver()
+	let fake = makeFakeTx()
+	using writer = createTopicTxWriter(fake.tx, driver, { topic: '/t' })
+	let stream = await waitForNextStream()
+	stream.respond(initResponse(0n))
+	writer.write(bytes(1))
+
+	let controller = new AbortController()
+	let commit = fake.commit(controller.signal)
+	await stream.waitForWrite()
+	let reason = new Error('Commit cancelled')
+	controller.abort(reason)
+	stream.respond(writeResponse([{ seqNo: 1n }]))
+	await expect(commit).rejects.toBe(reason)
+})
 
 test('rejects the transaction commit when the graceful drain times out', async (tc) => {
 	// Commit runs the onCommit hook, which awaits writer.close(). When the drain
