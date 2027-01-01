@@ -15,12 +15,14 @@ Deliver each node with its tests and example, and release independent nodes as t
 | Stage | What to ship                                         | What users can do                                                        | Prerequisite                                         |
 | ----- | ---------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------- |
 | 1     | YDB credentials, Chat Memory, Vector Store           | Resume a chat and answer questions from uploaded manuals                 | SDK v7 and a compatible n8n runtime                  |
-| 2     | YDB Search, Document Store                           | Compare search modes and replace a document without leaving old passages | A published `@ydbjs/search` for direct search        |
+| 2     | YDB Search, Document Store                           | Compare search modes and replace a document without leaving old passages | A compatible table and indexes for the chosen mode   |
 | 3     | YDB Database, Topic                                  | Look up stock, update a catalog and publish indexing jobs                | Shared credentials and the Query and Topic clients   |
 | 4     | YDB Trigger for topics and CDC, YDB Coordination     | Process changes and limit concurrent work across workers                 | Verified workflow completion and session lifetimes   |
 | 5     | Cache, long-term memory and knowledge base templates | Reuse embeddings and answers, and recall facts across sessions           | Search, conversation history and versioned documents |
 
-Stage 3 can proceed while the search packages are in development.
+The [v7 alpha release](https://github.com/ydb-platform/ydb-js-sdk/pull/893) includes `@ydbjs/search@7.0.0-alpha.1` and `@ydbjs/langchain@0.3.0-alpha.2`.
+The LangChain adapter already uses Search internally. Use compatible v7 releases of `@ydbjs/core`, `@ydbjs/query` and `@ydbjs/value` from the first stage.
+Once credentials work, stages 2 and 3 can proceed in parallel with Chat Memory and Vector Store.
 Topic publishing can ship before the trigger, and coordination can ship independently of both.
 The first release does not depend on a change to n8n.
 
@@ -42,7 +44,7 @@ Support clearing a conversation through Chat Memory Manager and setting retentio
 Test a second execution, concurrent turns, two tenants with the same session ID and an expired conversation.
 Exclude expired messages when reading even if physical deletion is pending.
 
-**YDB Vector Store** uses [`YDBVectorStore`](../third-parties/langchain/README.md) for the [standard n8n vector store operations](https://docs.n8n.io/integrations/builtin/cluster-nodes/root-nodes/n8n-nodes-langchain.vectorstoreqdrant).
+**YDB Vector Store** uses [`YDBVectorStore`](https://github.com/ydb-platform/ydb-js-sdk/blob/main/third-parties/langchain/README.md) for the [standard n8n vector store operations](https://docs.n8n.io/integrations/builtin/cluster-nodes/root-nodes/n8n-nodes-langchain.vectorstoreqdrant).
 Accept documents from a loader and splitter, connect an Embeddings node, and support upsert and delete by stable ID.
 Offer Get Many, a read-only tool for AI Agent and a Vector Store output (`ai_vectorStore`) for existing chains.
 Start with exact search and offer an explicit vector index build after the initial load for approximate search.
@@ -82,15 +84,14 @@ Reject unsupported filters before calling the embedding model and never silently
 
 Choose the storage layout once for ingestion and retrieval.
 
-- Use `SearchCollection` for existing business tables, typed filters, field projections and prepared vectors.
-- Use **YDB Document Store** for versioned documents. Add or replace text or ordered chunks by ID, read a document and delete it. Compute embeddings before the transaction and reject stale edits. Replacing five chunks with three must remove the two obsolete chunks in the same transaction.
-- Keep the Vector Store layout for existing LangChain workflows. Validate keys, columns, vector dimensions and indexes before reuse. Do not silently migrate tables.
+- Use [`SearchCollection`](https://github.com/ydb-platform/ydb-js-sdk/blob/main/packages/search/README.md#open-a-collection) for existing business tables, typed filters, field projections and prepared vectors.
+- Use **YDB Document Store** for versioned documents. The SDK stores passages by `(documentId, chunkIndex)`. Add or replace text or ordered chunks by ID, read a document and delete it. Compute embeddings before the transaction and reject stale edits. Replacing five chunks with three must remove the two obsolete chunks in the same transaction.
+- Use [`YDBRetriever`](https://github.com/ydb-platform/ydb-js-sdk/blob/main/third-parties/langchain/README.md#read-an-existing-table) to search the Vector Store table from stage 1 in all four modes. The adapter supports metadata filters for KNN and BM25 only.
 
-Build YDB Search on the public `@ydbjs/search` APIs from [SDK #874](https://github.com/ydb-platform/ydb-js-sdk/pull/874).
-Use the adapter from [#884](https://github.com/ydb-platform/ydb-js-sdk/pull/884) to share that implementation with LangChain workflows.
-Test a missing index and a server with hybrid search disabled. Explain the missing prerequisite to the user.
-Resolve the [passage key layout](https://github.com/ydb-platform/ydb-js-sdk/pull/897) before publishing persistent document templates.
-Add [neighboring passages](https://github.com/ydb-platform/ydb-js-sdk/pull/910) only when the reader can request the same document version.
+Validate keys, columns, vector dimensions and indexes before reuse. Do not silently migrate tables.
+For [neighboring passages](https://github.com/ydb-platform/ydb-js-sdk/blob/main/packages/search/README.md#read-context-around-a-search-hit), call `DocumentStore.getChunks` with `version: hit.version` and repeat the search on a version conflict.
+Verify that `DocumentStore.search` rejects missing or unready indexes before requesting an embedding for ANN or hybrid search.
+Test a server with `HybridRank` disabled separately. Index readiness alone cannot establish support for hybrid queries.
 
 ## 3. Work with application data and publish jobs
 
