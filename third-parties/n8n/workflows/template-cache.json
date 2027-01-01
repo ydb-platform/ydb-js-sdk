@@ -1,0 +1,153 @@
+{
+	"name": "Embedding and semantic cache checks in YDB",
+	"active": false,
+	"nodes": [
+		{
+			"id": "start",
+			"name": "Run cache examples",
+			"type": "n8n-nodes-base.manualTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"id": "step1",
+			"name": "Create embedding cache",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [215, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "CREATE TABLE IF NOT EXISTS n8n_sample_embeddings (\n    scopeId Utf8 NOT NULL, modelId Utf8 NOT NULL, preprocessing Utf8 NOT NULL,\n    question Utf8 NOT NULL, embedding String NOT NULL, validUntil Timestamp,\n    PRIMARY KEY (scopeId, modelId, preprocessing, question)\n)"
+			}
+		},
+		{
+			"id": "step2",
+			"name": "Create answer cache",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [430, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "CREATE TABLE IF NOT EXISTS n8n_sample_answers (\n    scopeId Utf8 NOT NULL, modelId Utf8 NOT NULL, preprocessing Utf8 NOT NULL,\n    promptRevision Utf8 NOT NULL, knowledgeRevision Utf8 NOT NULL,\n    question Utf8 NOT NULL, embedding String NOT NULL, answer Utf8 NOT NULL, validUntil Timestamp,\n    PRIMARY KEY (scopeId, modelId, preprocessing, promptRevision, knowledgeRevision, question)\n)"
+			}
+		},
+		{
+			"id": "step3",
+			"name": "Store sample embeddings",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [645, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "$fresh = CurrentUtcTimestamp() + Interval(\"PT15M\");\n$expired = CurrentUtcTimestamp() - Interval(\"PT1M\");\n$backup = Untag(Knn::ToBinaryStringFloat(CAST([1.0, 0.0] AS List<Float>)), \"FloatVector\");\n$similar = Untag(Knn::ToBinaryStringFloat(CAST([0.98, 0.1] AS List<Float>)), \"FloatVector\");\n$keys = Untag(Knn::ToBinaryStringFloat(CAST([0.0, 1.0] AS List<Float>)), \"FloatVector\");\n$weather = Untag(Knn::ToBinaryStringFloat(CAST([-1.0, 0.0] AS List<Float>)), \"FloatVector\");\n\nUPSERT INTO n8n_sample_embeddings (scopeId, modelId, preprocessing, question, embedding, validUntil)\nVALUES\n(\"support\"u, \"tiny-v1\"u, \"trim\"u, \"Restore data\"u, $backup, $fresh),\n(\"support\"u, \"tiny-v1\"u, \"trim\"u, \"Recover a backup\"u, $similar, $fresh),\n(\"finance\"u, \"tiny-v1\"u, \"trim\"u, \"Restore data\"u, $backup, $fresh),\n(\"support\"u, \"tiny-v1\"u, \"trim\"u, \"Old backup\"u, $backup, $expired),\n(\"support\"u, \"tiny-v1\"u, \"trim\"u, \"Rotate keys\"u, $keys, $fresh),\n(\"support\"u, \"tiny-v1\"u, \"trim\"u, \"Weather\"u, $weather, $fresh)"
+			}
+		},
+		{
+			"id": "step4",
+			"name": "Store sample answers",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [860, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "UPSERT INTO n8n_sample_answers\nSELECT scopeId, modelId, preprocessing, \"p1\"u AS promptRevision, \"k1\"u AS knowledgeRevision,\n       question, embedding,\n       IF(question = \"Restore data\"u, \"Restore the latest snapshot.\"u, \"Expired answer\"u) AS answer,\n       IF(question = \"Restore data\"u, validUntil, CurrentUtcTimestamp() - Interval(\"PT1M\")) AS validUntil\nFROM n8n_sample_embeddings\nWHERE scopeId = \"support\"u AND modelId = \"tiny-v1\"u AND preprocessing = \"trim\"u\n  AND question IN (\"Restore data\"u, \"Rotate keys\"u)"
+			}
+		},
+		{
+			"id": "step5",
+			"name": "Generate requests",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [1075, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "SELECT \"same question\"u AS scenario, \"support\"u AS scopeId, \"tiny-v1\"u AS modelId, \"trim\"u AS preprocessing, \"Restore data\"u AS question, \"p1\"u AS promptRevision, \"k1\"u AS knowledgeRevision\nUNION ALL\nSELECT \"paraphrase\"u AS scenario, \"support\"u AS scopeId, \"tiny-v1\"u AS modelId, \"trim\"u AS preprocessing, \"Recover a backup\"u AS question, \"p1\"u AS promptRevision, \"k1\"u AS knowledgeRevision\nUNION ALL\nSELECT \"other scope\"u AS scenario, \"finance\"u AS scopeId, \"tiny-v1\"u AS modelId, \"trim\"u AS preprocessing, \"Restore data\"u AS question, \"p1\"u AS promptRevision, \"k1\"u AS knowledgeRevision\nUNION ALL\nSELECT \"other prompt\"u AS scenario, \"support\"u AS scopeId, \"tiny-v1\"u AS modelId, \"trim\"u AS preprocessing, \"Restore data\"u AS question, \"p2\"u AS promptRevision, \"k1\"u AS knowledgeRevision\nUNION ALL\nSELECT \"other knowledge\"u AS scenario, \"support\"u AS scopeId, \"tiny-v1\"u AS modelId, \"trim\"u AS preprocessing, \"Restore data\"u AS question, \"p1\"u AS promptRevision, \"k2\"u AS knowledgeRevision\nUNION ALL\nSELECT \"other model\"u AS scenario, \"support\"u AS scopeId, \"tiny-v2\"u AS modelId, \"trim\"u AS preprocessing, \"Restore data\"u AS question, \"p1\"u AS promptRevision, \"k1\"u AS knowledgeRevision\nUNION ALL\nSELECT \"other preprocessing\"u AS scenario, \"support\"u AS scopeId, \"tiny-v1\"u AS modelId, \"raw\"u AS preprocessing, \"Restore data\"u AS question, \"p1\"u AS promptRevision, \"k1\"u AS knowledgeRevision\nUNION ALL\nSELECT \"expired embedding\"u AS scenario, \"support\"u AS scopeId, \"tiny-v1\"u AS modelId, \"trim\"u AS preprocessing, \"Old backup\"u AS question, \"p1\"u AS promptRevision, \"k1\"u AS knowledgeRevision\nUNION ALL\nSELECT \"expired answer\"u AS scenario, \"support\"u AS scopeId, \"tiny-v1\"u AS modelId, \"trim\"u AS preprocessing, \"Rotate keys\"u AS question, \"p1\"u AS promptRevision, \"k1\"u AS knowledgeRevision\nUNION ALL\nSELECT \"unrelated\"u AS scenario, \"support\"u AS scopeId, \"tiny-v1\"u AS modelId, \"trim\"u AS preprocessing, \"Weather\"u AS question, \"p1\"u AS promptRevision, \"k1\"u AS knowledgeRevision"
+			}
+		},
+		{
+			"id": "step6",
+			"name": "Look up embeddings and answers",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [1290, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "DECLARE $scenario AS Utf8;\nDECLARE $scopeId AS Utf8;\nDECLARE $modelId AS Utf8;\nDECLARE $preprocessing AS Utf8;\nDECLARE $question AS Utf8;\nDECLARE $promptRevision AS Utf8;\nDECLARE $knowledgeRevision AS Utf8;\n\n$vector = (SELECT embedding FROM n8n_sample_embeddings\n    WHERE scopeId = $scopeId AND modelId = $modelId AND preprocessing = $preprocessing\n      AND question = $question AND validUntil > CurrentUtcTimestamp());\n\n$candidates = (SELECT question, answer, Knn::CosineSimilarity(embedding, $vector) AS similarity\n    FROM n8n_sample_answers\n    WHERE scopeId = $scopeId AND modelId = $modelId AND preprocessing = $preprocessing\n      AND promptRevision = $promptRevision AND knowledgeRevision = $knowledgeRevision\n      AND validUntil > CurrentUtcTimestamp());\n\n$answer = (SELECT answer FROM $candidates\n    WHERE similarity >= 0.97 ORDER BY similarity DESC, question LIMIT 1);\n\n$expectEmbedding = $scenario NOT IN (\"expired embedding\"u, \"other model\"u, \"other preprocessing\"u);\n$expectAnswer = $scenario IN (\"same question\"u, \"paraphrase\"u);\n\nSELECT $scenario AS scenario, $question AS question,\n       $vector IS NOT NULL AS embeddingHit, $answer AS cachedAnswer,\n       (($vector IS NOT NULL) = $expectEmbedding)\n         AND IF($expectAnswer, COALESCE($answer = \"Restore the latest snapshot.\"u, false), $answer IS NULL)\n         AS checkPassed",
+				"parameterTypes": "{\"scenario\":\"Utf8\",\"scopeId\":\"Utf8\",\"modelId\":\"Utf8\",\"preprocessing\":\"Utf8\",\"question\":\"Utf8\",\"promptRevision\":\"Utf8\",\"knowledgeRevision\":\"Utf8\"}",
+				"parameters": "={{ $json }}"
+			}
+		}
+	],
+	"connections": {
+		"Run cache examples": {
+			"main": [
+				[
+					{
+						"node": "Create embedding cache",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Create embedding cache": {
+			"main": [
+				[
+					{
+						"node": "Create answer cache",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Create answer cache": {
+			"main": [
+				[
+					{
+						"node": "Store sample embeddings",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Store sample embeddings": {
+			"main": [
+				[
+					{
+						"node": "Store sample answers",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Store sample answers": {
+			"main": [
+				[
+					{
+						"node": "Generate requests",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Generate requests": {
+			"main": [
+				[
+					{
+						"node": "Look up embeddings and answers",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	}
+}

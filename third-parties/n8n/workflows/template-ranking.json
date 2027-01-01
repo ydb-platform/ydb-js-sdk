@@ -1,0 +1,221 @@
+{
+	"name": "Compare exact terms and vector matches in YDB",
+	"nodes": [
+		{
+			"id": "manual",
+			"name": "Run example",
+			"type": "n8n-nodes-base.manualTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"id": "schema",
+			"name": "Create the sample table",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [240, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "CREATE TABLE n8n_rank_demo (id Uint64 NOT NULL, body Utf8 NOT NULL, embedding String NOT NULL, PRIMARY KEY (id))"
+			}
+		},
+		{
+			"id": "load",
+			"name": "Load three passages",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [480, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "UPSERT INTO n8n_rank_demo (id, body, embedding) VALUES\n(1ul, \"Studio T2 pairing guide\"u, Untag(Knn::ToBinaryStringFloat(CAST([1.0,0.2] AS List<Float>)), \"FloatVector\")),\n(2ul, \"Connect headphones with Bluetooth\"u, Untag(Knn::ToBinaryStringFloat(CAST([1.0,0.0] AS List<Float>)), \"FloatVector\")),\n(3ul, \"Return a product\"u, Untag(Knn::ToBinaryStringFloat(CAST([0.0,1.0] AS List<Float>)), \"FloatVector\"))"
+			}
+		},
+		{
+			"id": "lexical",
+			"name": "Build text index",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [710, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "ALTER TABLE n8n_rank_demo ADD INDEX lexical GLOBAL USING fulltext_relevance ON (body) WITH (tokenizer=standard, use_filter_lowercase=true)"
+			}
+		},
+		{
+			"id": "semantic",
+			"name": "Build vector index",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [940, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "ALTER TABLE n8n_rank_demo ADD INDEX semantic GLOBAL USING vector_kmeans_tree ON (embedding) WITH (similarity=\"cosine\",vector_type=\"float\",vector_dimension=2,levels=1,clusters=2)"
+			}
+		},
+		{
+			"id": "rank-fulltext",
+			"name": "Full text",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbSearch",
+			"typeVersion": 1,
+			"position": [1200, -210],
+			"parameters": {
+				"source": "table",
+				"table": "n8n_rank_demo",
+				"mode": "load",
+				"searchMode": "fulltext",
+				"keyType": "Uint64",
+				"keyColumn": "id",
+				"textColumn": "body",
+				"topK": 2,
+				"query": "T2",
+				"textIndex": "lexical"
+			}
+		},
+		{
+			"id": "rank-knn",
+			"name": "Exact vectors",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbSearch",
+			"typeVersion": 1,
+			"position": [1200, -40],
+			"parameters": {
+				"source": "table",
+				"table": "n8n_rank_demo",
+				"mode": "load",
+				"searchMode": "knn",
+				"keyType": "Uint64",
+				"keyColumn": "id",
+				"textColumn": "body",
+				"topK": 2,
+				"prepared": true,
+				"vector": "[1,0]",
+				"vectorColumn": "embedding",
+				"dimensions": 2
+			}
+		},
+		{
+			"id": "rank-ann",
+			"name": "Vector index",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbSearch",
+			"typeVersion": 1,
+			"position": [1200, 130],
+			"parameters": {
+				"source": "table",
+				"table": "n8n_rank_demo",
+				"mode": "load",
+				"searchMode": "ann",
+				"keyType": "Uint64",
+				"keyColumn": "id",
+				"textColumn": "body",
+				"topK": 2,
+				"prepared": true,
+				"vector": "[1,0]",
+				"vectorColumn": "embedding",
+				"dimensions": 2,
+				"vectorIndex": "semantic"
+			}
+		},
+		{
+			"id": "rank-hybrid",
+			"name": "Hybrid ranking",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbSearch",
+			"typeVersion": 1,
+			"position": [1200, 300],
+			"parameters": {
+				"source": "table",
+				"table": "n8n_rank_demo",
+				"mode": "load",
+				"searchMode": "hybrid",
+				"keyType": "Uint64",
+				"keyColumn": "id",
+				"textColumn": "body",
+				"topK": 2,
+				"query": "T2",
+				"textIndex": "lexical",
+				"prepared": true,
+				"vector": "[1,0]",
+				"vectorColumn": "embedding",
+				"dimensions": 2,
+				"vectorIndex": "semantic",
+				"textWeight": 2,
+				"vectorWeight": 1
+			}
+		}
+	],
+	"connections": {
+		"Run example": {
+			"main": [
+				[
+					{
+						"node": "Create the sample table",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Create the sample table": {
+			"main": [
+				[
+					{
+						"node": "Load three passages",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Load three passages": {
+			"main": [
+				[
+					{
+						"node": "Build text index",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Build text index": {
+			"main": [
+				[
+					{
+						"node": "Build vector index",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Build vector index": {
+			"main": [
+				[
+					{
+						"node": "Full text",
+						"type": "main",
+						"index": 0
+					},
+					{
+						"node": "Exact vectors",
+						"type": "main",
+						"index": 0
+					},
+					{
+						"node": "Vector index",
+						"type": "main",
+						"index": 0
+					},
+					{
+						"node": "Hybrid ranking",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"active": false,
+	"settings": {
+		"executionOrder": "v1"
+	}
+}

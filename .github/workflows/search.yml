@@ -63,6 +63,7 @@ jobs:
           third-parties/langchain/tests/retriever.int.test.ts
           third-parties/langchain/tests/batches.test.ts
           third-parties/n8n/tests/search.test.ts
+          third-parties/n8n/tests/templates.test.ts
       - run: npm run retrieval --workspace=examples/langchain
       - run: npm test -- --project int --maxWorkers=1 --no-passWithNoTests third-parties/mastra/tests
       - run: npm run start --workspace=examples/mastra

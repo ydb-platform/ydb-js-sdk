@@ -1,0 +1,42 @@
+{
+	"name": "Forget an approved support preference",
+	"nodes": [
+		{
+			"id": "manual",
+			"name": "Delete sample preference",
+			"type": "n8n-nodes-base.manualTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"id": "forget",
+			"name": "Forget the language preference",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [240, 0],
+			"parameters": {
+				"operation": "delete",
+				"table": "n8n_example_preferences",
+				"data": "{\"tenant\":\"demo\",\"account\":\"user-42\",\"topic\":\"language\"}"
+			}
+		}
+	],
+	"connections": {
+		"Delete sample preference": {
+			"main": [
+				[
+					{
+						"node": "Forget the language preference",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"active": false,
+	"settings": {
+		"executionOrder": "v1"
+	}
+}

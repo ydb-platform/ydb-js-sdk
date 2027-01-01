@@ -1,0 +1,89 @@
+{
+	"name": "Remember approved support preferences across sessions",
+	"nodes": [
+		{
+			"id": "manual",
+			"name": "Run example",
+			"type": "n8n-nodes-base.manualTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"id": "schema",
+			"name": "Create preferences",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [240, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "CREATE TABLE IF NOT EXISTS n8n_example_preferences (tenant Utf8 NOT NULL, account Utf8 NOT NULL, topic Utf8 NOT NULL, preference Utf8 NOT NULL, expires_at Timestamp NOT NULL, PRIMARY KEY (tenant,account,topic)) WITH (TTL = Interval(\"PT0S\") ON expires_at)"
+			}
+		},
+		{
+			"id": "remember",
+			"name": "Remember approved language",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [500, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "UPSERT INTO n8n_example_preferences (tenant,account,topic,preference,expires_at) VALUES ($tenant,$account,\"language\"u,$language,Unwrap(CurrentUtcTimestamp() + Interval(\"P30D\")))",
+				"parameterTypes": "{\"tenant\":\"Utf8\",\"account\":\"Utf8\",\"language\":\"Utf8\"}",
+				"parameters": "{\"tenant\":\"demo\",\"account\":\"user-42\",\"language\":\"English\"}"
+			}
+		},
+		{
+			"id": "read",
+			"name": "Read active preferences",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [760, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "SELECT topic, preference FROM n8n_example_preferences WHERE tenant=$tenant AND account=$account AND expires_at > CurrentUtcTimestamp() ORDER BY topic LIMIT 5",
+				"parameterTypes": "{\"tenant\":\"Utf8\",\"account\":\"Utf8\"}",
+				"parameters": "{\"tenant\":\"demo\",\"account\":\"user-42\"}"
+			}
+		}
+	],
+	"connections": {
+		"Run example": {
+			"main": [
+				[
+					{
+						"node": "Create preferences",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Create preferences": {
+			"main": [
+				[
+					{
+						"node": "Remember approved language",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Remember approved language": {
+			"main": [
+				[
+					{
+						"node": "Read active preferences",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"active": false,
+	"settings": {
+		"executionOrder": "v1"
+	}
+}

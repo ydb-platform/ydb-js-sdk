@@ -11,6 +11,7 @@ The development target is n8n 2.50.23 with `n8n-workflow` 2.50.16.
 - [Query and write tables or expose a read-only query to an agent](DATABASE.md)
 - [Publish jobs and consume topics or changefeeds](TOPIC.md)
 - [Limit concurrent sub-workflows with a mutex or semaphore](COORDINATION.md)
+- [Build a support agent, compare search modes, process changefeeds and cache answers](WORKFLOWS.md)
 
 ## Install from a checkout
 
@@ -40,6 +41,8 @@ For **Yandex Cloud Service Account Key**, paste the authorized key in JSON forma
 The Yandex Cloud provider exchanges the authorized key for an IAM token and refreshes it. If you already have a token, select Access Token.
 Only use anonymous access with an isolated development instance such as `grpc://localhost:2136/local`.
 The worker must reach the addresses returned by YDB discovery.
+When testing on a host where `localhost` resolves to IPv6 but the local YDB container listens only on IPv4, start n8n with `NODEJS_PREFER_IPV4=true`.
+In separate containers, configure a network address that the n8n worker can reach for both the initial endpoint and discovered nodes.
 Test the connection with the built-in credential check. It runs `SELECT 1`.
 Grant each credential the permissions needed by the connected nodes.
 

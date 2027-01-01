@@ -1,7 +1,8 @@
 # Run a sub-workflow under a YDB lease
 
 Create a dedicated coordination node, for example `/local/n8n_jobs_lock`, with the [coordination client](https://github.com/ydb-platform/ydb-js-sdk/tree/main/packages/coordination).
-Import [Process a YDB job](workflows/coordination-child.json), save it and copy its workflow ID.
+Import [Process a YDB job](workflows/coordination-child.json), publish it and copy its workflow ID.
+Wait for the n8n instance to activate the child before invoking the parent.
 Import [Serialize catalog imports](workflows/coordination-mutex.json), set the ID, coordination node path and YDB credential on **Run import**.
 Allow the parent to call the child in the child workflow settings.
 The **Result** output has one item per run with the child execution ID and its JSON outputs grouped by branch.

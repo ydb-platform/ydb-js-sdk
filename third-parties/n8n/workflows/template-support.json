@@ -1,0 +1,149 @@
+{
+	"name": "Support agent with YDB history, manuals and live inventory",
+	"active": false,
+	"nodes": [
+		{
+			"id": "input",
+			"name": "Chat Trigger",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.3,
+			"position": [0, 0],
+			"parameters": {
+				"options": {}
+			}
+		},
+		{
+			"id": "support",
+			"name": "Support agent",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 3,
+			"position": [430, 0],
+			"parameters": {
+				"options": {
+					"systemMessage": "Ask for the product ID if missing. The Studio headphones ID is 9007199254740993. Use the manuals tool with a short keyword such as pairing. Quote the source and answer only from returned passages. For inventory, call the stock tool with the full product ID every time. Never rely on old chat history for stock."
+				}
+			}
+		},
+		{
+			"id": "model",
+			"name": "Chat model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.2,
+			"position": [210, 220],
+			"parameters": {
+				"model": {
+					"__rl": true,
+					"mode": "id",
+					"value": "gpt-4o-mini"
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "memory",
+			"name": "Conversation history",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbChatMemory",
+			"typeVersion": 1,
+			"position": [390, 220],
+			"parameters": {
+				"application": "={{ $workflow.id }}",
+				"tenant": "example",
+				"sessionId": "={{ $json.sessionId }}",
+				"table": "n8n_support_demo",
+				"createTable": true,
+				"windowSize": 5,
+				"ttl": 86400
+			}
+		},
+		{
+			"id": "manuals",
+			"name": "Look up a manual",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbSearch",
+			"typeVersion": 1,
+			"position": [600, 220],
+			"parameters": {
+				"source": "documents",
+				"mode": "retrieve-as-tool",
+				"searchMode": "fulltext",
+				"table": "n8n_manuals",
+				"toolName": "manuals",
+				"toolDescription": "Look up a short keyword such as pairing in product manuals.",
+				"topK": 3
+			}
+		},
+		{
+			"id": "lookup",
+			"name": "Lookup stock",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbQueryTool",
+			"typeVersion": 1,
+			"position": [830, 220],
+			"parameters": {
+				"toolDescription": "Find a product and its stock by exact numeric product ID.",
+				"query": "DECLARE $id AS Uint64; SELECT id, title, stock FROM n8n_sample_products WHERE id = $id LIMIT 1",
+				"parameterTypes": "{\"id\":\"Uint64\"}",
+				"parameters": "={{ { id: $fromAI('id', 'Exact product ID as decimal digits', 'string') } }}",
+				"maxRows": 1
+			}
+		}
+	],
+	"connections": {
+		"Chat Trigger": {
+			"main": [
+				[
+					{
+						"node": "Support agent",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Chat model": {
+			"ai_languageModel": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_languageModel",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Conversation history": {
+			"ai_memory": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_memory",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Look up a manual": {
+			"ai_tool": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_tool",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Lookup stock": {
+			"ai_tool": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_tool",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	}
+}

@@ -1,0 +1,39 @@
+{
+	"name": "Maintain a manual projection with YDB CDC",
+	"active": false,
+	"nodes": [
+		{
+			"id": "changes",
+			"name": "Read manual changes",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {
+				"topic": "n8n_projection_source/updates",
+				"consumer": "n8n_projection",
+				"format": "cdc",
+				"batchSize": 1
+			}
+		},
+		{
+			"id": "apply",
+			"name": "Apply newer revisions",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [290, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"maxRows": 1,
+				"parameterTypes": "{\"id\":\"Uint64\",\"partition\":\"Uint64\",\"offset\":\"Uint64\",\"deleted\":\"Bool\",\"content\":\"Utf8?\"}",
+				"parameters": "={{ { id: $json.key[0], partition: $json.partition, offset: $json.offset, deleted: $json.operation === 'erase', content: $json.operation === 'erase' ? null : $json.payload.newImage.content } }}",
+				"query": "DECLARE $id AS Uint64;\nDECLARE $partition AS Uint64;\nDECLARE $offset AS Uint64;\nDECLARE $deleted AS Bool;\nDECLARE $content AS Utf8?;\n\nUPSERT INTO n8n_cdc_projection (id, source_partition, source_offset, deleted, content)\nSELECT incoming.id, $partition, $offset, $deleted, $content\nFROM (SELECT $id AS id) AS incoming\nLEFT JOIN n8n_cdc_projection AS previous ON incoming.id = previous.id\nWHERE Ensure(COALESCE(previous.source_offset < $offset, true), COALESCE(previous.source_partition = $partition, true), \"Cannot compare offsets from different partitions\");"
+			}
+		}
+	],
+	"connections": {
+		"Read manual changes": {
+			"main": [[{ "node": "Apply newer revisions", "type": "main", "index": 0 }]]
+		}
+	},
+	"settings": { "executionOrder": "v1" }
+}
