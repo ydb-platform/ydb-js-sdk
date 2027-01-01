@@ -4,6 +4,7 @@ export class YdbApi implements ICredentialType {
 	name = 'ydbApi'
 	displayName = 'YDB'
 	documentationUrl = 'https://ydb.tech/docs/en/reference/ydb-sdk/auth'
+
 	properties: INodeProperties[] = [
 		{
 			displayName: 'Authentication',
@@ -31,6 +32,7 @@ export class YdbApi implements ICredentialType {
 			required: true,
 			description: 'Endpoint and database path. Use grpcs:// for TLS.',
 		},
+
 		{
 			displayName: 'Metadata Endpoint',
 			name: 'metadataEndpoint',
@@ -40,6 +42,7 @@ export class YdbApi implements ICredentialType {
 			description:
 				'Optional HTTP or HTTPS URL for the worker’s token service. Leave empty to use the SDK default.',
 		},
+
 		{
 			displayName: 'Access Token',
 			name: 'token',
@@ -49,6 +52,7 @@ export class YdbApi implements ICredentialType {
 			required: true,
 			displayOptions: { show: { auth: ['token'] } },
 		},
+
 		{
 			displayName: 'Username',
 			name: 'username',
@@ -65,6 +69,7 @@ export class YdbApi implements ICredentialType {
 			default: '',
 			displayOptions: { show: { auth: ['password'] } },
 		},
+
 		{
 			displayName: 'Authorized Key JSON',
 			name: 'serviceAccountKey',
@@ -74,6 +79,7 @@ export class YdbApi implements ICredentialType {
 			required: true,
 			displayOptions: { show: { auth: ['serviceAccount'] } },
 		},
+
 		{
 			displayName: 'CA Certificate (PEM)',
 			name: 'ca',
