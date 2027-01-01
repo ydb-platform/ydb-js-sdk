@@ -45,6 +45,7 @@ export class YdbCoordination implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
+		icon: 'file:../icons/coordination.svg',
 		name: 'ydbCoordination',
 		displayName: 'YDB Coordination',
 		description: 'Run a short sub-workflow under a YDB mutex or semaphore',
