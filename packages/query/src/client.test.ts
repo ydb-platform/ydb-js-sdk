@@ -493,25 +493,29 @@ test('session death does not retry an operation without idempotency', async (tc)
 	expect(sessions).toHaveLength(1)
 })
 
-test('BAD_SESSION retires the failed session before the query is retried', async (tc) => {
-	let executions = 0
-	using server = await startClientServer({
-		async *executeQuery() {
-			yield ++executions === 1 ? statusPart(Status.BAD_SESSION) : resultPart([2])
-		},
-	})
-	await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
-	let result = await client.retrySession(
-		{
-			signal: tc.signal,
-			retry: { budget: 2, strategy: 0 },
-		},
-		(session) => session.execute('SELECT id')
-	)
-	expect(result.resultSets[0]!.rows).toEqual([{ id: 2 }])
-	expect(server.executions).toHaveLength(2)
-	expect(server.executions[1]!.sessionId).not.toBe(server.executions[0]!.sessionId)
-})
+test.for(['BAD_SESSION', 'SESSION_EXPIRED'] as const)(
+	'%s retires the failed session before the query is retried',
+	async (status, tc) => {
+		let executions = 0
+		using server = await startClientServer({
+			async *executeQuery() {
+				yield ++executions === 1 ? statusPart(Status[status]) : resultPart([2])
+			},
+		})
+		await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
+		let result = await client.retrySession(
+			{
+				signal: tc.signal,
+				idempotent: status === 'SESSION_EXPIRED',
+				retry: { budget: 2, strategy: 0 },
+			},
+			(session) => session.execute('SELECT id')
+		)
+		expect(result.resultSets[0]!.rows).toEqual([{ id: 2 }])
+		expect(server.executions).toHaveLength(2)
+		expect(server.executions[1]!.sessionId).not.toBe(server.executions[0]!.sessionId)
+	}
+)
 
 test('BAD_SESSION during transaction begin retries on a fresh session', async (tc) => {
 	let begins = 0
@@ -556,4 +560,20 @@ test('precommit hooks finish before commit and close hooks see the committed res
 		})
 	})
 	expect(events).toEqual(['flushed', 'commit', 'closed:true'])
+})
+
+test('execute preserves truncation reported in a later result part', async (tc) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([1])
+			let last = resultPart([2])
+			last.resultSet!.truncated = true
+			yield last
+		},
+	})
+	await using client = new QueryClient(server.driver)
+	let result = await client.retrySession({ signal: tc.signal }, (session) =>
+		session.execute('SELECT id')
+	)
+	expect(result.resultSets[0]).toMatchObject({ rows: [{ id: 1 }, { id: 2 }], truncated: true })
 })

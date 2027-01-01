@@ -204,3 +204,18 @@ test('destroy during lease publication preserves paired acquire and release diag
 		released.unsubscribe(onReleased)
 	}
 })
+
+test('cancelling a waiter immediately frees the rounded-up queue slot', async (tc) => {
+	using server = await startClientServer()
+	await using pool = new SessionPool(server.driver, { maxSize: 1, waitQueueFactor: 0.5 })
+	using active = await pool.acquire(tc.signal)
+	let caller = new AbortController()
+	let waiting = pool.acquire(caller.signal)
+	caller.abort()
+	await expect(waiting).rejects.toBe(caller.signal.reason)
+
+	let next = pool.acquire(tc.signal)
+	active[Symbol.dispose]()
+	using replacement = await next
+	expect(replacement.session.id).toBe(active.session.id)
+})

@@ -463,3 +463,39 @@ test('legacy query cancellation preserves an arbitrary caller abort reason', asy
 	await expect(operation).resolves.toBe(reason)
 	expect(server.executions).toHaveLength(1)
 })
+
+test('a failed rollback retires the session without masking the original failure', async (tc) => {
+	using server = await startClientServer({
+		rollbackTransaction() {
+			return create(RollbackTransactionResponseSchema, { status: Status.BAD_SESSION })
+		},
+	})
+	await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
+	let cause = new Error('transaction body failed')
+	await expect(
+		client.retryTransaction({ signal: tc.signal }, async () => {
+			throw cause
+		})
+	).rejects.toBe(cause)
+
+	let next = await client.retrySession(
+		{ signal: tc.signal },
+		async (session) => session.sessionId
+	)
+	expect(server.rollbacks).toHaveLength(1)
+	expect(next).not.toBe(server.rollbacks[0]!.sessionId)
+})
+
+test('an unconsumed beforeCommit stream prevents the commit', async (tc) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	await expect(
+		client.retryTransaction({ signal: tc.signal }, async (tx) => {
+			tx.beforeCommit(() => {
+				tx.stream('SELECT 1')
+			})
+		})
+	).rejects.toThrow('Consume query streams')
+	expect(server.commits).toHaveLength(0)
+	expect(server.rollbacks).toHaveLength(1)
+})
