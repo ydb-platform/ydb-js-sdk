@@ -264,9 +264,9 @@ export function prepareQuery(
 	let bytes = executeMethod.requestSerialize({
 		query: {
 			case: 'queryContent',
-			value: { syntax: Syntax.YQL_V1, text },
+			value: { syntax: Syntax.YQL_V1, text: encoded.declarations + text },
 		},
-		parameters: encoded,
+		parameters: encoded.parameters,
 		execMode: ExecMode.EXECUTE,
 		statsMode: options.statsMode ?? StatsMode.UNSPECIFIED,
 		poolId: options.poolId ?? '',

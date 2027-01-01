@@ -2,12 +2,30 @@ import { runInNewContext } from 'node:vm'
 import { create } from '@bufbuild/protobuf'
 import { WireType } from '@bufbuild/protobuf/wire'
 import { TypeSchema } from '@ydbjs/api/value'
-import { TypeKind } from '@ydbjs/value'
+import { TypeKind, fromJs } from '@ydbjs/value'
 import { List } from '@ydbjs/value/list'
+import { Null } from '@ydbjs/value/null'
+import { Tuple } from '@ydbjs/value/tuple'
 import { Bool, Bytes, Double, Int32, Int64, Text } from '@ydbjs/value/primitive'
 import { expect, test } from 'vitest'
 
 import { encodeParameters } from './parameters.ts'
+
+test('only types that YDB cannot infer need a declaration', () => {
+	let params = { $x: null, y: [], count: 42, items: new Set<number>() }
+	let encoded = encodeParameters(params)
+	expect(encoded.declarations).toBe('DECLARE $x AS Null;\nDECLARE $y AS List<Null>;\n')
+})
+
+test('a custom value declares its validated wire type and escapes struct field names', () => {
+	let value = fromJs({ 'a`b': null })
+	let input = {
+		type: { kind: TypeKind.PRIMITIVE, encode: () => value.type.encode() },
+		encode: () => value.encode(),
+	}
+	let { declarations } = encodeParameters({ input })
+	expect(declarations).toBe('DECLARE $input AS Struct<`a``b`:Null>;\n')
+})
 
 test('parameter validation borrows frozen wire messages and foreign-realm byte views', () => {
 	let bytes = runInNewContext('Uint8Array.of(0, 1, 2, 3).subarray(1, 3)') as Uint8Array
@@ -28,7 +46,7 @@ test('parameter validation borrows frozen wire messages and foreign-realm byte v
 	Object.freeze(wire.pairs)
 	Object.freeze(wire)
 
-	let parameter = encodeParameters({ input }).$input!
+	let parameter = encodeParameters({ input }).parameters.$input!
 
 	expect(parameter.type).toBe(type)
 	expect(parameter.value).toBe(wire)
@@ -119,7 +137,7 @@ test('parameter validation rejects custom PostgreSQL values, including nested pa
 		},
 	}
 
-	for (let input of [value, new List(value)]) {
+	for (let input of [value, new List(value), new Tuple(new Null(), value)]) {
 		expect(() => {
 			return encodeParameters({ input })
 		}).toThrow('PostgreSQL query parameters are not supported')

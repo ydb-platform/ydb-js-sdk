@@ -81,7 +81,7 @@ async function checkQuery(options: QueryClientSource, signal: AbortSignal) {
 
 В V7 класс `QueryClient` экспортируется из `@ydbjs/query`. Его методы запуска — `retrySession(options, callback)` и `retryTransaction(options, callback)`, либо `retrySession(callback)` и `retryTransaction(callback)` с настройками по умолчанию. Callback всегда передаётся последним. Также доступны `close()`, `destroy()` и structured disposal. Callback получает `(session, signal)` для текущей попытки. У корневого клиента нет методов `execute()`, `stream()`, `do()` и `transaction()`.
 
-`session.execute()` принимает SQL строкой без изменений, именованные параметры и настройки запроса, накапливает ответ и возвращает `{ resultSets, stats, metadata }`. `session.stream()` возвращает части ответа. Если в базе не включены неявные типы параметров, объявляйте их через YQL `DECLARE`.
+`session.execute()` принимает текст запроса, именованные параметры и настройки запроса, накапливает ответ и возвращает `{ resultSets, stats, metadata }`. `session.stream()` возвращает части ответа. Если в базе не включены неявные типы параметров, объявляйте их через YQL `DECLARE`.
 
 Прежний callable-тип называется `SQLClient`. `query(driver)` и `query(client)` предоставляют удобный теговый API с методами `sql.do()`, `sql.begin()` и `sql.transaction()`. `query(client)` использует тот же пул и жизненный цикл, что и переданный клиент.
 
@@ -183,7 +183,8 @@ console.log(resultSets) // [ [ { sum: 2 } ] ]
 
 ### Параметризованные запросы
 
-Тег `sql` подставляет в текст запроса имена параметров (`$p0`, `$p1`, …). Значение и тип YDB каждого параметра SDK передаёт отдельно от текста запроса. В V7 тег больше не добавляет `DECLARE`. В YDB 26.3.1.20 запросы с неявными типами параметров входят в [тесты Query Service](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/kqp/ut/query/kqp_params_ut.cpp#L1196-L1228).
+Тег `sql` подставляет в текст запроса имена параметров (`$ydbjs_p0`, `$ydbjs_p1`, …). Значение и тип YDB каждого параметра SDK передаёт отдельно от текста запроса. Имена вида `$ydbjs_pN` зарезервированы для подстановок. Имена, заданные вручную, например `$p0`, сохраняются.
+В YDB 26.3.1.20 запросы с неявными типами параметров входят в [тесты Query Service](https://github.com/ydb-platform/ydb/blob/50df67c51b946ac2cd7f4f88d49f706cf8195116/ydb/core/kqp/ut/query/kqp_params_ut.cpp#L1196-L1228).
 
 ```ts
 const userId = 42n
@@ -204,7 +205,14 @@ let id = 42n
 await sql`SELECT $id AS id`.parameter('id', id)
 ```
 
-Если в базе отключены неявные типы параметров, добавьте `DECLARE $id AS Int64;` перед `SELECT`. В YDB 26.3.1.20 объявление нужно для `Null`, `EmptyList`, `EmptyDict` и контейнеров с типом элемента `Null`, например `List<Null>`. Если тип элемента известен, передайте отсутствующее значение как `Optional<T>`, а пустой список как `List<T>` с конкретным типом `T`. [Пустые значения](../value/README.md#empty-values)
+Если тип параметра YQL содержит `Null`, `EmptyList` или `EmptyDict`, SDK добавляет `DECLARE` при подготовке запроса к отправке.
+Уберите ручные объявления таких параметров. YDB использует первое объявление и может выдать предупреждение 4536 при повторном.
+Это правило действует для подстановок в шаблон, именованных параметров, `execute()` и `stream()`. Свойство `.text` у запроса с тегом `sql` показывает текст шаблона с именами параметров.
+Если в базе отключены неявные типы параметров, объявите остальные параметры явно, например `DECLARE $id AS Int64;`.
+
+SDK передаёт `null` как `Null`, `[]` как `List<Null>`, а `new Map()` как `Dict<Null,Null>`.
+Пустой `Set` преобразуется в пустой кортеж и при чтении возвращается как `[]`.
+Если запросу нужны конкретные типы, используйте `Optional<T>`, `List<T>` или `Dict<K,V>`. [Пустые значения](../value/README.md#empty-values)
 
 #### Как задать тип параметра явно
 

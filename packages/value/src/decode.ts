@@ -14,7 +14,7 @@ import { Tuple, TupleType } from './tuple.js'
 import { type Type, TypeKind } from './type.js'
 import type { Value } from './value.js'
 
-function decodeType(wire: Ydb.Type): Type {
+export function decodeType(wire: Ydb.Type): Type {
 	switch (wire.type.case) {
 		case 'typeId':
 			return new PrimitiveType(wire.type.value)

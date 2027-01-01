@@ -12,9 +12,9 @@ test('JSON type-like fields remain parameter data', () => {
 	)
 
 	let statement = yql`SELECT ${input} AS value;`
-	let parameter = statement.params.$p0!
+	let parameter = statement.params.$ydbjs_p0!
 
-	expect(statement.text).toBe('SELECT $p0 AS value;')
+	expect(statement.text).toBe('SELECT $ydbjs_p0 AS value;')
 	expect(parameter).toBeInstanceOf(Struct)
 	expect(toJs(parameter)).toEqual(input)
 })
@@ -24,7 +24,7 @@ test('JSON type fields do not require a type discriminator', () => {
 
 	let statement = yql`SELECT ${input} AS value;`
 
-	expect(toJs(statement.params.$p0!)).toEqual(input)
+	expect(toJs(statement.params.$ydbjs_p0!)).toEqual(input)
 })
 
 test('a malformed Value fails synchronously and preserves the previous named binding', async () => {

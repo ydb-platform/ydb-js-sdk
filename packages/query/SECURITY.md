@@ -2,13 +2,10 @@
 
 ## 🛡️ Input Validation & Safety
 
-### Null/Undefined Protection
+### Null and undefined
 
-The `yql` function enforces strict validation to prevent common security vulnerabilities:
-
-- **No null/undefined values**: JavaScript `null` and `undefined` are rejected with detailed error messages
-- **Position tracking**: Errors include exact parameter position for quick debugging
-- **Type safety**: Use YDB Optional types for nullable database values
+The SQL tag binds JavaScript `null` as YDB `Null` and rejects `undefined` with its position in the template.
+For an absent value with a known type, use `new Optional(null, itemType)`.
 
 ### Secure Usage Patterns
 
@@ -16,12 +13,15 @@ The `yql` function enforces strict validation to prevent common security vulnera
 
 ```typescript
 import { query } from '@ydbjs/query'
-import { Optional, Int32 } from '@ydbjs/value'
+import { Optional } from '@ydbjs/value/optional'
+import { Int32, Int32Type } from '@ydbjs/value/primitive'
 
-const sql = query(driver)
+let sql = query(driver)
 
-// Use Optional for nullable database values
-let userId = userInput?.id ? new Int32(userInput.id) : Optional.int32()
+let userId =
+  userInput?.id == null
+    ? new Optional(null, new Int32Type())
+    : new Optional(new Int32(userInput.id))
 await sql`SELECT * FROM users WHERE id = ${userId}`
 
 // Validate and default user inputs
@@ -68,8 +68,8 @@ const sql = query(driver)
 let userId = 123
 let status = "'; DROP TABLE users; --"
 await sql`SELECT * FROM users WHERE id = ${userId} AND status = ${status}`
-// Results in: SELECT * FROM users WHERE id = $p0 AND status = $p1
-// With parameters: { $p0: Int32(123), $p1: Text("'; DROP TABLE users; --") }
+// Results in: SELECT * FROM users WHERE id = $ydbjs_p0 AND status = $ydbjs_p1
+// With parameters: { $ydbjs_p0: Int32(123), $ydbjs_p1: Text("'; DROP TABLE users; --") }
 ```
 
 #### ❌ Dangerous - String concatenation:
@@ -125,7 +125,7 @@ Enable strict TypeScript settings to catch issues at compile time:
 - [ ] **Always use template literals**: `yql\`SELECT \* FROM users WHERE id = ${userId}\``
 - [ ] **Never concatenate strings manually**: Avoid `yql(queryString)` with pre-built strings
 - [ ] All user inputs validated before passing to `yql`
-- [ ] No direct `null`/`undefined` values in queries
+- [ ] Check for `undefined` before interpolating values
 - [ ] TypeScript strict mode enabled
 - [ ] Use `identifier()` for dynamic table/column names
 - [ ] Use `unsafe()` only for trusted, non-user contexts
