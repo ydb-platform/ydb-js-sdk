@@ -1,6 +1,6 @@
-import { asc, eq, gte, sql } from 'drizzle-orm'
+import { asc, desc, eq, gte, sql } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
-import { text, uint64, ydbTable } from '../src/core.ts'
+import { createTable, text, uint64, ydbTable } from '../src/core.ts'
 import { drizzle } from '../src/index.ts'
 
 test('YDB select preserves result order, join keys and missing rows', async ({ signal }) => {
@@ -38,6 +38,19 @@ test('YDB select preserves result order, join keys and missing rows', async ({ s
 			{ id: 3n, post: null },
 		])
 
+		let grouped = await db
+			.select({ id: users.id, post: { title: posts.title } })
+			.from(users)
+			.leftJoin(posts, condition)
+			.groupBy(users.id, posts.title)
+			.orderBy(asc(users.id))
+			.execute({ signal })
+		expect(grouped).toEqual([
+			{ id: 1n, post: null },
+			{ id: 2n, post: { title: null } },
+			{ id: 3n, post: null },
+		])
+
 		let alias = posts.userId.as('id')
 		let renamed = await db
 			.select({ author: alias })
@@ -60,5 +73,36 @@ test('YDB select preserves result order, join keys and missing rows', async ({ s
 		} finally {
 			await db.execute(sql`DROP TABLE IF EXISTS ${users}`, { timeout: 5000 })
 		}
+	}
+})
+
+test('filters and pagination apply even when the caller ignores the builder return value', async ({
+	signal,
+}) => {
+	await using db = drizzle(inject('connectionString'))
+	let orders = ydbTable('drizzle_scope_' + crypto.randomUUID().replaceAll('-', ''), {
+		id: uint64().primaryKey(),
+		userId: uint64().notNull(),
+	})
+	await db.execute(createTable(orders), { signal })
+	try {
+		await db
+			.insert(orders)
+			.values([
+				{ id: 1n, userId: 2n },
+				{ id: 2n, userId: 1n },
+				{ id: 3n, userId: 1n },
+			])
+			.execute({ signal })
+		let query = db.select().from(orders)
+		query.where(eq(orders.userId, 1n))
+		query.orderBy(desc(orders.id))
+		query.limit(1)
+		expect(await query.execute({ signal })).toEqual([{ id: 3n, userId: 1n }])
+		let page = query.$dynamic()
+		page.offset(1)
+		expect(await page.execute({ signal })).toEqual([{ id: 2n, userId: 1n }])
+	} finally {
+		await db.execute(sql`DROP TABLE IF EXISTS ${orders}`, { timeout: 5000 })
 	}
 })

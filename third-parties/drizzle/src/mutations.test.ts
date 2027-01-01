@@ -4,6 +4,7 @@ import { expect, test, vi } from 'vitest'
 
 import { primaryKey, text, uint32, uint64, ydbTable } from './core.ts'
 import { insert, remove, update } from './mutations.ts'
+import { select } from './select.ts'
 import type { Session } from './session.ts'
 
 let users = ydbTable('users', {
@@ -14,6 +15,10 @@ let users = ydbTable('users', {
 })
 let row = { id: 1n, name: "Ann's" }
 let session = {
+	all: vi.fn<Session['all']>(),
+	execute: async () => {
+		throw new Error('Unexpected query execution')
+	},
 	run: async () => {
 		throw new Error('Unexpected query execution')
 	},
@@ -94,9 +99,25 @@ test('UPDATE and DELETE require an explicit predicate even when dynamic filters 
 	await expect(Promise.resolve(changes)).rejects.toThrow(/where/u)
 })
 
+test('rendering rechecks mutable predicates and assignments without freezing valid SQL', () => {
+	let condition = sql`false`
+	let request = remove(session, users).where(sql`(${condition})`)
+	condition.append(sql` OR ${eq(users.id, 1n)}`)
+	expect(request.toSQL().sql).toContain(' OR `users`.`id` = $p0')
+	condition.append(sql` OR ${eq(users.id.as('group'), 2n)}`)
+	expect(() => request.toSQL()).toThrow(/SELECT alias/u)
+
+	let suffix = sql`'unchanged'u`
+	let change = update(session, users)
+		.set({ note: sql`${sql.param(suffix)}` })
+		.where(eq(users.id, 1n))
+	suffix.append(sql` || ${users.name.as('note')}`)
+	expect(() => change.toSQL()).toThrow(/SELECT alias/u)
+})
+
 test('await and execute run one mutation and propagate execution errors', async ({ signal }) => {
 	let run = vi.fn<Session['run']>().mockResolvedValueOnce(undefined)
-	let deletion = remove({ run }, users).where(eq(users.id, 3n))
+	let deletion = remove({ ...session, run }, users).where(eq(users.id, 3n))
 	expect(run).not.toHaveBeenCalled()
 	await deletion
 	expect(run).toHaveBeenCalledTimes(1)
@@ -139,4 +160,108 @@ test('a projection alias cannot redirect DELETE or UPDATE to another column', ()
 			.set({ note: 'ok' })
 			.where(and(eq(users.name, 'Ada'), collision))
 	).toThrow(/SELECT alias/u)
+})
+
+test('returning() uses one native write and maps fields by physical name regardless of result order', async ({
+	signal,
+}) => {
+	let execute = vi.fn<Session['execute']>().mockResolvedValue([{ id: 1n, display_name: 'Ada' }])
+	let base = insert({ ...session, execute }, users, 'insert').values(row)
+	let selected = base.returning({ label: users.name, key: users.id, alsoLabel: users.name })
+	expect(selected.toSQL().sql).toMatch(/ RETURNING `display_name`, `id`$/u)
+	expect(base.toSQL().sql).not.toContain('RETURNING')
+	expect(execute).not.toHaveBeenCalled()
+	expect(await selected.execute({ signal, timeout: 500 })).toEqual([
+		{ label: 'Ada', key: 1n, alsoLabel: 'Ada' },
+	])
+	expect(execute).toHaveBeenCalledExactlyOnceWith(expect.anything(), { signal, timeout: 500 })
+})
+
+test('returning() rejects expressions, ambiguous column aliases and foreign columns before writing', () => {
+	let execute = vi.fn<Session['execute']>()
+	let sameName = ydbTable('users', { id: uint64().primaryKey() })
+	let base = remove({ ...session, execute }, users).where(eq(users.id, 1n))
+	expect(() => base.returning({})).toThrow(/at least one column/u)
+	expect(() => base.returning({ id: sameName.id })).toThrow(/target table column/u)
+	expect(() => base.returning({ label: users.id.as('display_name') })).toThrow(
+		/target table column/u
+	)
+	expect(() => base.returning({ id: sql`1ul` })).toThrow(/target table column/u)
+	expect(execute).not.toHaveBeenCalled()
+})
+
+test('awaiting returning() does not retry failed writes', async () => {
+	let failure = new Error('unknown write outcome')
+	let execute = vi.fn<Session['execute']>().mockRejectedValue(failure)
+	let query = update({ ...session, execute }, users)
+		.set({ note: null })
+		.where(eq(users.id, 9n))
+	await expect(query.returning()).rejects.toBe(failure)
+	expect(execute).toHaveBeenCalledTimes(1)
+})
+
+test('only an empty record can request a default-only row', () => {
+	let items = ydbTable('items', { id: uint32().primaryKey().default(1) })
+	let builder = insert(session, items, 'insert')
+	expect(() => builder.values(new Date())).toThrow(/plain object/u)
+	expect(() => builder.values([{}, new Map()])).toThrow(/plain object/u)
+	expect(() => builder.values(Object.create({ id: 2 }))).toThrow(/plain object/u)
+	expect(builder.values(Object.create(null)).toSQL()).toEqual(builder.values({}).toSQL())
+})
+
+test('INSERT SELECT validates the projected shape and never runs local defaults', () => {
+	let make = vi.fn(() => 42n)
+	let items = ydbTable('items', {
+		id: uint64().primaryKey(),
+		code: uint64().notNull().$defaultFn(make),
+	})
+	let source = select(session, { id: users.id }).from(users)
+	expect(() => insert(session, items, 'insert').select(source)).toThrow(/client-generated/u)
+	expect(make).not.toHaveBeenCalled()
+	expect(() => insert(session, items, 'upsert').select(source)).toThrow(/explicit value/u)
+	expect(() => insert(session, items, 'replace').select(source)).toThrow(/code/u)
+	expect(() =>
+		insert(session, users, 'insert').select(
+			select(session, { id: users.id, other: users.name }).from(users)
+		)
+	).toThrow(/Unknown target/u)
+	expect(() =>
+		insert(session, users, 'insert').select(
+			select(session, { id: users.name, name: users.name }).from(users)
+		)
+	).toThrow(/storage/u)
+	expect(() => insert(session, users, 'insert').select({})).toThrow(/YDB SELECT/u)
+	expect(session.all).not.toHaveBeenCalled()
+})
+
+test('UPDATE FROM rejects unknown sources, missing keys and ambiguous self joins', () => {
+	let posts = ydbTable('posts', { id: uint64().primaryKey(), title: text() })
+	let matches = eq(users.id, posts.id)
+	expect(() =>
+		update(session, users)
+			.set({ name: sql`${posts.title.as('full_name')} || '!'u` })
+			.from(posts)
+			.where(matches)
+	).toThrow(/SELECT alias/u)
+	let keyless = ydbTable('data', { name: text() })
+	expect(() =>
+		update(session, keyless)
+			.set({ name: users.name })
+			.from(users)
+			.where(sql`true`)
+	).toThrow(/primary key/u)
+	expect(() =>
+		update(session, users)
+			.set({ name: posts.title })
+			.where(sql`true`)
+	).toThrow(/FROM source/u)
+	expect(() =>
+		update(session, users)
+			.set({ name: users.name })
+			.from(users)
+			.where(sql`true`)
+	).toThrow(/alias/u)
+	expect(() => update(session, users).set({ name: posts.id }).from(posts).where(matches)).toThrow(
+		/storage/u
+	)
 })
