@@ -39,7 +39,8 @@ Use the `alpha` tag for v7. The `latest` tag installs v6.
 npm install @ydbjs/core@alpha @ydbjs/query@alpha
 ```
 
-To test a specific commit, copy the install commands for `@ydbjs/core` and `@ydbjs/query` from the commit’s **Continuous Releases** check or the pkg.pr.new comment on the PR. Use the same full commit SHA in every SDK package URL so npm can match peer dependencies.
+To test a specific commit, open the **Package previews** workflow summary for that commit. Install the packages you need together, including `@ydbjs/core` and `@ydbjs/query`, using the full URLs from the summary.
+The pkg.pr.new comment abbreviates the SHA. npm treats these shorter URLs as different peer dependencies even when they point to the same commit.
 V7 requires Node.js `^22.23.5 || ^24.22.3 || >=26.13.1`. TypeScript projects require TypeScript 7 or later.
 
 Each push to `main` publishes its head commit with a version such as `0.0.0-main-abc1234`. When a reviewer with write access approves the current head of a PR targeting `main`, the version includes the PR number, for example `0.0.0-123-abc1234`.

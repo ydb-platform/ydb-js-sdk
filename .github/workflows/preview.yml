@@ -54,6 +54,20 @@ jobs:
           node scripts/prepare-previews.mjs "$version" "$sha"
           npx --yes pkg-pr-new@0.0.95 publish --no-compact --commentWithSha --no-template './packages/*' './third-parties/*'
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Show full install URLs for SDK peers
+        env:
+          PREVIEW_PACKAGES: ${{ steps.publish.outputs.packages }}
+        run: |
+          {
+            echo '### SDK preview packages'
+            echo 'Install the packages you need together. Keep the full commit SHA in each URL so npm can match peers.'
+            echo
+            echo '```sh'
+            for package in $PREVIEW_PACKAGES; do
+              echo "npm install $package"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   examples:
     name: E2E with published packages
