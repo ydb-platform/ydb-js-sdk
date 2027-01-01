@@ -61,6 +61,7 @@ export class YdbTopic implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
+		icon: 'file:../icons/topic.svg',
 		name: 'ydbTopic',
 		displayName: 'YDB Topic',
 		description: 'Publish one message per input item and wait for acknowledgements',

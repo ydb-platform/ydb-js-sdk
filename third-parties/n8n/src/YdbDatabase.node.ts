@@ -51,6 +51,7 @@ export class YdbDatabase implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
+		icon: 'file:../icons/database.svg',
 		name: 'ydbDatabase',
 		displayName: 'YDB Database',
 		group: ['transform'],

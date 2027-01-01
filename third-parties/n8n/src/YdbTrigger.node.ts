@@ -137,6 +137,7 @@ export class YdbTrigger implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
+		icon: `={{ $parameter.format === 'cdc' ? 'file:../icons/cdc.svg' : 'file:../icons/trigger.svg' }}`,
 		name: 'ydbTrigger',
 		displayName: 'YDB Trigger',
 		description:
