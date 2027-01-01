@@ -16,7 +16,7 @@ import { YDBError } from '@ydbjs/error'
 import * as assert from 'node:assert'
 
 import { LeaseReleasedError, TryAcquireMissError, isTryAcquireMiss } from './errors.js'
-import type { SessionTransport, StreamEnvelope } from './runtime/session-transport.js'
+import type { SemaphoreState, SessionTransport } from './runtime/session-transport.js'
 
 let dbg = loggers.coordination.extend('semaphore')
 
@@ -213,6 +213,20 @@ export class Semaphore {
 			response.response.value.status as StatusIds_StatusCode,
 			response.response.value.issues
 		)
+		let state = this.#transport.semaphores.get(this.#name)
+		if (state) {
+			state.owned = false
+			if (!state.pending && !state.releasing) this.#transport.semaphores.delete(this.#name)
+		}
+	}
+
+	#state(): SemaphoreState {
+		let state = this.#transport.semaphores.get(this.#name)
+		if (!state) {
+			state = { pending: 0, owned: false, cancelled: false }
+			this.#transport.semaphores.set(this.#name, state)
+		}
+		return state
 	}
 
 	async acquire(options?: AcquireSemaphoreOptions, signal?: AbortSignal): Promise<Lease> {
@@ -223,65 +237,86 @@ export class Semaphore {
 
 		dbg.log('waiting to acquire %s (count=%s)', this.#name, count)
 
-		let buildEnvelope = (reqId: bigint): StreamEnvelope => ({
-			request: {
-				case: 'acquireSemaphore',
-				value: create(SessionRequest_AcquireSemaphoreSchema, {
-					reqId,
-					name: this.#name,
-					timeoutMillis: waitTimeout,
-					count,
-					data,
-					ephemeral,
-				}),
-			},
-		})
-
-		// The initial request allocates a reqId that is pinned for the entire
-		// acquire flow — the server uses it to identify the waiter slot.
-		let pinnedReqId!: bigint
-		let response = await this.#transport.call((reqId) => {
-			pinnedReqId = reqId
-			return buildEnvelope(reqId)
-		}, signal)
-
-		// The server may respond with acquireSemaphorePending before the final
-		// result. We keep waiting with the same pinned reqId — on reconnect
-		// the full request is re-sent because the server lost the waiter state.
-		while (response.response.case === 'acquireSemaphorePending') {
-			// oxlint-disable-next-line no-await-in-loop
-			response = await this.#transport.callPinned(
-				pinnedReqId,
-				() => this.#transport.send(buildEnvelope(pinnedReqId)),
-				signal
-			)
-		}
-
+		signal?.throwIfAborted()
 		this.#sessionSignal.throwIfAborted()
-
-		if (response.response.case !== 'acquireSemaphoreResult') {
-			throw new Error('Unexpected response for acquireSemaphore')
+		let state = this.#state()
+		// ReleaseSemaphore targets a session and name. A retry after reconnect
+		// must finish before the next acquire can take the same slot.
+		while (state.releasing) {
+			// oxlint-disable-next-line no-await-in-loop
+			await abortable(signal, state.releasing)
+			signal?.throwIfAborted()
+			this.#sessionSignal.throwIfAborted()
+			state = this.#state()
 		}
 
-		assertResultStatus(
-			response.response.value.status as StatusIds_StatusCode,
-			response.response.value.issues
-		)
+		let awaitingResult = false
+		state.pending++
+		try {
+			let { response } = await this.#transport.call(
+				(reqId) => {
+					let value = create(SessionRequest_AcquireSemaphoreSchema, {
+						reqId,
+						name: this.#name,
+						timeoutMillis: waitTimeout,
+						count,
+						data,
+						ephemeral,
+					})
+					awaitingResult = true
+					return { request: { case: 'acquireSemaphore', value } }
+				},
+				signal,
+				() => {
+					// Queueing proves the session no longer owns the semaphore, even
+					// if it was force-deleted and recreated by another session.
+					state.owned = false
+				}
+			)
+			awaitingResult = false
+			this.#sessionSignal.throwIfAborted()
+			if (response.case !== 'acquireSemaphoreResult') {
+				throw new Error('Unexpected response for acquireSemaphore')
+			}
+			assertResultStatus(response.value.status as StatusIds_StatusCode, response.value.issues)
+			if (!response.value.acquired) throw new TryAcquireMissError()
 
-		if (!response.response.value.acquired) {
-			throw new TryAcquireMissError()
+			state.owned = true
+			dbg.log('acquired %s', this.#name)
+			return new Lease(this)
+		} finally {
+			if (awaitingResult && signal?.aborted) state.cancelled = true
+			state.pending--
+			// Concurrent acquires can update an existing lease or supersede a waiter.
+			// Releasing while another claim is live would revoke it as well.
+			if (!state.pending && !state.owned && !state.releasing) {
+				if (state.cancelled && !this.#transport.signal.aborted) {
+					void this.release().catch(() => {
+						if (!this.#transport.signal.aborted)
+							dbg.log('semaphore cancellation failed')
+					})
+				} else {
+					this.#transport.semaphores.delete(this.#name)
+				}
+			}
 		}
-
-		dbg.log('acquired %s', this.#name)
-
-		return new Lease(this)
 	}
 
 	async release(signal?: AbortSignal): Promise<void> {
-		dbg.log('releasing %s', this.#name)
+		signal?.throwIfAborted()
+		this.#sessionSignal.throwIfAborted()
+		let state = this.#state()
+		// Once started, release belongs to the session. A caller can stop
+		// waiting without letting a later acquisition overtake it.
+		state.releasing ??= this.#release(state)
+		return abortable(signal, state.releasing)
+	}
 
-		let response = await this.#transport.call(
-			(reqId) => ({
+	async #release(state: SemaphoreState): Promise<void> {
+		try {
+			dbg.log('releasing %s', this.#name)
+
+			let response = await this.#transport.call((reqId) => ({
 				request: {
 					case: 'releaseSemaphore',
 					value: create(SessionRequest_ReleaseSemaphoreSchema, {
@@ -289,18 +324,22 @@ export class Semaphore {
 						name: this.#name,
 					}),
 				},
-			}),
-			signal
-		)
+			}))
 
-		if (response.response.case !== 'releaseSemaphoreResult') {
-			throw new Error('Unexpected response for releaseSemaphore')
+			if (response.response.case !== 'releaseSemaphoreResult') {
+				throw new Error('Unexpected response for releaseSemaphore')
+			}
+
+			assertResultStatus(
+				response.response.value.status as StatusIds_StatusCode,
+				response.response.value.issues
+			)
+			state.owned = false
+			state.cancelled = false
+		} finally {
+			delete state.releasing
+			if (!state.pending && !state.owned) this.#transport.semaphores.delete(this.#name)
 		}
-
-		assertResultStatus(
-			response.response.value.status as StatusIds_StatusCode,
-			response.response.value.issues
-		)
 	}
 
 	async tryAcquire(

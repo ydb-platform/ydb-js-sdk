@@ -220,3 +220,67 @@ test('openSession finishes when the caller cancels between iterations', async ({
 	controller.abort()
 	await expect(iterator.next()).resolves.toMatchObject({ done: true })
 })
+
+async function queuedClaim(
+	other: CoordinationSession,
+	signal: AbortSignal,
+	name = 'shared-waiter'
+) {
+	let semaphore = session.semaphore(name)
+	await semaphore.create({ limit: 1 }, signal)
+	let held = await semaphore.acquire({}, signal)
+	let controller = new AbortController()
+	let pending = other.semaphore(name).acquire({}, AbortSignal.any([signal, controller.signal]))
+	await expect
+		.poll(
+			async () =>
+				(await semaphore.describe({ waiters: true }, signal)).waiters?.[0]?.sessionId
+		)
+		.toBe(other.sessionId)
+
+	return {
+		name,
+		async cancel() {
+			controller.abort()
+			await expect(pending).rejects.toBe(controller.signal.reason)
+			await expect
+				.poll(async () => (await semaphore.describe({ waiters: true }, signal)).waiters)
+				.toEqual([])
+			expect(held.signal.aborted).toBe(false)
+		},
+		[Symbol.asyncDispose]() {
+			return held.release()
+		},
+	}
+}
+
+test('rejecting a second claim does not orphan the original waiter', async ({ signal }) => {
+	await using other = await client.createSession(testNodePath, {}, signal)
+	await using claim = await queuedClaim(other, signal)
+	await expect(other.semaphore(claim.name).acquire({ count: 2 }, signal)).rejects.toThrow(
+		/BAD_REQUEST/
+	)
+	await claim.cancel()
+})
+
+test('cancelling an explicit release cannot strand a cancelled waiter', async ({ signal }) => {
+	await using other = await client.createSession(testNodePath, {}, signal)
+	await using claim = await queuedClaim(other, signal)
+	let controller = new AbortController()
+	let released = other.semaphore(claim.name).release(controller.signal)
+	let cancelled = claim.cancel()
+	controller.abort()
+	await Promise.all([cancelled, expect(released).rejects.toBe(controller.signal.reason)])
+})
+
+test('a queued claim on a recreated semaphore supersedes earlier ownership', async ({ signal }) => {
+	await using other = await client.createSession(testNodePath, {}, signal)
+	let original = other.semaphore('recreated')
+	await original.create({ limit: 1 }, signal)
+	await original.acquire({}, signal)
+	await session.semaphore(original.name).delete({ force: true }, signal)
+	await using claim = await queuedClaim(other, signal, original.name)
+	await claim.cancel()
+	let { owners } = await session.semaphore(original.name).describe({ owners: true }, signal)
+	expect(owners?.map((owner) => owner.sessionId)).toEqual([session.sessionId])
+})

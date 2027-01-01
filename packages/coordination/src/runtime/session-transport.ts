@@ -73,10 +73,18 @@ export class WatchSubscription implements Disposable {
 
 // ── Session transport ──────────────────────────────────────────────────────────
 
+export type SemaphoreState = {
+	pending: number
+	owned: boolean
+	cancelled: boolean
+	releasing?: Promise<void>
+}
+
 export class SessionTransport implements Disposable {
 	#ac = new AbortController()
 	#client: CoordinationSessionClient | undefined
 	#registry = new SessionRequestRegistry()
+	readonly semaphores = new Map<string, SemaphoreState>()
 	#readyDeferred: Deferred<void> = createDeferred<void>()
 	#destroyed = false
 	#watchesByName = new Map<string, WatchSubscription>()
@@ -175,7 +183,7 @@ export class SessionTransport implements Disposable {
 
 	// ── Request multiplexing (called by business layer) ────────────────────────
 
-	send(envelope: StreamEnvelope): void {
+	#send(envelope: StreamEnvelope): void {
 		if (!this.#streamInput || this.#streamInput.isClosed || this.#streamInput.isDestroyed) {
 			return
 		}
@@ -188,55 +196,27 @@ export class SessionTransport implements Disposable {
 	// lost the previous request state.
 	async call(
 		buildEnvelope: (reqId: bigint) => StreamEnvelope,
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		onQueued?: () => void
 	): Promise<import('@ydbjs/api/coordination').SessionResponse> {
 		for (;;) {
 			// oxlint-disable-next-line no-await-in-loop
 			await this.waitReady(signal)
+			signal?.throwIfAborted()
 
 			let reqId = this.#registry.nextReqId()
 			using pending = this.#registry.register(reqId)
+			if (onQueued) pending.onQueued = onQueued
 			using combined = linkSignals(this.#ac.signal, signal)
 
 			try {
-				this.send(buildEnvelope(reqId))
+				this.#send(buildEnvelope(reqId))
 				// oxlint-disable-next-line no-await-in-loop
 				let response = await abortable(combined.signal, pending.promise)
 				this.#ac.signal.throwIfAborted()
 				return response
 			} catch (error) {
 				if (error instanceof SessionReconnectError) {
-					continue
-				}
-
-				throw error
-			}
-		}
-	}
-
-	// Wait for a response to an already-sent request with a pinned reqId.
-	// Used by the acquire pending loop — the server tracks the waiter slot
-	// by reqId so it must not change across reconnects.
-	async callPinned(
-		reqId: bigint,
-		resend: () => void,
-		signal?: AbortSignal
-	): Promise<import('@ydbjs/api/coordination').SessionResponse> {
-		for (;;) {
-			using pending = this.#registry.register(reqId)
-			using combined = linkSignals(this.#ac.signal, signal)
-
-			try {
-				// oxlint-disable-next-line no-await-in-loop
-				let response = await abortable(combined.signal, pending.promise)
-				this.#ac.signal.throwIfAborted()
-				return response
-			} catch (error) {
-				if (error instanceof SessionReconnectError) {
-					// oxlint-disable-next-line no-await-in-loop
-					await this.waitReady(signal)
-					combined.signal.throwIfAborted()
-					resend()
 					continue
 				}
 
@@ -435,7 +415,7 @@ export class SessionTransport implements Disposable {
 	}
 
 	#sendPong(opaque: bigint): void {
-		this.send({
+		this.#send({
 			request: {
 				case: 'pong',
 				value: create(SessionRequest_PingPongSchema, { opaque }),
@@ -446,7 +426,7 @@ export class SessionTransport implements Disposable {
 	#sendStop(): void {
 		dbg.log('requesting graceful session stop')
 		this.#registry.close()
-		this.send({
+		this.#send({
 			request: {
 				case: 'sessionStop',
 				value: create(SessionRequest_SessionStopSchema, {}),
@@ -483,6 +463,7 @@ export class SessionTransport implements Disposable {
 		}
 
 		this.#registry.destroy(reason)
+		this.semaphores.clear()
 
 		this.#readyDeferred.reject(reason)
 

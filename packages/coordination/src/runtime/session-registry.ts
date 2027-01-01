@@ -32,6 +32,7 @@ export class PendingRequest implements Disposable {
 	#reqId: bigint
 
 	promise: Promise<SessionResponse>
+	onQueued?: () => void
 	resolve: (value: SessionResponse | PromiseLike<SessionResponse>) => void
 	reject: (reason?: unknown) => void
 
@@ -92,6 +93,12 @@ export class SessionRequestRegistry implements Disposable {
 			return false
 		}
 
+		// The final grant can arrive in the next frame, before a caller could
+		// register another waiter for this request.
+		if (response.response.case === 'acquireSemaphorePending') {
+			pending.onQueued?.()
+			return true
+		}
 		this.#pending.delete(reqId)
 		pending.resolve(response)
 

@@ -1,5 +1,4 @@
 import { create } from '@bufbuild/protobuf'
-import { abortable } from '@ydbjs/abortable'
 import { CoordinationServiceDefinition, SessionResponseSchema } from '@ydbjs/api/coordination'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { Driver } from '@ydbjs/core'
@@ -21,16 +20,6 @@ test.for([
 	async ({ kind, pending }, tc) => {
 		let caller = new AbortController()
 		let reason = new Error('Caller cancelled after acknowledgment')
-		let waiterRegistered = Promise.withResolvers<void>()
-		let registrations = 0
-		let register = SessionRequestRegistry.prototype.register
-		using registered = vi
-			.spyOn(SessionRequestRegistry.prototype, 'register')
-			.mockImplementation(function (this: SessionRequestRegistry, reqId) {
-				let request = register.call(this, reqId)
-				if (++registrations === 2) waiterRegistered.resolve()
-				return request
-			})
 
 		// A network peer cannot schedule cancellation between registry settlement and its promise continuation.
 		let resolve = SessionRequestRegistry.prototype.resolve
@@ -45,7 +34,7 @@ test.for([
 		let releases = 0
 		using server = new Server()
 		server.add(CoordinationServiceDefinition, {
-			async *session(requests, context) {
+			async *session(requests) {
 				for await (let request of requests) {
 					switch (request.request.case) {
 						case 'sessionStart':
@@ -59,7 +48,6 @@ test.for([
 								yield create(SessionResponseSchema, {
 									response: { case: 'acquireSemaphorePending', value: { reqId } },
 								})
-								await abortable(context.signal, waiterRegistered.promise)
 							}
 							owned = true
 							yield create(SessionResponseSchema, {
@@ -116,7 +104,78 @@ test.for([
 
 		expect(owned).toBe(false)
 		expect(releases).toBe(1)
-		expect(registered).toHaveBeenCalledTimes(pending ? 3 : 2)
 		expect(resolved).toHaveBeenCalledTimes(pending ? 3 : 2)
 	}
 )
+
+// Drop the first release response, then hold its replay until a different name makes progress.
+test('a cancelled acquire retries release before the next claim on the same name', async (tc) => {
+	using server = new Server()
+	let sent = Promise.withResolvers<void>()
+	let replayed = Promise.withResolvers<void>()
+	let claims: string[] = []
+	let streams = 0
+	let releases = 0
+	let status = StatusIds_StatusCode.SUCCESS
+	server.add(CoordinationServiceDefinition, {
+		async *session(requests) {
+			let stream = ++streams
+			let releaseId: bigint | undefined
+			for await (let { request } of requests) {
+				if (request.case === 'sessionStart') {
+					yield create(SessionResponseSchema, {
+						response: { case: 'sessionStarted', value: { sessionId: 7n } },
+					})
+				}
+				if (request.case === 'releaseSemaphore') {
+					releases++
+					if (stream === 1) return
+					releaseId = request.value.reqId
+					replayed.resolve()
+				}
+				if (request.case !== 'acquireSemaphore') continue
+				let { name, reqId } = request.value
+				claims.push(name)
+				if (stream === 1) {
+					sent.resolve()
+					continue
+				}
+				if (name === 'other') {
+					yield create(SessionResponseSchema, {
+						response: {
+							case: 'releaseSemaphoreResult',
+							value: { reqId: releaseId!, status, released: false },
+						},
+					})
+				}
+				yield create(SessionResponseSchema, {
+					response: {
+						case: 'acquireSemaphoreResult',
+						value: { reqId, status, acquired: true },
+					},
+				})
+			}
+		},
+	})
+	let port = await server.listen('127.0.0.1:0')
+	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
+		'ydb.sdk.enable_discovery': false,
+	})
+	using session = new CoordinationSession(
+		driver,
+		{ path: '/local/node', retryBackoff: 0 },
+		tc.signal
+	)
+	let caller = new AbortController()
+	let pending = session.mutex('job').lock(AbortSignal.any([tc.signal, caller.signal]))
+	await sent.promise
+	caller.abort()
+	await expect(pending).rejects.toBe(caller.signal.reason)
+	await replayed.promise
+
+	let next = session.mutex('job').lock(tc.signal)
+	let other = session.mutex('other').lock(tc.signal)
+	await Promise.all([next, other])
+	expect(claims).toEqual(['job', 'other', 'job'])
+	expect(releases).toBe(2)
+})
