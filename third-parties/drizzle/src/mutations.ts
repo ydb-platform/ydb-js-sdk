@@ -1,10 +1,8 @@
 import { isPromise } from 'node:util/types'
 import {
 	type GetColumnData,
-	Param,
 	QueryPromise,
 	SQL,
-	type SQLChunk,
 	ValueRows,
 	entityKind,
 	getColumnTable,
@@ -13,8 +11,8 @@ import {
 } from 'drizzle-orm'
 import { YdbColumn, type YdbTable } from './core.js'
 import { checkPredicate, checkTable, compile } from './dialect.js'
-import { type Operand, YdbSelect, withQueries } from './select.js'
-import { type YdbCTE, YdbSubquery, bindCTEs, decoder, sameStorage, sourceSQL } from './sources.js'
+import { type Operand, YdbSelect, bindQuery, withQueries } from './select.js'
+import { type YdbCTE, decoder, sameStorage } from './sources.js'
 import type { ExecuteOptions, Session } from './session.js'
 
 type Writer = Pick<Session, 'run' | 'execute'>
@@ -250,53 +248,6 @@ function collect(
 	return { columns, cells }
 }
 
-function rewrite<T>(items: T[], map: (item: T) => T) {
-	let changed: T[] | undefined
-	for (let i = 0; i < items.length; i++) {
-		let value = map(items[i]!)
-		if (value !== items[i]) {
-			changed ??= items.slice()
-			changed[i] = value
-		}
-	}
-	return changed ?? items
-}
-
-// Drizzle renders a WITH reference as a table name. Resolve every nested reference
-// before rendering, even without with(), or a physical table could shadow the CTE.
-function resolveWrite(query: SQL, required: YdbCTE[]): SQL {
-	function resolve(part: SQLChunk): SQLChunk {
-		if (part instanceof YdbSelect) {
-			let nested = YdbSelect.writeSource(part)
-			if (nested.ctes.length) throw new Error('Declare named expressions on the outer write')
-			required.push(...nested.requires)
-			return sql`(${resolveWrite(nested.query, required)})`
-		}
-		if (part instanceof YdbSubquery) {
-			if (part._.isWith) return sourceSQL(part, required)
-			let body = resolveWrite(part._.sql, required)
-			return body === part._.sql ? part : sql`(${body}) AS ${sql.identifier(part._.alias)}`
-		}
-		if (part instanceof SQL) return resolveWrite(part, required)
-		if (part instanceof Param && part.value instanceof SQL)
-			return resolveWrite(part.value, required)
-		if (part instanceof ValueRows) {
-			let cells = rewrite(part.cells, (cell) =>
-				cell instanceof SQL ? resolveWrite(cell, required) : cell
-			)
-			return cells === part.cells ? part : new ValueRows(cells, part.encoders)
-		}
-		if (Array.isArray(part)) return rewrite(part, resolve)
-		return part
-	}
-	let chunks = rewrite(query.queryChunks, resolve)
-	return chunks === query.queryChunks ? query : new SQL(chunks)
-}
-
-function bindWrite(query: SQL, ctes: readonly YdbCTE[], required: YdbCTE[] = []) {
-	return bindCTEs(resolveWrite(query, required), ctes, required, resolveWrite)
-}
-
 export function insert<T extends YdbTable, M extends InsertMode>(
 	session: Writer & Pick<Session, 'all'>,
 	table: T,
@@ -329,7 +280,7 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 					throw new Error(`Select an explicit value for client-generated column "${key}"`)
 			}
 			let write = sql`${commands[mode]} ${table} SELECT ${sql.join(fields, sql`, `)} FROM (${query}) AS src`
-			return new Mutation(session, table, bindWrite(write, [...ctes, ...local], requires))
+			return new Mutation(session, table, bindQuery(write, [...ctes, ...local], requires))
 		},
 		values(input) {
 			let rows = Array.isArray(input) ? input : [input]
@@ -340,7 +291,7 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 				return new Mutation(
 					session,
 					table,
-					bindWrite(sql`INSERT INTO ${table} SELECT * FROM AS_TABLE([${inputs}])`, ctes)
+					bindQuery(sql`INSERT INTO ${table} SELECT * FROM AS_TABLE([${inputs}])`, ctes)
 				)
 			}
 			let names = sql.join(
@@ -351,7 +302,7 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 			return new Mutation(
 				session,
 				table,
-				bindWrite(sql`${commands[mode]} ${table} (${names}) VALUES ${values}`, ctes)
+				bindQuery(sql`${commands[mode]} ${table} (${names}) VALUES ${values}`, ctes)
 			)
 		},
 	}
@@ -372,7 +323,7 @@ function filtered<T extends YdbTable>(
 			if (!(condition instanceof SQL))
 				throw new TypeError('Expected a SQL condition in where()')
 			checkPredicate(condition)
-			return new Mutation(session, table, bindWrite(sql`${query} WHERE ${condition}`, ctes))
+			return new Mutation(session, table, bindQuery(sql`${query} WHERE ${condition}`, ctes))
 		},
 	}
 }
@@ -385,10 +336,11 @@ export function update<T extends YdbTable>(
 	return {
 		set(values: UpdateSet<T>) {
 			let { columns, cells } = collect(table, [values], 'update')
-			let assignments = columns.map(
-				(column, index) =>
-					sql`${sql.identifier(column.name)} = ${sql.param(cells[index], column)}`
-			)
+			let assignments = columns.map((column, index) => {
+				let value = cells[index]
+				if (value instanceof SQL) checkPredicate(value)
+				return sql`${sql.identifier(column.name)} = ${sql.param(value, column)}`
+			})
 			return filtered(
 				session,
 				table,
