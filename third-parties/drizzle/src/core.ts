@@ -32,10 +32,6 @@ export {
 	bigserial,
 	boolean,
 	bytes,
-	date,
-	date32,
-	datetime,
-	datetime64,
 	decimal,
 	double,
 	dyNumber,
@@ -51,8 +47,6 @@ export {
 	serial,
 	smallserial,
 	text,
-	timestamp,
-	timestamp64,
 	tzDate,
 	tzDate32,
 	tzDatetime,
@@ -67,5 +61,6 @@ export {
 	yson,
 } from './columns.js'
 
+export { date, date32, datetime, datetime64, timestamp, timestamp64 } from './temporal-modes.js'
 export { createIndex, createTable } from './ddl.js'
 export { alias } from './sources.js'

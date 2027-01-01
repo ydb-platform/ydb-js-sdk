@@ -111,7 +111,11 @@ class YdbColumnBuilder<T extends BuilderConfig> {
 				break
 			case 'Timestamp':
 			case 'Timestamp64':
-				now = sql`CurrentUtcTimestamp()`
+				// A Date returned by INSERT must still match the stored timestamp in an equality filter.
+				now =
+					this.#config.dataType === 'object date'
+						? sql`Unwrap(DateTime::FromMilliseconds(DateTime::ToMilliseconds(CurrentUtcTimestamp())))`
+						: sql`CurrentUtcTimestamp()`
 				break
 			default:
 				throw new TypeError(
@@ -302,24 +306,6 @@ export let bytes = column('object buffer', 'String', (v: Uint8Array) => new valu
 export let yson = column('object buffer', 'Yson', (v: Uint8Array) => new value.Yson(v))
 export let uuid = column('string uuid', 'Uuid', (v: string) => new value.Uuid(v))
 export let dyNumber = column('string numeric', 'DyNumber', (v: string) => new value.DyNumber(v))
-export let date = column('object date', 'Date', (v: Temporal.PlainDate) => new value.Date(v))
-export let date32 = column('object date', 'Date32', (v: Temporal.PlainDate) => new value.Date32(v))
-export let datetime = column('object', 'Datetime', (v: Temporal.Instant) => new value.Datetime(v))
-export let datetime64 = column(
-	'object',
-	'Datetime64',
-	(v: Temporal.Instant) => new value.Datetime64(v)
-)
-export let timestamp = column(
-	'object',
-	'Timestamp',
-	(v: Temporal.Instant) => new value.Timestamp(v)
-)
-export let timestamp64 = column(
-	'object',
-	'Timestamp64',
-	(v: Temporal.Instant) => new value.Timestamp64(v)
-)
 export let interval = column(
 	'object duration',
 	'Interval',
