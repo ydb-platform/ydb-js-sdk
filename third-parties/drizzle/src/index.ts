@@ -6,14 +6,15 @@ import {
 	acquireQueryClient,
 } from '@ydbjs/query/interop'
 import { type SQL, TransactionRollbackError } from 'drizzle-orm'
-import { type YdbSelection, select } from './select.js'
+import { $with, type YdbCTE, type YdbSelection, bindQuery, select, withQueries } from './select.js'
 import type { YdbTable } from './core.js'
 import { insert, remove, update } from './mutations.js'
 import pkg from '../package.json' with { type: 'json' }
 import { type ExecuteOptions, Session, assertIndependent } from './session.js'
 
 export type { InsertBuilder, Mutation, UpdateSet } from './mutations.js'
-export type { YdbSelect, YdbSelection } from './select.js'
+export type { Derived as YdbDerived, YdbSubquery } from './sources.js'
+export type { WithBuilder, YdbCTE, YdbSelect, YdbSelectBuilder, YdbSelection } from './select.js'
 export type { ExecuteOptions } from './session.js'
 
 class Statements {
@@ -24,8 +25,14 @@ class Statements {
 	}
 
 	/** Returns native rows from one result set. A statement without results returns an empty array. */
-	execute(query: SQL, options?: ExecuteOptions) {
-		return this.#session.execute(query, options)
+	async execute(query: SQL, options?: ExecuteOptions) {
+		return this.#session.execute(bindQuery(query), options)
+	}
+
+	readonly $with = $with
+
+	with(...ctes: YdbCTE[]) {
+		return withQueries(this.#session, ctes)
 	}
 
 	select<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {

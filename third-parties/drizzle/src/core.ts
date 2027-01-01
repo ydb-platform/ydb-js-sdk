@@ -65,3 +65,4 @@ export {
 } from './columns.js'
 
 export { createIndex, createTable } from './ddl.js'
+export { alias } from './sources.js'

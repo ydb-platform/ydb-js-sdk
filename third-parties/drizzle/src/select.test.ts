@@ -1,9 +1,9 @@
 import { toJs } from '@ydbjs/value'
 import { Uint64 } from '@ydbjs/value/primitive'
-import { aliasedTable, desc, eq, sql } from 'drizzle-orm'
+import { count, desc, eq, gte, sql } from 'drizzle-orm'
 import { expect, test, vi } from 'vitest'
-import { text, uint64, ydbTable } from './core.ts'
-import { select } from './select.ts'
+import { alias, text, uint64, ydbTable } from './core.ts'
+import { $with, select, withQueries } from './select.ts'
 import type { Session } from './session.ts'
 
 let users = ydbTable('users', { id: uint64().primaryKey(), name: text('full_name') })
@@ -99,17 +99,84 @@ test('invalid projections and pagination fail before execution', async () => {
 	expect(all).not.toHaveBeenCalled()
 })
 
-test('select rejects unbound table aliases and ambiguous left joins', () => {
-	let all = vi.fn<Session['all']>()
-	let alias = aliasedTable(posts, 'post_alias')
-	expect(() => select({ all }).from(alias)).toThrow(/without an alias/u)
-	expect(() => select({ all }).from(users).innerJoin(alias, eq(users.id, alias.author))).toThrow(
-		/without an alias/u
+test('a self-join renders the physical table and addresses its two rows separately', async () => {
+	let all = vi.fn<Session['all']>().mockResolvedValue([[1n, 'Ada', null, null]])
+	let manager = alias(users, 'manager')
+	let query = select({ all }).from(users).leftJoin(manager, eq(users.id, manager.id))
+	expect(query.toSQL().sql).toContain(
+		'LEFT JOIN `users` `manager` ON `users`.`id` = `manager`.`id`'
 	)
+	expect(await query).toEqual([{ users: { id: 1n, name: 'Ada' }, manager: null }])
+})
+
+test('select rejects ambiguous left joins', () => {
+	let all = vi.fn<Session['all']>()
 	let activity = ydbTable('activity', { userId: uint64(), note: text() })
 	let missingMarker = select({ all }, { info: activity })
 		.from(users)
 		.leftJoin(activity, eq(users.id, activity.userId))
 	expect(() => missingMarker.toSQL()).toThrow(/non-nullable column/u)
 	expect(all).not.toHaveBeenCalled()
+})
+
+test('inline and named projections preserve SQL decoders and typed parameters', async () => {
+	let all = vi.fn<Session['all']>().mockResolvedValue([[3n, 2n]])
+	let decode = vi.fn((value: unknown) => Number(value))
+	let base = select({ all }, { id: posts.id, n: count().mapWith(decode) })
+		.from(posts)
+		.where(eq(posts.author, 4n))
+		.groupBy(posts.id)
+		.having(gte(count(), 2))
+	let sub = base.as('stats')
+	let inline = select({ all }).from(sub).where(eq(sub.id, 3n))
+	let cte = $with('stats').as(base)
+	let named = withQueries({ all }, [cte]).select().from(cte).where(eq(cte.id, 3n))
+	expect(inline.toSQL().sql).toContain('FROM (SELECT')
+	expect(named.toSQL().sql).toContain('FROM $`cte_stats` AS `stats`')
+	for (let statement of [inline, named]) {
+		let { params } = statement.toSQL()
+		expect(params[0]).toBeInstanceOf(Uint64)
+		expect(params[1]).toBe(2)
+		expect(params[2]).toBeInstanceOf(Uint64)
+	}
+	expect(await inline).toEqual([{ id: 3n, n: 2 }])
+	expect(await named).toEqual([{ id: 3n, n: 2 }])
+	expect(decode).toHaveBeenCalledTimes(2)
+})
+
+test('named expressions require unique declarations and flat output fields', () => {
+	let all = vi.fn<Session['all']>()
+	let base = select({ all }).from(users)
+	let cte = $with('people').as(base)
+	expect(() => select({ all }).from(cte).toSQL()).toThrow(/Missing with/u)
+	expect(() => withQueries({ all }, [cte, cte]).select().from(cte).toSQL()).toThrow(
+		/Duplicate CTE/u
+	)
+	expect(() => base.leftJoin(posts, matches).as('joined')).toThrow(/individual fields/u)
+	expect(() => base.as('')).toThrow(/non-empty/u)
+})
+
+test('named expressions bind by identity in declaration order across subqueries', () => {
+	let all = vi.fn<Session['all']>()
+	let base = select({ all }).from(users).where(eq(users.id, 9n))
+	let people = $with('people').as(base)
+	let other = $with('people').as(base.limit(2))
+	let subset = $with('subset').as(select({ all }, { name: people.name }).from(people))
+	let preview = select({ all }).from(subset).limit(1).as('preview')
+	let query = withQueries({ all }, [people, subset]).select().from(preview)
+	expect(query.toSQL().sql).toContain('FROM $`cte_people` AS `people`;')
+	expect(() => withQueries({ all }, [subset, people]).select().from(subset).toSQL()).toThrow(
+		/Missing with/u
+	)
+	expect(() => withQueries({ all }, [other, subset]).select().from(subset).toSQL()).toThrow(
+		/Missing with/u
+	)
+})
+
+test('WHERE and JOIN predicates reject projection aliases that shadow columns', () => {
+	let base = select({ all: vi.fn<Session['all']>() }).from(users)
+	expect(() => base.where(eq(users.id.as('full_name'), 1n))).toThrow(/SELECT alias/u)
+	expect(() => base.innerJoin(posts, eq(users.id, posts.id.as('user_id')))).toThrow(
+		/SELECT alias/u
+	)
 })

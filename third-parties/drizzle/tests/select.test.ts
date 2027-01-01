@@ -38,6 +38,19 @@ test('YDB select preserves result order, join keys and missing rows', async ({ s
 			{ id: 3n, post: null },
 		])
 
+		let grouped = await db
+			.select({ id: users.id, post: { title: posts.title } })
+			.from(users)
+			.leftJoin(posts, condition)
+			.groupBy(users.id, posts.title)
+			.orderBy(asc(users.id))
+			.execute({ signal })
+		expect(grouped).toEqual([
+			{ id: 1n, post: null },
+			{ id: 2n, post: { title: null } },
+			{ id: 3n, post: null },
+		])
+
 		let alias = posts.userId.as('id')
 		let renamed = await db
 			.select({ author: alias })
