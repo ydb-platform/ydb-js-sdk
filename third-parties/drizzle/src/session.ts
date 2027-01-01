@@ -21,6 +21,10 @@ export class Session {
 		return this.#execute<unknown[]>(query, 'array', options)
 	}
 
+	async run(query: SQL, options?: ExecuteOptions) {
+		await this.execute(query, options)
+	}
+
 	async #execute<Row>(
 		query: SQL,
 		rowMode: 'object' | 'array',
