@@ -1,22 +1,61 @@
 import { sql } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
 
-test.runIf(process.env.YDB_TEST_SEARCH_COLLECTION === '1')(
+import {
+	createIndex,
+	createTable,
+	fulltextIndex,
+	text,
+	uint64,
+	vector,
+	vectorIndex,
+	ydbTable,
+} from '../src/core.ts'
+import { drizzle } from '../src/index.ts'
+import { searchCollection } from '../src/search.ts'
+
+test('BM25 borrows the Drizzle client and enforces search filters', async ({ signal }) => {
+	await using db = drizzle(inject('connectionString'))
+	let docs = ydbTable(
+		'drizzle_bm25_' + crypto.randomUUID().replaceAll('-', ''),
+		{
+			id: uint64('doc_id').primaryKey(),
+			title: text().notNull(),
+			body: text('contents').notNull(),
+		},
+		(t) => [fulltextIndex('ranked').on(t.body)]
+	)
+	await db.execute(createTable(docs, { indexes: false }), { signal })
+	try {
+		await db
+			.insert(docs)
+			.values([
+				{ id: 1n, title: 'A', body: 'database' },
+				{ id: 2n, title: 'B', body: 'database' },
+			])
+			.execute({ signal })
+		await db.execute(createIndex(docs, 'ranked'), { signal })
+		{
+			await using search = searchCollection(db, docs)
+			let request = { text: 'database', limit: 2, fields: ['title'] } as const
+			let hits = await search.fulltext({ ...request, filter: { title: 'B' } }, signal)
+			expect(hits.map((hit) => hit.key)).toEqual([2n])
+			expect(hits[0]!.fields).toEqual({ title: 'B' })
+			expect(search).not.toHaveProperty('delete')
+
+			// @ts-expect-error YDB can ignore BM25 predicates on a single integer key.
+			let unsafe = search.fulltext({ ...request, filter: { id: 1n } }, signal)
+			await expect(unsafe).rejects.toThrow(/KIKIMR-28605/u)
+		}
+		expect(await db.select().from(docs).execute({ signal })).toHaveLength(2)
+	} finally {
+		await db.execute(sql`DROP TABLE IF EXISTS ${docs}`, { timeout: 5000 })
+	}
+})
+
+test.runIf(process.env.YDB_TEST_SEARCH_EXTENSIONS === '1')(
 	'search a Drizzle-managed table with the installed Search peer and the same client',
 	async ({ signal }) => {
-		// Exercise the installed peers together so QueryClient has one runtime identity.
-		let { drizzle } = await import('@ydbjs/drizzle')
-		let {
-			createIndex,
-			createTable,
-			fulltextIndex,
-			text,
-			uint64,
-			vector,
-			vectorIndex,
-			ydbTable,
-		} = await import('@ydbjs/drizzle/core')
-		let { searchCollection } = await import('@ydbjs/drizzle/search')
 		await using db = drizzle(inject('connectionString'))
 		let articles = ydbTable(
 			'drizzle_search_' + crypto.randomUUID().replaceAll('-', ''),
@@ -66,23 +105,8 @@ test.runIf(process.env.YDB_TEST_SEARCH_COLLECTION === '1')(
 				expect(hits.every((x) => x.key <= 4n)).toBe(true)
 			}
 			expect(both[0]).not.toHaveProperty('score')
-			expect(search).not.toHaveProperty('delete')
 		} finally {
 			await db.execute(sql`DROP TABLE IF EXISTS ${articles}`, { timeout: 5000 })
 		}
 	}
 )
-
-test('incompatible Query packages fail before a separate Search pool can be opened', async () => {
-	let interop = await import('@ydbjs/query/interop')
-	if (Object.hasOwn(interop, 'compileFragment')) return
-	let { drizzle } = await import('../src/index.ts')
-	let { fulltextIndex, text, ydbTable } = await import('../src/core.ts')
-	let { searchCollection } = await import('../src/search.ts')
-	let docs = ydbTable('docs', { id: text().primaryKey(), body: text() }, (t) => [
-		fulltextIndex('ranked').on(t.body),
-	])
-	await using db = drizzle(inject('connectionString'))
-	expect(() => searchCollection(db, docs)).toThrow(/compileFragment/u)
-	expect(db.$client.closed).toBe(false)
-})

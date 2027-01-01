@@ -14,3 +14,6 @@ fulltextIndex('bad').on(docs.body, docs.tenant)
 fulltextIndex('bad', { mode: 'plain', ranking: 'bm25' })
 // @ts-expect-error The tokenizer must be supported by this dialect.
 fulltextIndex('bad', { tokenizer: 'other' })
+
+// @ts-expect-error Analyzer options cannot contain unknown keys.
+fulltextIndex('bad', { lowercase: true, language: 'uk' })
