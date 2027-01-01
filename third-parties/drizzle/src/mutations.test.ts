@@ -63,6 +63,16 @@ test('writes reject unknown, missing and null required fields before execution',
 	expect(() => remove(session, aliasedTable(users, 'other'))).toThrow(/alias/u)
 })
 
+test('writes reject inherited fields instead of silently omitting them', () => {
+	class Patch {
+		name = 'Ada'
+		get note() {
+			return 'also required by the caller'
+		}
+	}
+	expect(() => update(session, users).set(new Patch())).toThrow(/"note" as an own property/u)
+})
+
 test('UPDATE omits undefined assignments and preserves SQL expressions', () => {
 	let builder = update(session, users)
 	expect(() => builder.set({ note: undefined })).toThrow(/No values/u)
@@ -111,4 +121,22 @@ test('nullable primary key components must be supplied and cannot be updated', (
 	).toThrow(/Missing value for column "userId"/u)
 	expect(() => update(session, members).set({ tenantId: 2n })).toThrow(/primary key/u)
 	expect(() => update(session, members).set({ userId: null })).toThrow(/primary key/u)
+})
+
+test('a projection alias cannot redirect DELETE or UPDATE to another column', () => {
+	let collision = eq(users.id.as('group'), 1n)
+	expect(() => remove(session, users).where(collision)).toThrow(/SELECT alias/u)
+	expect(() => remove(session, users).where(sql`${sql.param(collision)}`)).toThrow(
+		/SELECT alias/u
+	)
+	expect(() =>
+		update(session, users)
+			.set({ note: sql`${users.name.as('note')}` })
+			.where(eq(users.id, 1n))
+	).toThrow(/SELECT alias/u)
+	expect(() =>
+		update(session, users)
+			.set({ note: 'ok' })
+			.where(and(eq(users.name, 'Ada'), collision))
+	).toThrow(/SELECT alias/u)
 })
