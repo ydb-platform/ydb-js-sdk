@@ -1,0 +1,65 @@
+{
+	"name": "Support chat with YDB memory",
+	"active": false,
+	"nodes": [
+		{
+			"id": "input",
+			"name": "Chat Trigger",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.3,
+			"position": [0, 0],
+			"parameters": { "options": {} }
+		},
+		{
+			"id": "support",
+			"name": "Support agent",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 3,
+			"position": [260, 0],
+			"parameters": {
+				"options": {
+					"systemMessage": "Help the customer identify their product. Ask for the model if it is missing. Do not invent specifications."
+				}
+			}
+		},
+		{
+			"id": "model",
+			"name": "Chat model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.2,
+			"position": [210, 220],
+			"parameters": {
+				"model": { "__rl": true, "mode": "id", "value": "gpt-4o-mini" },
+				"options": {}
+			}
+		},
+		{
+			"id": "memory",
+			"name": "Conversation history",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbChatMemory",
+			"typeVersion": 1,
+			"position": [430, 220],
+			"parameters": {
+				"application": "={{ $workflow.id }}",
+				"tenant": "example",
+				"sessionId": "={{ $json.sessionId }}",
+				"table": "n8n_chat_demo",
+				"createTable": true,
+				"windowSize": 5,
+				"ttl": 86400
+			}
+		}
+	],
+	"connections": {
+		"Chat Trigger": { "main": [[{ "node": "Support agent", "type": "main", "index": 0 }]] },
+		"Chat model": {
+			"ai_languageModel": [
+				[{ "node": "Support agent", "type": "ai_languageModel", "index": 0 }]
+			]
+		},
+		"Conversation history": {
+			"ai_memory": [[{ "node": "Support agent", "type": "ai_memory", "index": 0 }]]
+		}
+	},
+	"settings": { "executionOrder": "v1" }
+}
