@@ -37,6 +37,7 @@ let mappedHybrid = { show: { source: ['table'], searchMode: ['hybrid'] } }
 
 function passage(hit: DocumentHit) {
 	let { id, text, version, chunkIndex, metadata, score } = hit
+
 	return new Document({
 		id,
 		pageContent: text,
@@ -47,17 +48,24 @@ function passage(hit: DocumentHit) {
 let lookup: Lookup = async (ctx, client, text, i, signal) => {
 	let source = ctx.getNodeParameter('source', 0)
 	let mode = ctx.getNodeParameter('searchMode', 0)
-	if (mode !== 'fulltext' && mode !== 'knn' && mode !== 'ann' && mode !== 'hybrid')
+
+	if (mode !== 'fulltext' && mode !== 'knn' && mode !== 'ann' && mode !== 'hybrid') {
 		throw new Error('Unsupported search mode.')
+	}
+
 	let table = stringField(ctx, 'table')
 	let limit = searchLimit(ctx)
 	let metadata = objectField(ctx, 'filter', i)
 	let filtered = Object.keys(metadata).length > 0
-	if (filtered && (source === 'documents' || mode === 'ann' || mode === 'hybrid'))
+
+	if (filtered && (source === 'documents' || mode === 'ann' || mode === 'hybrid')) {
 		throw new Error('Metadata filters require a Vector Store or mapped table with KNN or BM25.')
+	}
+
 	if (source === 'vectorStore') {
 		let common = { queryClient: client, table, k: limit }
 		let filter = metadata as YDBFilter
+
 		await using retriever = new YDBRetriever(
 			mode === 'fulltext'
 				? { ...common, mode, filter }
@@ -68,49 +76,69 @@ let lookup: Lookup = async (ctx, client, text, i, signal) => {
 						...(mode === 'knn' ? { mode, filter } : { mode }),
 					}
 		)
+
 		return await retriever.invoke(text, { signal })
 	}
+
 	if (source === 'documents') {
 		if (mode === 'fulltext') {
 			await using store = new DocumentStore(client, { table })
+
 			return (await store.search({ text, limit }, signal)).map(passage)
 		}
+
 		await using store = new DocumentStore(client, {
 			table,
 			embedding: await embeddingModel(ctx),
 		})
+
 		return (await store.search({ text, limit, mode }, signal)).map(passage)
 	}
-	if (source !== 'table') throw new Error('Unsupported search source.')
+
+	if (source !== 'table') {
+		throw new Error('Unsupported search source.')
+	}
+
 	let metadataColumn = ctx.getNodeParameter('metadataColumn', 0, '')
-	if (filtered && !metadataColumn) throw new Error('Select a metadata column before filtering.')
+
+	if (filtered && !metadataColumn) {
+		throw new Error('Select a metadata column before filtering.')
+	}
+
 	let filters = filtered ? { filter: { metadata: jsonFilter(metadata as YDBFilter) } } : {}
+
 	let fields = {
 		id: ctx.getNodeParameter('keyType', 0) === 'Uint64' ? new Uint64Type() : new Utf8Type(),
 		body: new Utf8Type(),
 		...(metadataColumn ? { metadata: new JsonType() } : {}),
 	}
+
 	let columns = {
 		id: stringField(ctx, 'keyColumn'),
 		body: stringField(ctx, 'textColumn'),
 		...(metadataColumn ? { metadata: stringField(ctx, 'metadataColumn') } : {}),
 	}
+
 	let lexical = {
 		kind: 'fulltext',
 		field: 'body',
 		name: ctx.getNodeParameter('textIndex', 0, 'lexical') as string,
 	} as const
+
 	let definition = { table, columns, primaryKey: ['id'] as const }
+
 	if (mode === 'fulltext') {
 		await using rows = new SearchCollection(client, {
 			...definition,
 			fields,
 			indexes: { lexical },
 		})
+
 		return (await rows.fulltext({ text, limit, ...filters }, signal)).map(record)
 	}
 
 	let model = ctx.getNodeParameter('model', 0, '')
+
 	await using rows = new SearchCollection(client, {
 		...definition,
 		columns: { ...columns, embedding: stringField(ctx, 'vectorColumn') },
@@ -132,25 +160,36 @@ let lookup: Lookup = async (ctx, client, text, i, signal) => {
 			},
 		},
 	})
+
 	let prepared =
 		ctx.getNodeParameter('mode', 0) === 'load' && ctx.getNodeParameter('prepared', 0, false)
+
 	signal.throwIfAborted()
+
 	let vector = prepared
 		? (jsonField(ctx, 'vector', i) as number[])
 		: await abortable(signal, (await embeddings(ctx)).embedQuery(text))
+
 	signal.throwIfAborted()
-	if (mode === 'knn')
+
+	if (mode === 'knn') {
 		return (
 			await rows.knn(
 				{ field: 'embedding', similarity: 'cosine', vector, limit, ...filters },
 				signal
 			)
 		).map(record)
-	if (mode === 'ann') return (await rows.ann({ vector, limit }, signal)).map(record)
+	}
+
+	if (mode === 'ann') {
+		return (await rows.ann({ vector, limit }, signal)).map(record)
+	}
+
 	let weights = {
 		text: ctx.getNodeParameter('textWeight', 0) as number,
 		vector: ctx.getNodeParameter('vectorWeight', 0) as number,
 	}
+
 	return (
 		await rows.hybrid({ text, vector, limit, fusion: { kind: 'rrf', weights } }, signal)
 	).map(record)
@@ -173,6 +212,7 @@ function record(hit: {
 
 export class YdbSearch implements INodeType {
 	methods = ydbMethods
+
 	description: INodeTypeDescription = {
 		...ydbNode,
 		name: 'ydbSearch',
@@ -181,8 +221,20 @@ export class YdbSearch implements INodeType {
 		group: ['transform'],
 		defaults: { name: 'YDB Search' },
 		inputs: `={{ (p => {
-			const inputs=p.mode==='load'?['main']:[]
-			if(p.searchMode!=='fulltext' && !(p.source==='table' && p.mode==='load' && p.prepared)) inputs.push({type:'ai_embedding',displayName:'Embedding',required:true,maxConnections:1})
+			const inputs = p.mode === 'load' ? ['main'] : []
+
+			if (
+				p.searchMode !== 'fulltext' &&
+				!(p.source === 'table' && p.mode === 'load' && p.prepared)
+			) {
+				inputs.push({
+					type: 'ai_embedding',
+					displayName: 'Embedding',
+					required: true,
+					maxConnections: 1
+				})
+			}
+
 			return inputs
 		})($parameter) }}`,
 		outputs: `={{ $parameter.mode === 'retriever' ? ['ai_retriever'] : $parameter.mode === 'retrieve-as-tool' ? ['ai_tool'] : ['main'] }}`,
@@ -375,8 +427,10 @@ export class YdbSearch implements INodeType {
 			this.getNodeParameter('source', 0) === 'table' &&
 			this.getNodeParameter('prepared', 0, false) === true &&
 			['knn', 'ann'].includes(stringField(this, 'searchMode'))
+
 		return await executeSearch(this, lookup, vectorOnly)
 	}
+
 	async supplyData(this: ISupplyDataFunctions) {
 		return supplySearch(this, lookup)
 	}
