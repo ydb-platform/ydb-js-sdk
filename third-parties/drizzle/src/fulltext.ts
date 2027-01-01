@@ -82,6 +82,13 @@ export function fulltextMatch(
 
 export class YdbFulltextScore extends SQL<number> {
 	static override readonly [entityKind] = 'YdbFulltextScore'
+	readonly textColumn: YdbTextColumn
+
+	constructor(column: YdbTextColumn, args: SQL) {
+		super(sql`FulltextScore(${args})`.queryChunks)
+		this.textColumn = column
+	}
+
 	matches() {
 		return sql<boolean>`${this} > 0`
 	}
@@ -110,5 +117,5 @@ export function fulltextScore(
 			throw new RangeError('Expected b between 0 and 1')
 		args.append(sql.raw(`, ${b} AS B`))
 	}
-	return new YdbFulltextScore(sql`FulltextScore(${args})`.queryChunks)
+	return new YdbFulltextScore(field, args)
 }
