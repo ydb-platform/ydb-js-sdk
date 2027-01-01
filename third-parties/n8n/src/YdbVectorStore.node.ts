@@ -87,6 +87,7 @@ export class YdbVectorStore implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
+		icon: 'file:../icons/vector-store.svg',
 		name: 'ydbVectorStore',
 		displayName: 'YDB Vector Store',
 		description: 'Index, retrieve or delete documents with embeddings in YDB',

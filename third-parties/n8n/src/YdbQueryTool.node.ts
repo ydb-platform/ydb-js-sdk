@@ -14,6 +14,7 @@ export class YdbQueryTool implements INodeType {
 
 	description: INodeTypeDescription = {
 		...ydbNode,
+		icon: 'file:../icons/query-tool.svg',
 		name: 'ydbQueryTool',
 		displayName: 'YDB Query Tool',
 		group: ['transform'],

@@ -89,6 +89,7 @@ class YdbMemory extends BaseMemory {
 export class YdbChatMemory implements INodeType {
 	description: INodeTypeDescription = {
 		...ydbNode,
+		icon: 'file:../icons/chat-memory.svg',
 		name: 'ydbChatMemory',
 		displayName: 'YDB Chat Memory',
 		description: 'Keep a window of chat history in YDB across workflow executions',

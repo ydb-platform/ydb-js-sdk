@@ -3,6 +3,7 @@ import type { ICredentialType, INodeProperties } from 'n8n-workflow'
 export class YdbApi implements ICredentialType {
 	name = 'ydbApi'
 	displayName = 'YDB'
+	icon = 'file:../icons/ydb.svg' as const
 	documentationUrl = 'https://ydb.tech/docs/en/reference/ydb-sdk/auth'
 
 	properties: INodeProperties[] = [
