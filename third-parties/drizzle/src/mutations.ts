@@ -154,7 +154,8 @@ function collect(
 		}
 		let position = 0
 		for (let [key, column] of fields) {
-			let value = Object.hasOwn(row, key) ? row[key] : undefined
+			let own = Object.hasOwn(row, key)
+			let value = own ? row[key] : undefined
 			if (value === undefined) {
 				// REPLACE resets omitted columns even when the row already exists.
 				if (
@@ -164,6 +165,8 @@ function collect(
 				) {
 					throw new Error(`Missing value for column "${key}" in ${mode}`)
 				}
+				if (!own && key in row && Object.getPrototypeOf(row) !== Object.prototype)
+					throw new TypeError(`Use a plain object with "${key}" as an own property`)
 				continue
 			}
 			if (value === null && column.notNull) throw new Error(`Column "${key}" cannot be null`)
@@ -238,10 +241,11 @@ export function update<T extends YdbTable>(session: Writer, table: T) {
 	return {
 		set(values: UpdateSet<T>) {
 			let { columns, cells } = collect(table, [values], 'update')
-			let assignments = columns.map(
-				(column, index) =>
-					sql`${sql.identifier(column.name)} = ${sql.param(cells[index], column)}`
-			)
+			let assignments = columns.map((column, index) => {
+				let value = cells[index]
+				if (value instanceof SQL) checkPredicate(value)
+				return sql`${sql.identifier(column.name)} = ${sql.param(value, column)}`
+			})
 			return filtered(
 				session,
 				table,
