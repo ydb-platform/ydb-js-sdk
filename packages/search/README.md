@@ -337,6 +337,8 @@ await docs.upsert([article], signal)
 ```
 
 One `upsert` writes one atomic batch. The alpha accepts at most 4,096 rows and budgets 8 MiB per batch, counting UTF-8 text, packed bytes and 16 bytes per field. Server limits still apply.
+Adapters can import `fieldBytes`, `float32VectorBytes`, `maxBatchBytes`, `maxBatchRows` and `maxVectorDimensions` from `@ydbjs/search/interop` to plan batches before requesting embeddings.
+Count each column once. Pass serialized JSON as a string and use `float32VectorBytes(dimensions)` for a pending Float32 embedding. Both functions include field overhead.
 `import` pulls a sync or async iterable once, committing batches sequentially. IDs must be unique within each batch.
 On failure, `SearchImportError.completed` counts acknowledged records. The last write may have committed even if the caller cancelled. Do not blindly replay a write over concurrent updates.
 Pass the same signal to producers that perform their own I/O.
