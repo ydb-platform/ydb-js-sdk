@@ -624,6 +624,13 @@ export let transportTransition = function transportTransition(
 		}
 	}
 
+	if (event.type === 'transport.stop' && (state === 'connecting' || state === 'disconnected')) {
+		// No attached stream can acknowledge SessionStop. The parent still needs a
+		// disconnect to finish closing and dispose this transport.
+		runtime.emit({ type: 'transport.stream.disconnected' })
+		return { state: 'stopping' }
+	}
+
 	switch (state) {
 		case 'idle': {
 			if (event.type === 'transport.connect') {
@@ -710,7 +717,7 @@ export let transportTransition = function transportTransition(
 				}
 			}
 
-			if (event.type === 'transport.stop' || event.type === 'transport.close') {
+			if (event.type === 'transport.close') {
 				return {
 					state: 'closed',
 					effects: [
@@ -808,7 +815,7 @@ export let transportTransition = function transportTransition(
 				}
 			}
 
-			if (event.type === 'transport.stop' || event.type === 'transport.close') {
+			if (event.type === 'transport.close') {
 				return {
 					state: 'closed',
 					effects: [

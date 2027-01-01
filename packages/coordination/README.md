@@ -287,7 +287,11 @@ if (leader) {
 
 Sessions, locks, and leases implement `Symbol.asyncDispose` for graceful cleanup with `await using`.
 
-For a session, `close()` sends `SessionStop` and waits for the server to acknowledge it or close the stream. `destroy()` immediately cancels the stream, clears timers and queued watch notifications, and rejects pending operations. A destroyed session cannot be reused. `using session` calls `destroy()`; `await using session` calls `close()`.
+On a ready session, `close()` sends `SessionStop` and waits for the server to acknowledge it or close the stream.
+If the stream disconnects or the session is still connecting, `close()` finishes locally without waiting for a reconnect.
+Without an acknowledgement, the server may retain the session and its locks until the session expires.
+
+`destroy()` immediately cancels the stream, clears timers and queued watch notifications, and rejects pending operations. A destroyed session cannot be reused. `using session` calls `destroy()` and `await using session` calls `close()`.
 
 Create the persistent `quota` semaphore once with a positive limit before running this example; acquiring a lease does not create it.
 
