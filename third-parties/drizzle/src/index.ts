@@ -5,23 +5,36 @@ import {
 	type QueryClientSource,
 	acquireQueryClient,
 } from '@ydbjs/query/interop'
-import { type SQL, TransactionRollbackError } from 'drizzle-orm'
+import { type SQL, type TablesRelationalConfig, TransactionRollbackError } from 'drizzle-orm'
 import { $with, type YdbCTE, type YdbSelection, bindQuery, select, withQueries } from './select.js'
 import type { YdbTable } from './core.js'
 import { insert, remove, update } from './mutations.js'
+import { type YdbRelationalQueries, relationalQueries } from './relations.js'
 import pkg from '../package.json' with { type: 'json' }
 import { type ExecuteOptions, Session, assertIndependent } from './session.js'
 
+export type {
+	YdbRelationalQueries,
+	YdbRelationalQuery,
+	YdbRelationalQueryBuilder,
+} from './relations.js'
 export type { InsertBuilder, Mutation, UpdateSet } from './mutations.js'
 export type { Derived as YdbDerived, YdbSubquery } from './sources.js'
 export type { WithBuilder, YdbCTE, YdbSelect, YdbSelectBuilder, YdbSelection } from './select.js'
 export type { ExecuteOptions } from './session.js'
 
-class Statements {
+class Statements<R extends TablesRelationalConfig> {
 	#session: Session
+	#queries?: YdbRelationalQueries<R>
+	protected readonly relations: R
 
-	constructor(session: Session) {
+	constructor(session: Session, relations: R) {
 		this.#session = session
+		this.relations = relations
+	}
+
+	get query(): YdbRelationalQueries<R> {
+		return (this.#queries ??= relationalQueries(this.#session, this.relations))
 	}
 
 	/** Returns native rows from one result set. A statement without results returns an empty array. */
@@ -62,11 +75,11 @@ class Statements {
 	}
 }
 
-class YdbTransaction extends Statements {
+class YdbTransaction<R extends TablesRelationalConfig = {}> extends Statements<R> {
 	#transaction: Transaction
 
-	constructor(transaction: Transaction) {
-		super(new Session(transaction))
+	constructor(transaction: Transaction, relations: R) {
+		super(new Session(transaction), relations)
 		this.#transaction = transaction
 	}
 
@@ -80,11 +93,14 @@ class YdbTransaction extends Statements {
 	}
 }
 
-class YdbDatabase extends Statements implements AsyncDisposable {
+class YdbDatabase<R extends TablesRelationalConfig = {}>
+	extends Statements<R>
+	implements AsyncDisposable
+{
 	#handle: QueryClientHandle
 
-	constructor(handle: QueryClientHandle) {
-		super(new Session(handle.client))
+	constructor(handle: QueryClientHandle, relations: R) {
+		super(new Session(handle.client), relations)
 		this.#handle = handle
 	}
 
@@ -94,13 +110,13 @@ class YdbDatabase extends Statements implements AsyncDisposable {
 
 	/** The SDK may replay the whole callback. Use tx for every statement in this attempt. */
 	async transaction<T>(
-		callback: (tx: YdbTransaction) => Promise<T>,
+		callback: (tx: YdbTransaction<R>) => Promise<T>,
 		options: TransactionOptions = {}
 	): Promise<T> {
 		if (typeof callback !== 'function') throw new TypeError('Expected a transaction callback.')
 		assertIndependent(this.$client)
 		return this.$client.retryTransaction(options, (transaction) =>
-			callback(new YdbTransaction(transaction))
+			callback(new YdbTransaction(transaction, this.relations))
 		)
 	}
 
@@ -117,10 +133,21 @@ class YdbDatabase extends Statements implements AsyncDisposable {
 export type { YdbDatabase, YdbTransaction }
 
 /** A string opens a driver and pool. An existing QueryClient or SQL tag keeps ownership of both. */
-export function drizzle(source: string | QueryClientSource): YdbDatabase {
-	let handle = acquireQueryClient(
-		typeof source === 'string' ? { connectionString: source } : source
-	)
+export function drizzle<R extends TablesRelationalConfig = {}>(
+	source: string,
+	config?: { relations: R }
+): YdbDatabase<R>
+export function drizzle<R extends TablesRelationalConfig = {}>(
+	source: QueryClientSource & { relations?: R }
+): YdbDatabase<R>
+export function drizzle<R extends TablesRelationalConfig>(
+	source: string | (QueryClientSource & { relations?: R }),
+	config?: { relations: R }
+): YdbDatabase<R> {
+	let options = typeof source === 'string' ? { connectionString: source } : source
+	let relations =
+		(typeof source === 'string' ? config?.relations : source?.relations) ?? ({} as R)
+	let handle = acquireQueryClient(options)
 	handle.client.driver[kRegisterLibrary]?.(pkg.name, pkg.version)
-	return new YdbDatabase(handle)
+	return new YdbDatabase(handle, relations)
 }
