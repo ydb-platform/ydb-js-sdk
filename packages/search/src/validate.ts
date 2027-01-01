@@ -11,7 +11,7 @@ import {
 import { Type_PrimitiveTypeId as PrimitiveId, TypeSchema } from '@ydbjs/api/value'
 import type { QueryPart } from '@ydbjs/query'
 import { OptionalType } from '@ydbjs/value/optional'
-import { Json, JsonType, PrimitiveType } from '@ydbjs/value/primitive'
+import { Json, PrimitiveType } from '@ydbjs/value/primitive'
 import { typeToString } from '@ydbjs/value/print'
 
 import { type Schema, metric, vectorType } from './schema.js'
@@ -248,18 +248,35 @@ export function checkProjection(
 		let type = part.columns[i]!.type
 		checkColumn(schema, name, type)
 
-		let expected = schema.columns.get(name)!
-		if (type?.type.case !== 'optionalType' || expected instanceof OptionalType) continue
+		let nullableColumn = type?.type.case === 'optionalType'
+		let nullableField = schema.columns.get(name) instanceof OptionalType
 
-		for (let row of part.rows) {
-			if (row[i] === null) {
-				throw new Error(`Required column "${schema.columnName(name)}" contains SQL NULL`)
-			}
-			// decodePart preserves a present JSON null in an Optional<Json> wrapper.
-			if (expected instanceof JsonType && row[i] instanceof Json) {
-				row[i] = null
-			}
+		if (nullableColumn === nullableField) continue
+
+		if (nullableColumn) {
+			requireValues(part.rows, i, schema.columnName(name))
+		} else if (schema.nullableJson.has(name)) {
+			preserveJsonNull(part.rows, i)
 		}
+	}
+}
+
+// A null decoded from Json NOT NULL can only be the JSON literal.
+function preserveJsonNull(rows: unknown[][], column: number) {
+	for (let row of rows) {
+		if (row[column] === null) row[column] = new Json('null')
+	}
+}
+
+function requireValues(rows: unknown[][], column: number, name: string) {
+	for (let row of rows) {
+		let value = row[column]
+		if (value === null) {
+			throw new Error(`Required column "${name}" contains SQL NULL`)
+		}
+
+		// decodePart wraps a present JSON null to distinguish it from SQL NULL.
+		if (value instanceof Json) row[column] = null
 	}
 }
 

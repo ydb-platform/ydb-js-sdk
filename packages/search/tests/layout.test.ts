@@ -1,7 +1,8 @@
 import { test as base, expect } from 'vitest'
 
 import { SearchCollection } from '@ydbjs/search'
-import { JsonType, Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
+import { OptionalType } from '@ydbjs/value/optional'
+import { Json, JsonType, Uint32Type, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector, Int8Vector } from '@ydbjs/value/vector'
 
 import { type Database, db } from './search.fixtures.ts'
@@ -87,6 +88,51 @@ test('reads check projected types and reject SQL NULL in a required column', asy
 	await expect(rows.get(['missing'], { fields: ['metadata'] }, signal)).rejects.toThrow(
 		/metadata.*NULL/
 	)
+})
+
+test('copying required JSON into a nullable column preserves a present JSON null', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	let definition = {
+		primaryKey: ['id'],
+		fields: {
+			id: new Utf8Type(),
+			metadata: new OptionalType(new JsonType()),
+			embedding: { vector: Float32Vector, dimensions: 2 },
+		},
+	} as const
+
+	await using source = new SearchCollection(sql, { table, ...definition })
+	await using target = new SearchCollection(sql, { table: table + '_copy', ...definition })
+
+	await sql`CREATE TABLE ${source.table} (
+		id Utf8 NOT NULL, metadata Json NOT NULL, embedding String NOT NULL, PRIMARY KEY (id)
+	)`.signal(signal)
+	await sql`UPSERT INTO ${source.table} (id, metadata, embedding)
+		VALUES ('one', ${new Json('null')}, ${new Float32Vector([1, 0])})`.signal(signal)
+
+	let records = await source.get(['one'], signal)
+	let range = await source.getRange({ filter: { id: 'one' }, limit: 1 }, signal)
+	let hits = await source.knn(
+		{ field: 'embedding', vector: [1, 0], similarity: 'cosine', limit: 1 },
+		signal
+	)
+
+	expect.soft(records[0]?.metadata).toEqual(new Json('null'))
+	expect.soft(range[0]?.metadata).toEqual(new Json('null'))
+	expect.soft(hits[0]?.fields.metadata).toEqual(new Json('null'))
+
+	try {
+		await target.create(signal)
+		await target.upsert(records, signal)
+
+		let [copied] =
+			await sql`SELECT id, metadata IS NULL AS missing FROM ${target.table}`.signal(signal)
+		expect(copied).toEqual([{ id: 'one', missing: false }])
+	} finally {
+		await sql`DROP TABLE IF EXISTS ${target.table}`.signal(AbortSignal.timeout(10_000))
+	}
 })
 
 test('search and patch validate only the vectors they use', async ({
