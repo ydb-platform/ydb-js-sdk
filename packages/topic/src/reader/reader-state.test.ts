@@ -1420,7 +1420,10 @@ test('answers a grant exactly once when a stale start_ready from the previous st
 	step(h, {
 		type: 'reader.partition.start_ready',
 		session: staleSession,
+		readOffset: 12n,
+		commitOffset: 10n,
 	})
+	expect(startResponses(h.effects)).toHaveLength(0)
 	ackStart(h, 1n, 10n)
 	expect(startResponses(h.allEffects.slice(before))).toHaveLength(1)
 })

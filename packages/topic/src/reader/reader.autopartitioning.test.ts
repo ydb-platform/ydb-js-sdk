@@ -12,10 +12,12 @@ import { Server } from '@ydbjs/grpc'
 import { expect, test } from 'vitest'
 
 import type { TopicMessage } from '../message.ts'
+import type { TopicPartitionSession } from '../partition-session.ts'
 import { createTopicReader } from './index.ts'
 import {
 	commitOffsetResponse,
 	initResponse,
+	makeFakeTopicDriver,
 	readResponse,
 	startPartitionSession,
 	stopPartitionSession,
@@ -37,12 +39,12 @@ async function collect(
 	return messages
 }
 
-function endPartitionSession(childPartitionIds: bigint[]) {
+function endPartitionSession(childPartitionIds: bigint[], adjacentPartitionIds: bigint[] = []) {
 	return create(StreamReadMessage_FromServerSchema, {
 		status: StatusIds_StatusCode.SUCCESS,
 		serverMessage: {
 			case: 'endPartitionSession',
-			value: { partitionSessionId: 1n, childPartitionIds },
+			value: { partitionSessionId: 1n, childPartitionIds, adjacentPartitionIds },
 		},
 	})
 }
@@ -75,6 +77,26 @@ test('declares autopartitioning support in the init request', async () => {
 	expect(requests.get('plain')!.autoPartitioningSupport).toBe(false)
 	await supporting.close()
 	await plain.close()
+})
+
+test('distinguishes the adjacent partition from the child after a merge', async (tc) => {
+	let { driver, waitForNextStream } = makeFakeTopicDriver()
+	let ended = Promise.withResolvers<TopicPartitionSession>()
+	using reader = createTopicReader(driver, {
+		topic: '/t',
+		consumer: 'c',
+		autoPartitioningSupport: true,
+		onPartitionSessionStop: async (session) => ended.resolve(session),
+	})
+	let stream = await waitForNextStream()
+	stream.respond(initResponse())
+	stream.respond(startPartitionSession({ partitionSessionId: 1n, partitionId: 0n }))
+	await stream.waitForStartResponse()
+	stream.respond(endPartitionSession([2n], [1n]))
+	let session = await abortable(tc.signal, ended.promise)
+	expect(session.childPartitionIds).toEqual([2n])
+	expect(session.adjacentPartitionIds).toEqual([1n])
+	await reader.close()
 })
 
 test('keeps a split parent committable until its offsets are acked', async (tc) => {
