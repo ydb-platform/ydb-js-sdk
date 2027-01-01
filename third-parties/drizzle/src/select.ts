@@ -12,8 +12,9 @@ import {
 } from 'drizzle-orm'
 import type { SelectedFieldsOrdered } from 'drizzle-orm/operations'
 import type { SelectResult } from 'drizzle-orm/query-builders/select.types'
+import { orderColumns } from './order-columns.js'
 import { YdbColumn, YdbTable } from './core.js'
-import { checkTable, compile } from './dialect.js'
+import { checkPredicate, checkTable, compile } from './dialect.js'
 import type { ExecuteOptions, Session } from './session.js'
 
 type Field = YdbColumn | SQL | SQL.Aliased
@@ -51,7 +52,7 @@ interface SelectConfig {
 	offset?: number
 }
 
-function projection({ from, fields, joins }: SelectConfig) {
+function projection({ from, fields, joins, orderBy }: SelectConfig) {
 	let sources = new Map<YdbTable, 'inner' | 'left'>([[from, 'inner']])
 	for (let { table, kind } of joins) sources.set(table, kind)
 	fields ??= joins.length
@@ -131,6 +132,7 @@ function projection({ from, fields, joins }: SelectConfig) {
 		markers.set(name, index)
 	}
 
+	if (orderBy) orderColumns(orderBy, (column) => aliases.add(column.name))
 	let next = 0
 	let list = expressions.map((field) => {
 		if (field instanceof SQL.Aliased)
@@ -189,6 +191,7 @@ export class YdbSelect<
 	#join<T extends YdbTable, Kind extends Join['kind']>(table: T, kind: Kind, on: SQL) {
 		checkTable(table)
 		if (!(on instanceof SQL)) throw new TypeError('Expected a SQL condition in JOIN')
+		checkPredicate(on)
 		let { joins, from } = this.#config
 		let name = getTableName(table)
 		if (
@@ -225,6 +228,7 @@ export class YdbSelect<
 			throw new Error('Combine multiple where() conditions with and() or or().')
 		if (where !== undefined && !(where instanceof SQL))
 			throw new TypeError('Expected a SQL condition in where()')
+		if (where) checkPredicate(where)
 		return this.#with({ where })
 	}
 
