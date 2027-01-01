@@ -135,6 +135,11 @@ await doWork(AbortSignal.any([session.signal, lease.signal]))
 // lease.release() called automatically here
 ```
 
+Cancelling a pending acquisition stops the caller's wait immediately.
+If the request has been sent, the SDK withdraws the outstanding claim in the background once no other acquisition or acknowledged lease shares the same semaphore on that session.
+A new acquisition on the same session and name waits for the release to finish, including across reconnects.
+Once a release starts, cancelling its signal stops that caller's wait while the session continues the release.
+The cancellation error alone does not confirm that YDB has processed the release.
 Once the server acknowledges an acquisition, cancelling its operation signal does not revoke ownership. The acknowledged lease is returned so it can be released or disposed. Destroying the session still rejects pending acquisitions and prevents returning new leases.
 
 ### Ephemeral semaphore (no prior create needed)

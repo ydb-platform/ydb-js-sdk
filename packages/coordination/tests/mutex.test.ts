@@ -99,3 +99,31 @@ test('blocks a second session from locking until the first releases', async (tc)
 	])
 	await lockB.release(tc.signal)
 })
+
+test('a cancelled waiter does not keep the mutex after the holder releases it', async ({
+	signal,
+}) => {
+	let name = 'cancelled-waiter'
+	await using holder = await session.mutex(name).lock(signal)
+	await using waiter = await client.createSession(testNodePath, {}, signal)
+	await using observer = await client.createSession(testNodePath, {}, signal)
+	let semaphore = observer.semaphore(name)
+	let controller = new AbortController()
+	let pending = waiter.mutex(name).lock(AbortSignal.any([signal, controller.signal]))
+	await expect
+		.poll(
+			async () =>
+				(await semaphore.describe({ waiters: true }, signal)).waiters?.[0]?.sessionId
+		)
+		.toBe(waiter.sessionId)
+	controller.abort(new Error('cancelled'))
+	await expect(pending).rejects.toBe(controller.signal.reason)
+	await holder.release(signal)
+
+	await expect
+		.poll(async () => {
+			await using lock = await observer.mutex(name).tryLock(signal)
+			return lock !== null
+		})
+		.toBe(true)
+})
