@@ -1,6 +1,6 @@
 {
 	"name": "@ydbjs/coordination",
-	"version": "7.0.0-alpha.1",
+	"version": "7.0.0-alpha.2",
 	"description": "High-level coordination client for YDB. Supports coordination nodes, distributed semaphores, and distributed locking.",
 	"keywords": [
 		"ydb",
