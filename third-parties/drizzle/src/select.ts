@@ -1,8 +1,10 @@
 import { Uint64 } from '@ydbjs/value/primitive'
 import {
+	Param,
 	QueryPromise,
 	SQL,
 	type SQLChunk,
+	ValueRows,
 	entityKind,
 	getColumnTable,
 	getOriginalColumnFromAlias,
@@ -15,6 +17,7 @@ import type {
 	GetSelectTableSelection as SourceFields,
 	GetSelectTableName as SourceName,
 } from 'drizzle-orm/query-builders/select.types'
+import { orderColumns } from './order-columns.js'
 import { YdbColumn } from './columns.js'
 import { type YdbIndexView, YdbTable } from './table.js'
 import { combine } from './set-operators.js'
@@ -168,7 +171,7 @@ function clauses<T>(
 }
 
 function projection(
-	{ from, fields, joins, groupBy, having, distinct }: SelectConfig,
+	{ from, fields, joins, groupBy, having, distinct, orderBy }: SelectConfig,
 	nested: boolean
 ) {
 	let sources = new Map<Relation, boolean>([[relation(from), false]])
@@ -269,7 +272,11 @@ function projection(
 	let next = 0
 	let projected: ProjectedField[] = []
 	let projectedNames =
-		groupBy?.length || distinct || aliases.size ? new Map<Field, string>() : undefined
+		groupBy?.length || distinct || aliases.size || (nested && orderBy?.length)
+			? new Map<Field, string>()
+			: undefined
+	let reserved = orderBy && !nested && projectedNames ? new Set(aliases) : aliases
+	if (orderBy && !nested) orderColumns(orderBy, (column) => reserved.add(column.name))
 	let list = expressions.map((field, index) => {
 		let name: string
 		if (field instanceof SQL.Aliased) name = field.fieldAlias
@@ -278,7 +285,7 @@ function projection(
 			name = columns[index]!.path[0]!
 			reserveAlias(name)
 		} else {
-			while (aliases.has('c' + next)) next++
+			while (reserved.has('c' + next)) next++
 			name = 'c' + next++
 		}
 		if (nested) {
@@ -292,7 +299,19 @@ function projection(
 		projectedNames?.set(value, name)
 		return sql`${value} AS ${sql.identifier(name)}`
 	})
-	return { list, columns, markers, projected, projectedNames }
+	return { list, columns, markers, projected, projectedNames, aliases }
+}
+
+function rewrite<T>(items: T[], map: (item: T) => T) {
+	let changed: T[] | undefined
+	for (let i = 0; i < items.length; i++) {
+		let value = map(items[i]!)
+		if (value !== items[i]) {
+			changed ??= items.slice()
+			changed[i] = value
+		}
+	}
+	return changed ?? items
 }
 
 function pagination(value: number, clause: string) {
@@ -303,7 +322,7 @@ function pagination(value: number, clause: string) {
 }
 
 function plan(config: SelectConfig, nested: boolean) {
-	let { list, columns, markers, projected, projectedNames } = projection(config, nested)
+	let { list, columns, markers, projected, projectedNames, aliases } = projection(config, nested)
 	let requires: YdbCTE[] = []
 	let keyword = config.distinct ? sql`SELECT DISTINCT` : sql`SELECT`
 	let query = sql`${keyword} ${sql.join(list, sql`, `)} FROM ${sourceSQL(config.from, requires)}`
@@ -314,10 +333,14 @@ function plan(config: SelectConfig, nested: boolean) {
 	if (config.where) query.append(sql` WHERE ${config.where}`)
 	if (config.groupBy?.length) query.append(sql` GROUP BY ${sql.join(config.groupBy, sql`, `)}`)
 	if (config.having) query.append(sql` HAVING ${config.having}`)
-	return { query, columns, markers, projected, projectedNames, requires }
+	return { query, columns, markers, projected, projectedNames, aliases, requires }
 }
 
-function orderExpression(field: SQLChunk, names: Map<Field, string>): SQLChunk {
+function orderExpression(
+	field: SQLChunk,
+	names: Map<Field, string>,
+	aliases: Set<string>
+): SQLChunk {
 	if (field instanceof YdbColumn) {
 		if (field.isAlias) return field
 		let name = names.get(field)
@@ -330,13 +353,14 @@ function orderExpression(field: SQLChunk, names: Map<Field, string>): SQLChunk {
 			)
 				return sql.identifier(alias)
 		}
-		if (Array.from(names.values()).includes(field.name))
+		// A repeated expression has several output names but only one entry in the lookup map.
+		if (aliases.has(field.name))
 			throw new Error(`ORDER BY column "${field.name}" is shadowed by a SELECT alias`)
 	}
 	if (field instanceof SQL) {
 		let name = names.get(field)
 		if (name) return sql.identifier(name)
-		return new SQL(field.queryChunks.map((chunk) => orderExpression(chunk, names)))
+		return new SQL(field.queryChunks.map((chunk) => orderExpression(chunk, names, aliases)))
 	}
 	return field
 }
@@ -344,12 +368,12 @@ function orderExpression(field: SQLChunk, names: Map<Field, string>): SQLChunk {
 function build(config: SelectConfig, mode: 'query' | 'nested' | 'branch' = 'query') {
 	if (mode === 'nested' && config.ctes.length)
 		throw new Error('Declare named expressions in the outer query')
-	let { query, columns, markers, projected, projectedNames, requires } =
+	let { query, columns, markers, projected, projectedNames, aliases, requires } =
 		config.combined ?? plan(config, mode !== 'query')
 	if (config.combined) query = sql`${query}`
 	if (config.orderBy?.length) {
 		let order = projectedNames
-			? config.orderBy.map((field) => orderExpression(field, projectedNames))
+			? config.orderBy.map((field) => orderExpression(field, projectedNames, aliases))
 			: config.orderBy
 		query.append(sql` ORDER BY ${sql.join(order, sql`, `)}`)
 	}
@@ -358,8 +382,8 @@ function build(config: SelectConfig, mode: 'query' | 'nested' | 'branch' = 'quer
 		if (config.limit === undefined) throw new Error('YQL requires LIMIT with OFFSET')
 		query.append(sql` OFFSET ${pagination(config.offset, 'OFFSET')}`)
 	}
-	if (mode === 'query') query = bindCTEs(query, config.ctes, requires)
-	return { query, columns, markers, projected, requires }
+	if (mode === 'query') query = bindQuery(query, config.ctes, requires)
+	return { query, columns, markers, projected, aliases, requires }
 }
 
 export interface Operand<R> extends QueryPromise<R[]> {
@@ -605,6 +629,55 @@ export class YdbSelect<
 		return { as: (query) => query.#as(name, true) }
 	}
 
+	// Drizzle renders a WITH reference as a table name. Resolve every nested reference
+	// before rendering, even without with(), or a physical table could shadow the CTE.
+	static #resolveQuery(query: SQL, required?: YdbCTE[]): SQL {
+		function resolve(part: SQLChunk): SQLChunk {
+			if (part instanceof YdbSelect && required) {
+				let nested = build(part.#config, 'nested')
+				required.push(...nested.requires)
+				return sql`(${YdbSelect.#resolveQuery(nested.query, required)})`
+			}
+			if (part instanceof YdbSubquery) {
+				if (required) {
+					let reference = sourceSQL(part, required)
+					if (part._.isWith) return reference
+				} else if (part._.isWith) {
+					throw new Error(`Missing with() binding for "${part._.alias}" in raw SQL`)
+				}
+				let body = YdbSelect.#resolveQuery(part._.sql, required)
+				return body === part._.sql
+					? part
+					: sql`(${body}) AS ${sql.identifier(part._.alias)}`
+			}
+			if (part instanceof SQL) return YdbSelect.#resolveQuery(part, required)
+			if (part instanceof Param && part.value instanceof SQL)
+				return YdbSelect.#resolveQuery(part.value, required)
+			if (part instanceof ValueRows) {
+				let cells = rewrite(part.cells, (cell) =>
+					cell instanceof SQL ? YdbSelect.#resolveQuery(cell, required) : cell
+				)
+				return cells === part.cells ? part : new ValueRows(cells, part.encoders)
+			}
+			if (Array.isArray(part)) return rewrite(part, resolve)
+			return part
+		}
+		let chunks = rewrite(query.queryChunks, resolve)
+		return chunks === query.queryChunks ? query : new SQL(chunks)
+	}
+
+	static bindQuery(query: SQL, ctes?: readonly YdbCTE[], dependencies: readonly YdbCTE[] = []) {
+		// In execute(), embedded SELECTs retain their own bindings and output names.
+		if (!ctes) return YdbSelect.#resolveQuery(query)
+		let required = [...dependencies]
+		return bindCTEs(
+			YdbSelect.#resolveQuery(query, required),
+			ctes,
+			required,
+			YdbSelect.#resolveQuery
+		)
+	}
+
 	getSQL() {
 		return build(this.#config).query
 	}
@@ -656,6 +729,7 @@ export function select<Fields extends YdbSelection | undefined = undefined>(
 	}
 }
 
+export let bindQuery = YdbSelect.bindQuery
 export let $with = YdbSelect.$with
 
 export function withQueries(session: Pick<Session, 'all'>, ctes: readonly YdbCTE[]) {

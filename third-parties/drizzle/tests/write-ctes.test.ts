@@ -40,7 +40,7 @@ test('named queries scope INSERT, UPDATE and DELETE to the selected rows', async
 				.with(done)
 				.delete(archive)
 				.where(inArray(archive.id, db.with(done).select({ id: done.id }).from(done)))
-		).toThrow(/outer write/u)
+		).toThrow(/outer query/u)
 		let changed = await db
 			.with(done, ids)
 			.update(archive)
@@ -96,6 +96,12 @@ test('a same-named table cannot silently replace a CTE inside a write', async ({
 		let chosen = db.$with(name).as(db.select({ id: rows.id }).from(rows).where(eq(rows.id, 2)))
 		let condition = sql`${rows.id} IN (SELECT id FROM ${chosen})`
 		expect(() => db.delete(rows).where(condition)).toThrow(/Missing with/u)
+		let other = db.$with(name).as(db.select({ id: rows.id }).from(rows).where(eq(rows.id, 1)))
+		let nested = db.select().from(chosen).as('nested')
+		let nestedCondition = sql`${rows.id} IN (SELECT id FROM ${nested})`
+		expect(() => db.with(other).delete(rows).where(nestedCondition)).toThrow(/Missing with/u)
+		expect(() => db.delete(rows).where(nestedCondition)).toThrow(/Missing with/u)
+
 		let sub = db.select({ id: rows.id }).from(rows).where(condition)
 		let picked = db.$with('picked').as(sub)
 		expect(() =>
@@ -119,6 +125,13 @@ test('a same-named table cannot silently replace a CTE inside a write', async ({
 			.returning()
 			.execute({ signal })
 		expect(removed).toEqual(updates)
+		let skipped = await db
+			.with(chosen)
+			.delete(rows)
+			.where(nestedCondition)
+			.returning()
+			.execute({ signal })
+		expect(skipped).toEqual([])
 		expect(await db.select().from(rows).execute({ signal })).toEqual([
 			{ id: 1, status: 'keep' },
 		])
