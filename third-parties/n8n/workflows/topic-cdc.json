@@ -1,0 +1,67 @@
+{
+	"name": "Inspect table changes in YDB",
+	"active": false,
+	"nodes": [
+		{
+			"id": "cdc",
+			"name": "Table changes",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {
+				"topic": "n8n_cdc_manuals/updates",
+				"consumer": "n8n_indexer",
+				"format": "cdc",
+				"batchSize": 1
+			}
+		},
+		{
+			"id": "set",
+			"name": "Inspect change",
+			"type": "n8n-nodes-base.set",
+			"typeVersion": 3.4,
+			"position": [240, 0],
+			"parameters": {
+				"assignments": {
+					"assignments": [
+						{
+							"id": "operation",
+							"name": "operation",
+							"value": "={{ $json.operation }}",
+							"type": "string"
+						},
+						{
+							"id": "id",
+							"name": "id",
+							"value": "={{ String($json.key[0]) }}",
+							"type": "string"
+						},
+						{
+							"id": "content",
+							"name": "content",
+							"value": "={{ $json.payload.newImage?.content ?? \"\" }}",
+							"type": "string"
+						}
+					]
+				},
+				"options": {}
+			}
+		}
+	],
+	"connections": {
+		"Table changes": {
+			"main": [
+				[
+					{
+						"node": "Inspect change",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	}
+}

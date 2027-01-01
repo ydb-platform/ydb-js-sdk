@@ -45,7 +45,9 @@
 			"dist/YdbSearch.node.js",
 			"dist/YdbDocumentStore.node.js",
 			"dist/YdbDatabase.node.js",
-			"dist/YdbQueryTool.node.js"
+			"dist/YdbQueryTool.node.js",
+			"dist/YdbTopic.node.js",
+			"dist/YdbTrigger.node.js"
 		]
 	},
 	"publishConfig": {
@@ -69,6 +71,7 @@
 		"@ydbjs/langchain": "0.3.0-alpha.2",
 		"@ydbjs/query": "7.0.0-alpha.2",
 		"@ydbjs/search": "7.0.0-alpha.1",
+		"@ydbjs/topic": "7.0.0-alpha.1",
 		"@ydbjs/value": "7.0.0-alpha.1"
 	},
 	"peerDependencies": {
