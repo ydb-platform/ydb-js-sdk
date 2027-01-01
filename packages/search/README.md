@@ -121,7 +121,7 @@ await using docs = new SearchCollection(sql, {
 Construction checks the definition locally.
 Use a row table. The `id` shorthand declares a single key column. To name key columns explicitly, declare them in `fields` and supply `primaryKey` in YDB key order.
 Declared scalar types and nullability must match, and packed vectors require non-nullable `String` columns.
-`validate()` checks the full read and write contract, including undeclared required columns without defaults. For a read-only projection over an incompatible layout, such as a table with a nullable embedding, query the table directly with the SQL tag.
+`validate()` checks the full read and write contract, including undeclared required columns without defaults. For read-only access, project just the fields you need. A required field must have a non-null value in every returned row.
 The collection shares the session pool behind `sql`. `await using` drains accepted work and `using` cancels it. Both reject subsequent operations and leave `sql` usable.
 Supply an optional final `AbortSignal` to bound the operation, including retries.
 
@@ -312,9 +312,10 @@ By default every declared index must be ready. Pass `{ indexes: ['titles'] }` to
 On failure, inspect the named column or index and the underlying YDB error. Fix the mismatch or wait for the pending build before checking again.
 No data is sampled. A successful check does not establish vector quality, concurrent build consistency or whether HybridRank is enabled.
 When creating a vector table, Search records each physical vector column's codec, dimensions and optional `model` ID in a versioned table attribute. The serialized layout must fit in 4,096 bytes.
-The first vector write, vector index build or `DocumentStore.add()` with embeddings checks this layout via `DescribeTable` unless creation or validation has already checked it. This requires permission to describe the table.
+KNN, ANN and hybrid search check the vector used for scoring even when it is omitted from the result. Projections, patches and index builds check the vectors they use. A full write checks every declared vector. These checks use the same table description as the primary key check.
 `await docs.validateVectors(signal)` checks the vector layout without requiring an index or checking the nullability of unrelated columns. A mismatch throws. For application tables created outside Search, a vector index can confirm format and dimensions. Without either source of information, the method returns `false`. A declared `model` always requires a matching table attribute.
-The first point lookup, write or search checks the ordered physical primary key with `DescribeTable` unless creation or validation has already confirmed it. Grant schema read permission. The collection caches a successful check and uses the caller's session inside a transaction.
+The first point lookup, write or search checks the order, physical names and primitive types of the primary key with `DescribeTable` unless creation or validation has already confirmed it. Grant schema read permission. The collection caches a successful check and uses the caller's session inside a transaction.
+Reads check the returned column types and reject SQL NULL in required fields. A nullable column on an external table can still be read when its actual value is present. Use `validate()` for a stricter check of the entire schema, including nullability.
 `patch` and `delete` also send explicit key columns to YDB. Key columns cannot be patched.
 Reopen the collection or run `validate()` after replacing the table or changing its schema. Coordinate DDL with writers. A schema check cannot protect against a concurrent table replacement.
 

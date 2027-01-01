@@ -9,12 +9,16 @@ import {
 	VectorIndexSettings_VectorType as VectorType,
 } from '@ydbjs/api/table'
 import { TypedValueSchema } from '@ydbjs/api/value'
+import { QueryClient } from '@ydbjs/query'
 import { OptionalType } from '@ydbjs/value/optional'
 import { BytesType, Uint64Type, Utf8, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
+import { startClientServer } from '../../query/src/client.fixtures.ts'
 import { Schema } from './schema.js'
+import { TableLayout } from './storage.js'
+import { mockTables } from './table.fixtures.ts'
 import { describeCollection, validateDescription } from './validate.js'
 
 function articles() {
@@ -289,4 +293,24 @@ test('validation matches the full-text analyzer to the physical column', () => {
 	index.type.value.fulltextSettings!.columns[0]!.column = 'doc-text'
 
 	expect(() => validateDescription(schema, table)).not.toThrow()
+})
+
+test('an in-flight description cannot repopulate an invalidated layout', async ({ signal }) => {
+	using server = await startClientServer()
+	await using client = new QueryClient(server.driver)
+	let tables = mockTables(server)
+	let layout = new TableLayout(client, articles())
+
+	let generation = layout.invalidate()
+	let describe = vi.spyOn(tables, 'get').mockImplementationOnce(() => {
+		layout.invalidate()
+		return description()
+	})
+
+	expect(await layout.check(signal)).toBe(true)
+	layout.remember(true, description(), generation)
+
+	// The next lookup sees the replacement table with a Utf8 key.
+	await expect(layout.checkKey(signal)).rejects.toThrow(/id.*Uint64/)
+	expect(describe).toHaveBeenCalledTimes(2)
 })

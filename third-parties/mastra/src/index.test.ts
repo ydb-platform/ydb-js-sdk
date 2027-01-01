@@ -3,7 +3,7 @@ import { DescribeTableResultSchema } from '@ydbjs/api/table'
 import { expect, test } from 'vitest'
 import { query } from '@ydbjs/query'
 import { DocumentStore, SearchCollection } from '@ydbjs/search'
-import { Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
+import { BytesType, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import { resultPart, startClientServer } from '../../../packages/query/src/client.fixtures.ts'
@@ -144,6 +144,12 @@ test('Mastra delegates full-text and hybrid requests without owning the SQL pool
 		'/local/articles',
 		create(DescribeTableResultSchema, {
 			primaryKey: ['language', 'articleId'],
+			columns: [
+				{ name: 'language', type: new Utf8Type().encode() },
+				{ name: 'articleId', type: new Uint64Type().encode() },
+				{ name: 'body', type: new Utf8Type().encode() },
+				{ name: 'embedding', type: new BytesType().encode() },
+			],
 		})
 	)
 

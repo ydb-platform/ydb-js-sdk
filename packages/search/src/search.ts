@@ -157,7 +157,12 @@ function select(schema: Schema, request: Common, plan: Plan) {
 		parts.push(fragment`SELECT ${join(columns, ', ')} ${source} LIMIT ${limit}`)
 	}
 
-	return { ...compileFragment(join(parts, '\n')), names, scored: plan.score !== undefined }
+	return {
+		...compileFragment(join(parts, '\n')),
+		names,
+		scored: plan.score !== undefined,
+		vectorField: plan.vector?.field,
+	}
 }
 
 export function knn(schema: Schema, request: Common & Exact) {

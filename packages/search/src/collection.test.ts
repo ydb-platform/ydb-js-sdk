@@ -132,7 +132,7 @@ test('nullable JSON survives a get followed by an upsert', async ({ signal }) =>
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using sql = query(server.driver)
 	await using docs = new SearchCollection(sql, {
 		table: 'docs',
@@ -185,7 +185,7 @@ test('replays the same typed batch after abort without observing later mutations
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using client = new QueryClient(server.driver)
 	await using db = new SearchCollection(client, definition)
 
@@ -240,7 +240,7 @@ test('import pulls sequentially, closes a stopped source and reports only acknow
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using client = new QueryClient(server.driver)
 	await using db = new SearchCollection(client, definition)
 
@@ -280,7 +280,7 @@ test('a failed attempt cannot leak hits into a later result or return truncated 
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Int32Type())
 	await using client = new QueryClient(server.driver)
 	await using db = new SearchCollection(client, { ...definition, id: new Int32Type() })
 
@@ -316,7 +316,7 @@ test('synchronous disposal cancels an active operation and leaves the pool usabl
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using client = new QueryClient(server.driver)
 	let db = new SearchCollection(client, definition)
 
@@ -342,7 +342,7 @@ test('SQL and search share one session and cannot commit unbound work during a t
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
 	await using other = query(server.driver)
 
@@ -444,7 +444,7 @@ test('import carries the first row over the byte limit into the next batch exact
 	signal,
 }) => {
 	using server = await startClientServer()
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using client = new QueryClient(server.driver)
 	await using docs = new SearchCollection(client, {
 		table: 'docs',
@@ -484,7 +484,7 @@ test('async disposal waits for the last import acknowledgement and prevents new 
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using client = new QueryClient(server.driver)
 	let db = new SearchCollection(client, definition)
 
@@ -567,7 +567,7 @@ test('prepareUpsert checks the entire batch before DDL and retains the original 
 		},
 	})
 	await using sql = query(server.driver)
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using collection = new SearchCollection(sql, definition)
 
 	expect(() => collection.prepareUpsert([doc, doc])).toThrow(/Duplicate/)
@@ -597,7 +597,7 @@ test('raw callbacks cannot commit outside the owning client but other clients re
 			yield resultPart([])
 		},
 	})
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 
 	await using client = new QueryClient(server.driver, { poolOptions: { maxSize: 1 } })
 	await using other = query(server.driver)

@@ -9,11 +9,13 @@ import {
 	VectorIndexSettings_VectorType as VectorType,
 } from '@ydbjs/api/table'
 import { Type_PrimitiveTypeId as PrimitiveId, TypeSchema } from '@ydbjs/api/value'
-import { PrimitiveType } from '@ydbjs/value/primitive'
+import type { QueryPart } from '@ydbjs/query'
+import { OptionalType } from '@ydbjs/value/optional'
+import { Json, JsonType, PrimitiveType } from '@ydbjs/value/primitive'
 import { typeToString } from '@ydbjs/value/print'
 
 import { type Schema, metric, vectorType } from './schema.js'
-import { checkPrimaryKey, checkVectors } from './storage.js'
+import { checkColumn, checkPrimaryKey, checkVectors } from './storage.js'
 import type { Index, VectorField } from './types.js'
 
 type IndexDescription = {
@@ -221,6 +223,43 @@ function validateFulltext(
 		throw new Error(
 			`Index "${index.name}" has incompatible full-text analyzer settings for "${field}".`
 		)
+	}
+}
+
+// Lookups include the key in names; search returns the key, an optional score and the projection.
+export function checkProjection(
+	schema: Schema,
+	part: QueryPart<unknown[]>,
+	names: readonly string[],
+	scored?: boolean
+) {
+	if (!part.rows.length) return
+
+	let keySize = scored === undefined ? 0 : schema.primaryKey.length
+	let offset = keySize + (scored ? 1 : 0)
+	if (part.columns.length !== offset + names.length) {
+		throw new Error('Result columns do not match the requested projection')
+	}
+
+	for (let i = 0; i < part.columns.length; i++) {
+		if (scored && i === keySize) continue
+
+		let name = i < keySize ? schema.primaryKey[i]! : names[i - offset]!
+		let type = part.columns[i]!.type
+		checkColumn(schema, name, type)
+
+		let expected = schema.columns.get(name)!
+		if (type?.type.case !== 'optionalType' || expected instanceof OptionalType) continue
+
+		for (let row of part.rows) {
+			if (row[i] === null) {
+				throw new Error(`Required column "${schema.columnName(name)}" contains SQL NULL`)
+			}
+			// decodePart preserves a present JSON null in an Optional<Json> wrapper.
+			if (expected instanceof JsonType && row[i] instanceof Json) {
+				row[i] = null
+			}
+		}
 	}
 }
 

@@ -138,7 +138,7 @@ test('a range read rejects a truncated result and retries without keeping earlie
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using sql = query(server.driver)
 	await using docs = new SearchCollection(sql, definition)
 	let request = { filter: { id: { gt: 0n } }, fields: [], limit: 3 } as const
@@ -160,7 +160,7 @@ test('incomplete reads and out-of-scope keys stop the transaction before any wri
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using sql = query(server.driver)
 	await using docs = new SearchCollection(sql, definition)
 
@@ -186,7 +186,7 @@ test('bounded deletion refuses missing or truncated counts and rolls back', asyn
 			yield responses.shift()!
 		},
 	})
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using sql = query(server.driver)
 	await using docs = new SearchCollection(sql, definition)
 	let request = { filter: { source: 'docs' }, maxRows: 1 }
@@ -219,7 +219,7 @@ test('replacement snapshots the batch and re-reads stale IDs on transaction repl
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
 	await using docs = new SearchCollection(sql, definition)
 
@@ -292,7 +292,7 @@ test('projection and patch share the caller transaction and do not read unselect
 		},
 	})
 
-	mockTables(server)
+	mockTables(server, undefined, ['id'], new Uint64Type())
 	await using sql = query(server.driver, { poolOptions: { maxSize: 1 } })
 	await using docs = new SearchCollection(sql, definition)
 
