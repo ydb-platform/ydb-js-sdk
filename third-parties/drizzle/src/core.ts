@@ -26,6 +26,7 @@ export {
 	type YdbIndex,
 	type YdbVectorIndexOptions,
 	type YdbFulltextIndexOptions,
+	type YdbNgramOptions,
 	type YdbTextColumn,
 	fulltextIndex,
 	index,
