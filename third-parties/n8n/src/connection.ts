@@ -1,5 +1,6 @@
 import { AccessTokenCredentialsProvider } from '@ydbjs/auth/access-token'
 import { AnonymousCredentialsProvider } from '@ydbjs/auth/anonymous'
+import { MetadataCredentialsProvider } from '@ydbjs/auth/metadata'
 import { StaticCredentialsProvider } from '@ydbjs/auth/static'
 import { ServiceAccountCredentialsProvider } from '@ydbjs/auth-yandex-cloud'
 import { Driver } from '@ydbjs/core'
@@ -34,6 +35,8 @@ function field(value: unknown, label: string) {
 
 function provider(data: ICredentialDataDecryptedObject, endpoint: string, ca?: string) {
 	switch (data.auth) {
+		case 'metadata':
+			return new MetadataCredentialsProvider()
 		case 'anonymous':
 			return new AnonymousCredentialsProvider()
 		case 'token':
@@ -60,9 +63,17 @@ function provider(data: ICredentialDataDecryptedObject, endpoint: string, ca?: s
 	}
 }
 
-async function open(data: ICredentialDataDecryptedObject, signal: AbortSignal) {
-	signal.throwIfAborted()
-	let connectionString = field(data.connectionString, 'connection string').trim()
+export function driverSettings(data: ICredentialDataDecryptedObject) {
+	// The host owns the metadata identity. Credential editors cannot redirect its token or replace its trust roots.
+	let metadata = data.auth === 'metadata'
+	let connectionString = metadata
+		? process.env.N8N_YDB_METADATA_CONNECTION_STRING?.trim()
+		: field(data.connectionString, 'connection string').trim()
+	if (!connectionString || (metadata && !connectionString.startsWith('grpcs://'))) {
+		throw new TypeError(
+			'Configure N8N_YDB_METADATA_CONNECTION_STRING with a grpcs:// endpoint and database on each n8n worker.'
+		)
+	}
 	let url = URL.parse(connectionString)
 	if (
 		!url ||
@@ -78,13 +89,22 @@ async function open(data: ICredentialDataDecryptedObject, signal: AbortSignal) {
 			'Use grpc://host:port/database or grpcs://host:port/database without embedded credentials.'
 		)
 	}
-	let ca = typeof data.ca === 'string' ? data.ca.trim() : ''
+	let ca = !metadata && typeof data.ca === 'string' ? data.ca.trim() : ''
 	if (ca && url.protocol !== 'grpcs:') throw new TypeError('Use grpcs:// with a CA certificate.')
-	let driver = new Driver(connectionString, {
-		credentialsProvider: provider(data, `${url.protocol}//${url.host}`, ca),
-		secureOptions: ca ? { ca } : undefined,
-		'ydb.sdk.application': 'n8n',
-	})
+	return {
+		connectionString,
+		options: {
+			credentialsProvider: provider(data, `${url.protocol}//${url.host}`, ca),
+			secureOptions: ca ? { ca } : undefined,
+			'ydb.sdk.application': 'n8n',
+		},
+	}
+}
+
+async function open(data: ICredentialDataDecryptedObject, signal: AbortSignal) {
+	signal.throwIfAborted()
+	let { connectionString, options } = driverSettings(data)
+	let driver = new Driver(connectionString, options)
 	try {
 		await driver.ready(signal)
 		return driver
