@@ -82,3 +82,10 @@ export { date, date32, datetime, datetime64, timestamp, timestamp64 } from './te
 export { createIndex, createTable } from './ddl.js'
 export { alias } from './sources.js'
 export { union, unionAll } from './select.js'
+export {
+	type YdbFulltextMatchOptions,
+	type YdbFulltextScoreOptions,
+	type YdbFulltextScore,
+	fulltextMatch,
+	fulltextScore,
+} from './fulltext.js'

@@ -19,7 +19,8 @@ import type {
 } from 'drizzle-orm/query-builders/select.types'
 import { orderColumns } from './order-columns.js'
 import { YdbColumn } from './columns.js'
-import { type YdbIndexView, YdbTable } from './table.js'
+import { YdbIndexView, YdbTable } from './table.js'
+import { YdbFulltextScore } from './fulltext.js'
 import { combine } from './set-operators.js'
 import { checkPredicate, compile } from './dialect.js'
 import {
@@ -272,7 +273,12 @@ function projection(
 	let next = 0
 	let projected: ProjectedField[] = []
 	let projectedNames =
-		groupBy?.length || distinct || aliases.size || (nested && orderBy?.length)
+		groupBy?.length ||
+		distinct ||
+		aliases.size ||
+		(nested && orderBy?.length) ||
+		(from instanceof YdbIndexView &&
+			expressions.some((field) => field instanceof YdbFulltextScore))
 			? new Map<Field, string>()
 			: undefined
 	let reserved = orderBy && !nested && projectedNames ? new Set(aliases) : aliases
@@ -321,6 +327,17 @@ function pagination(value: number, clause: string) {
 	return new Uint64(BigInt(value))
 }
 
+// SQL.append() can change an attached predicate even after it becomes part of a subquery.
+class IndexPredicate extends SQL {
+	static override readonly [entityKind] = 'YdbIndexPredicate'
+	readonly table: YdbTable
+
+	constructor(table: YdbTable, predicate: SQL) {
+		super([predicate])
+		this.table = table
+	}
+}
+
 function plan(config: SelectConfig, nested: boolean) {
 	let { list, columns, markers, projected, projectedNames, aliases } = projection(config, nested)
 	let requires: YdbCTE[] = []
@@ -330,7 +347,13 @@ function plan(config: SelectConfig, nested: boolean) {
 		query.append(sql` ${joinSQL[kind]} ${sourceSQL(table, requires)}`)
 		if (on) query.append(sql` ON ${on}`)
 	}
-	if (config.where) query.append(sql` WHERE ${config.where}`)
+	if (config.where) {
+		let where =
+			config.from instanceof YdbIndexView
+				? new IndexPredicate(config.from.table, config.where)
+				: config.where
+		query.append(sql` WHERE ${where}`)
+	}
 	if (config.groupBy?.length) query.append(sql` GROUP BY ${sql.join(config.groupBy, sql`, `)}`)
 	if (config.having) query.append(sql` HAVING ${config.having}`)
 	return { query, columns, markers, projected, projectedNames, aliases, requires }
@@ -525,7 +548,11 @@ export class YdbSelect<
 		if (typeof where === 'function') where = where(callbackFields(this.#config, 'predicate'))
 		if (where !== undefined && !(where instanceof SQL))
 			throw new TypeError('Expected a SQL condition in where()')
-		if (where) checkPredicate(where)
+		if (where)
+			checkPredicate(
+				where,
+				this.#config.from instanceof YdbIndexView ? this.#config.from.table : undefined
+			)
 		return this.#set('where', where)
 	}
 
@@ -632,6 +659,8 @@ export class YdbSelect<
 	// Drizzle renders a WITH reference as a table name. Resolve every nested reference
 	// before rendering, even without with(), or a physical table could shadow the CTE.
 	static #resolveQuery(query: SQL, required?: YdbCTE[]): SQL {
+		if (query instanceof IndexPredicate) checkPredicate(query, query.table)
+
 		function resolve(part: SQLChunk): SQLChunk {
 			if (part instanceof YdbSelect && required) {
 				let nested = build(part.#config, 'nested')
