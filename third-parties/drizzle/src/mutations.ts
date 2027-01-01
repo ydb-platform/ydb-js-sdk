@@ -1,10 +1,8 @@
 import { isPromise } from 'node:util/types'
 import {
 	type GetColumnData,
-	Param,
 	QueryPromise,
 	SQL,
-	type SQLChunk,
 	ValueRows,
 	entityKind,
 	getColumnTable,
@@ -15,12 +13,10 @@ import {
 import { YdbColumn, type YdbTable, getTableConfig } from './core.js'
 import { type ConflictTarget, type InsertValues, ignoreConflicts } from './conflicts.js'
 import { checkPredicate, checkTable, compile } from './dialect.js'
-import { type Operand, YdbSelect, withQueries } from './select.js'
+import { type Operand, YdbSelect, bindQuery, withQueries } from './select.js'
 import {
 	type Source,
 	type YdbCTE,
-	YdbSubquery,
-	bindCTEs,
 	decoder,
 	relation,
 	sameStorage,
@@ -194,7 +190,7 @@ export class InsertMutation<T extends YdbTable> extends Mutation<T> {
 		input: InsertValues,
 		ctes: readonly YdbCTE[]
 	) {
-		super(session, table, bindWrite(query, ctes))
+		super(session, table, bindQuery(query, ctes))
 		this.#ctes = ctes
 		this.#input = input
 	}
@@ -202,7 +198,7 @@ export class InsertMutation<T extends YdbTable> extends Mutation<T> {
 	/** Skip existing primary keys. Conflicts on other unique indexes still fail. */
 	onConflictDoNothing(options: { target: ConflictTarget<T> }): Mutation<T> {
 		return this.withStatement((table) =>
-			bindWrite(ignoreConflicts(table, this.#input, options), this.#ctes)
+			bindQuery(ignoreConflicts(table, this.#input, options), this.#ctes)
 		)
 	}
 }
@@ -299,53 +295,6 @@ function collect(
 	return { columns, cells, generatedKey }
 }
 
-function rewrite<T>(items: T[], map: (item: T) => T) {
-	let changed: T[] | undefined
-	for (let i = 0; i < items.length; i++) {
-		let value = map(items[i]!)
-		if (value !== items[i]) {
-			changed ??= items.slice()
-			changed[i] = value
-		}
-	}
-	return changed ?? items
-}
-
-// Drizzle renders a WITH reference as a table name. Resolve every nested reference
-// before rendering, even without with(), or a physical table could shadow the CTE.
-function resolveWrite(query: SQL, required: YdbCTE[]): SQL {
-	function resolve(part: SQLChunk): SQLChunk {
-		if (part instanceof YdbSelect) {
-			let nested = YdbSelect.writeSource(part)
-			if (nested.ctes.length) throw new Error('Declare named expressions on the outer write')
-			required.push(...nested.requires)
-			return sql`(${resolveWrite(nested.query, required)})`
-		}
-		if (part instanceof YdbSubquery) {
-			if (part._.isWith) return sourceSQL(part, required)
-			let body = resolveWrite(part._.sql, required)
-			return body === part._.sql ? part : sql`(${body}) AS ${sql.identifier(part._.alias)}`
-		}
-		if (part instanceof SQL) return resolveWrite(part, required)
-		if (part instanceof Param && part.value instanceof SQL)
-			return resolveWrite(part.value, required)
-		if (part instanceof ValueRows) {
-			let cells = rewrite(part.cells, (cell) =>
-				cell instanceof SQL ? resolveWrite(cell, required) : cell
-			)
-			return cells === part.cells ? part : new ValueRows(cells, part.encoders)
-		}
-		if (Array.isArray(part)) return rewrite(part, resolve)
-		return part
-	}
-	let chunks = rewrite(query.queryChunks, resolve)
-	return chunks === query.queryChunks ? query : new SQL(chunks)
-}
-
-function bindWrite(query: SQL, ctes: readonly YdbCTE[], required: YdbCTE[] = []) {
-	return bindCTEs(resolveWrite(query, required), ctes, required, resolveWrite)
-}
-
 export function insert<T extends YdbTable, M extends InsertMode>(
 	session: Writer & Pick<Session, 'all'>,
 	table: T,
@@ -384,7 +333,7 @@ export function insert<T extends YdbTable>(
 					throw new Error(`Select an explicit value for client-generated column "${key}"`)
 			}
 			let write = sql`${commands[mode]} ${table} SELECT ${sql.join(fields, sql`, `)} FROM (${query}) AS src`
-			return new Mutation(session, table, bindWrite(write, [...ctes, ...local], requires))
+			return new Mutation(session, table, bindQuery(write, [...ctes, ...local], requires))
 		},
 		values(input) {
 			let rows = Array.isArray(input) ? input : [input]
@@ -409,7 +358,7 @@ export function insert<T extends YdbTable>(
 			let statement = sql`${commands[mode]} ${table} (${names}) VALUES ${values}`
 			return mode === 'insert'
 				? new InsertMutation(session, table, statement, inputRows, ctes)
-				: new Mutation(session, table, bindWrite(statement, ctes))
+				: new Mutation(session, table, bindQuery(statement, ctes))
 		},
 	}
 }
@@ -431,7 +380,7 @@ function filtered<T extends YdbTable>(
 			checkPredicate(condition)
 			let required: YdbCTE[] = []
 			let query = statement(condition, required)
-			return new Mutation(session, table, bindWrite(query, ctes, required))
+			return new Mutation(session, table, bindQuery(query, ctes, required))
 		},
 	}
 }
