@@ -11,8 +11,8 @@
 		"start": "npm run build --silent && node dist/index.js"
 	},
 	"dependencies": {
-		"@ydbjs/core": "~7.0.0-alpha.1",
-		"@ydbjs/query": "^7.0.0-alpha.1"
+		"@ydbjs/core": "~7.0.0-alpha.2",
+		"@ydbjs/query": "^7.0.0-alpha.2"
 	},
 	"devDependencies": {
 		"typescript": "^7.0.2"

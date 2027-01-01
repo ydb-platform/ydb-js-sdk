@@ -1,6 +1,6 @@
 {
 	"name": "@ydbjs/fsm",
-	"version": "7.0.0-alpha.0",
+	"version": "7.0.0-alpha.1",
 	"description": "Lightweight async-first FSM runtime for YDB JavaScript SDK packages.",
 	"keywords": [
 		"ydb",

@@ -1,6 +1,6 @@
 {
 	"name": "@ydbjs/error",
-	"version": "7.0.0-alpha.0",
+	"version": "7.0.0-alpha.1",
 	"description": "Error utilities for YDB: error classification, rich messages, and TypeScript support for robust error handling in YDB applications.",
 	"keywords": [
 		"database",
@@ -48,7 +48,7 @@
 	},
 	"dependencies": {
 		"@bufbuild/protobuf": "^2.16.0",
-		"@ydbjs/api": "^7.0.0-alpha.0",
+		"@ydbjs/api": "^7.0.0-alpha.2",
 		"@ydbjs/grpc": "^7.0.0-alpha.0"
 	},
 	"engines": {
