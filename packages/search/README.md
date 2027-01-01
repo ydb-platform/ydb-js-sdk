@@ -317,6 +317,26 @@ Pass the same signal to producers that perform their own I/O.
 For a large [knowledge base](../../examples/search/src/knowledge.ts), feed pages from an async generator into `import` to avoid loading the entire corpus into memory.
 The import waits for each batch acknowledgement before continuing. Disposing the collection can stop the import while other application queries keep using the same pool.
 
+### Read a primary key range
+
+For a collection keyed by `['language', 'articleId']` as in the [knowledge base example](../../examples/search/src/knowledge.ts), read the next page in one language using the last article number you saw.
+
+```ts
+let page = await articles.getRange(
+  {
+    filter: { language: 'ru', articleId: { gt: 100n, lte: 200n } },
+    fields: ['title'],
+    limit: 20,
+  },
+  signal
+)
+```
+
+A range starts with the first key column. Supply equality for consecutive key columns and optionally bound the last one with `gt` or `gte` and `lt` or `lte`. For example, `{ language: 'ru' }` selects the whole prefix. A condition on `articleId` alone would skip a key column and is rejected.
+For a single `id` key, use `filter: { id: { gte: 100n, lt: 200n } }`.
+Rows are ordered by the full primary key before applying the required `limit` (1–4,096). As with `get`, keys are always present and omitting `fields` includes all columns, even vectors. Pass `fields: []` for keys only.
+Separate calls can observe different snapshots. Use `articles.withTransaction(tx).getRange(...)` to read pages in the same transaction.
+
 ### Read and change groups
 
 ```ts
@@ -349,13 +369,15 @@ let removed = await passages.deleteWhere(
 ```
 
 Both methods require `serializableReadWrite` or `strictSerializableReadWrite` and check the entire primary key through `DescribeTable` on the same lease before reading keys.
-Both methods return the number of previously matching rows. Each reads at most `maxRows + 1` keys and writes in the same serializable transaction. A scan can still examine many rows. Set `maxRows` from 1 to 4,096. Exceeding the budget fails the entire operation. For replacement the budget covers the union of old and new IDs.
+Both methods return the number of previously matching rows. Each selects at most `maxRows + 1` keys in the transaction. A scan can still examine many rows.
+Set `maxRows` from 1 to 4,096. For replacement the budget covers the union of old and new IDs.
+`deleteWhere` checks the budget in YDB and returns only a count. An over-budget delete changes no rows, even if the caller catches the error and commits.
 `deleteWhere` requires a nonempty filter. `replaceWhere` accepts equality on one or more required string, integer or boolean fields and can scope a group by a component of a composite key. Each incoming record must match all of them. Existing IDs outside the group are rejected. Supply one nonempty complete batch. Use `deleteWhere` to remove a group entirely.
 Scope all operations in trusted code. A filter may still match the whole table. After a lost commit response inspect the group before deciding whether to retry.
 
 ## Combine search records and application SQL
 
-Pass the transaction tag from `sql.begin()` to `docs.withTransaction(tx)` for `get`, `count`, `patch`, `delete`, `upsert`, `deleteWhere` and `replaceWhere`.
+Pass the transaction tag from `sql.begin()` to `docs.withTransaction(tx)` for `get`, `getRange`, `count`, `patch`, `delete`, `upsert`, `deleteWhere` and `replaceWhere`.
 The [catalog example](../../examples/search/src/catalog.ts) updates a price and adds a product in the same transaction.
 The outer callback owns commit and may run again, so prepare external inputs before entering it.
 

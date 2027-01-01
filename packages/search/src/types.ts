@@ -169,6 +169,21 @@ type Predicate<T> =
 				}
 			: never)
 
+type Lower<T> = { gt: T; gte?: never } | { gte: T; gt?: never }
+type Upper<T> = { lt: T; lte?: never } | { lte: T; lt?: never }
+type Bounds<T> = (Lower<T> & Partial<Upper<T>>) | (Upper<T> & Partial<Lower<T>>)
+
+// Equality can extend a prefix. A bound on the next column ends the range.
+type RangePrefix<Parts, C> = Parts extends readonly [
+	infer First extends keyof C,
+	...infer Rest extends (keyof C)[],
+]
+	? | ({ [P in First]: Input<C[P]> | Bounds<Input<C[P]>> } & { [P in Rest[number]]?: never })
+		| ({ [P in First]: Input<C[P]> } & RangePrefix<Rest, C>)
+	: never
+
+export type KeyRange<K, F> = RangePrefix<K extends readonly string[] ? K : ['id'], Columns<K, F>>
+
 type JsonPredicate =
 	| string
 	| { exists: boolean; textEquals?: never }

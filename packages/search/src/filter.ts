@@ -49,7 +49,7 @@ function mapList<T>(input: unknown, name: string, convert: (entry: unknown) => T
 
 type Column = UnsafeString | Fragment
 
-function comparison(column: Column, name: string, type: Type, value: unknown) {
+function comparison(column: Column, name: string, type: Type, value: unknown, range = false) {
 	let item = base(type)
 
 	if (item instanceof JsonType) {
@@ -73,7 +73,7 @@ function comparison(column: Column, name: string, type: Type, value: unknown) {
 
 	if (
 		!keys.length ||
-		(keys.length > 1 && (keys.includes('ne') || keys.includes('in'))) ||
+		((range || keys.length > 1) && (keys.includes('ne') || keys.includes('in'))) ||
 		(keys.includes('gt') && keys.includes('gte')) ||
 		(keys.includes('lt') && keys.includes('lte'))
 	) {
@@ -99,6 +99,31 @@ function comparison(column: Column, name: string, type: Type, value: unknown) {
 	})
 
 	return fragment`(${join(terms, ' AND ')})`
+}
+
+export function keyRange(schema: Schema, input: unknown): Fragment {
+	let values = new Map(entries(input, 'key range'))
+	let names = schema.primaryKey.slice(0, values.size)
+
+	if (!names.length || names.length !== values.size || names.some((name) => !values.has(name))) {
+		throw new TypeError(
+			`Expected a non-empty prefix of the primary key (${schema.primaryKey.join(', ')})`
+		)
+	}
+
+	let conditions = names.map((name, i) => {
+		let type = schema.columns.get(name)!
+		let column = schema.column(name)
+		let value = values.get(name)
+
+		if (i === names.length - 1) {
+			return comparison(column, name, type, value, true)
+		}
+
+		return fragment`${column} = ${scalar(type, value)}`
+	})
+
+	return join(conditions, ' AND ')
 }
 
 export function filter(

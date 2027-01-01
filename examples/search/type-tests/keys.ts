@@ -47,6 +47,33 @@ let other: InferId<typeof records> = key
 await records.patch(other, { title: 'Updated' })
 await records.delete([{ tenant: 'east', id: new Uint64(8n) }])
 
+let interval = { tenant: 'west', id: { gte: 8n, lt: 12n } }
+let [page] = await records.getRange({ filter: interval, fields: ['title'], limit: 4 })
+let pageId: bigint = page!.id
+let pageOwner: string = page!.tenant
+let pageTitle: string = page!.title
+void [pageId, pageOwner, pageTitle]
+
+await records.deleteWhere({ filter: interval, maxRows: 4 })
+await docs.getRange({ filter: { tenant: 'west' }, limit: 1 })
+
+// @ts-expect-error A range cannot skip the first key column.
+await docs.getRange({ filter: { id: { gt: 8n } }, limit: 2 })
+// @ts-expect-error Only the last constrained key column accepts bounds.
+await docs.getRange({ filter: { tenant: { gte: 'west' }, id: 8n }, limit: 2 })
+// @ts-expect-error A range cannot have two lower bounds.
+await docs.getRange({ filter: { tenant: 'west', id: { gt: 8n, gte: 9n } }, limit: 2 })
+// @ts-expect-error A bound must match its column type.
+await docs.getRange({ filter: { tenant: 'west', id: { gt: 8 } }, limit: 2 })
+// @ts-expect-error A range cannot be empty.
+await docs.getRange({ filter: {}, limit: 2 })
+// @ts-expect-error No non-key filters in a primary key range.
+await docs.getRange({ filter: { tenant: 'west', title: 'Search' }, limit: 2 })
+// @ts-expect-error Lookup does not return unselected fields.
+void page!.embedding
+// @ts-expect-error A range read needs a row limit.
+await docs.getRange({ filter: { tenant: 'west' } })
+
 let { byTenant, titles } = docs.indexes
 let kind: 'vector' = byTenant.definition.kind
 await byTenant.create()

@@ -75,6 +75,21 @@ assert.deepEqual(
 	['Сбой питания', 'Power failure']
 )
 
+let page = await articles.getRange(
+	{
+		filter: { language: 'ru', articleId: { gt: 1n } },
+		fields: ['title'],
+		limit: 2,
+	},
+	signal
+)
+
+assert.deepEqual(
+	page.map((article) => article.articleId),
+	[2n, 3n]
+)
+console.log('Next articles in Russian', page)
+
 let { titleByLanguage, embeddingByLanguage } = articles.indexes
 
 await titleByLanguage.create(signal)
