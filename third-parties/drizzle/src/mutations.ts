@@ -11,6 +11,7 @@ import {
 	sql,
 } from 'drizzle-orm'
 import { YdbColumn, type YdbTable, getTableConfig } from './core.js'
+import { type ConflictTarget, type InsertValues, ignoreConflicts } from './conflicts.js'
 import { checkPredicate, checkTable, compile } from './dialect.js'
 import { type Operand, YdbSelect, bindQuery, withQueries } from './select.js'
 import {
@@ -66,7 +67,9 @@ type SourceQuery<T extends YdbTable, R> = Operand<R> &
 	Record<Exclude<keyof R, keyof T['_']['columns']>, never>
 
 export interface InsertBuilder<T extends YdbTable, M extends InsertMode> {
-	values(input: InsertRow<T, M> | readonly InsertRow<T, M>[]): Mutation<T>
+	values(
+		input: InsertRow<T, M> | readonly InsertRow<T, M>[]
+	): M extends 'insert' ? InsertMutation<T> : Mutation<T>
 	select<R extends SelectedRow<T, M>>(
 		input: SourceQuery<T, R> | ((qb: ReturnType<typeof withQueries>) => SourceQuery<T, R>)
 	): Mutation<T>
@@ -118,7 +121,7 @@ export class ReturningMutation<Row> extends QueryPromise<Row[]> {
 }
 
 export class Mutation<T extends YdbTable = YdbTable> extends QueryPromise<void> {
-	static override readonly [entityKind] = 'YdbMutation'
+	static override readonly [entityKind]: string = 'YdbMutation'
 	#session: Writer
 	#table: T
 	#query: SQL
@@ -128,6 +131,10 @@ export class Mutation<T extends YdbTable = YdbTable> extends QueryPromise<void> 
 		this.#session = session
 		this.#table = table
 		this.#query = query
+	}
+
+	protected withStatement(build: (table: T) => SQL) {
+		return new Mutation(this.#session, this.#table, build(this.#table))
 	}
 
 	returning(): ReturningMutation<T['$inferSelect']>
@@ -171,6 +178,31 @@ export class Mutation<T extends YdbTable = YdbTable> extends QueryPromise<void> 
 	}
 }
 
+export class InsertMutation<T extends YdbTable> extends Mutation<T> {
+	static override readonly [entityKind] = 'YdbInsertMutation'
+	#input: InsertValues
+	#ctes: readonly YdbCTE[]
+
+	constructor(
+		session: Writer,
+		table: T,
+		query: SQL,
+		input: InsertValues,
+		ctes: readonly YdbCTE[]
+	) {
+		super(session, table, bindQuery(query, ctes))
+		this.#ctes = ctes
+		this.#input = input
+	}
+
+	/** Skip existing primary keys. Conflicts on other unique indexes still fail. */
+	onConflictDoNothing(options: { target: ConflictTarget<T> }): Mutation<T> {
+		return this.withStatement((table) =>
+			bindQuery(ignoreConflicts(table, this.#input, options), this.#ctes)
+		)
+	}
+}
+
 function omitted(field: YdbColumn, mode: InsertMode | 'update', key: string) {
 	if (mode === 'update') return field.onUpdateFn
 	if (mode === 'insert') {
@@ -204,6 +236,7 @@ function collect(
 	let fields = Object.entries(schema)
 	let columns: YdbColumn[] = []
 	let cells: unknown[] = []
+	let generatedKey = false
 	let pending: Array<{ index: number; generate: () => unknown }> | undefined
 	for (let [index, row] of rows.entries()) {
 		if (!row || typeof row !== 'object' || Array.isArray(row)) {
@@ -222,6 +255,7 @@ function collect(
 				if (!own && key in row && Object.getPrototypeOf(row) !== Object.prototype)
 					throw new TypeError(`Use a plain object with "${key}" as an own property`)
 				if (!generate) continue
+				if (column.primary) generatedKey = true
 				pending ??= []
 				pending.push({ index: cells.length, generate })
 			}
@@ -258,15 +292,21 @@ function collect(
 			cells[index] = value
 		}
 	}
-	return { columns, cells }
+	return { columns, cells, generatedKey }
 }
 
 export function insert<T extends YdbTable, M extends InsertMode>(
 	session: Writer & Pick<Session, 'all'>,
 	table: T,
 	mode: M,
+	ctes?: readonly YdbCTE[]
+): InsertBuilder<T, M>
+export function insert<T extends YdbTable>(
+	session: Writer & Pick<Session, 'all'>,
+	table: T,
+	mode: InsertMode,
 	ctes: readonly YdbCTE[] = []
-): InsertBuilder<T, M> {
+): InsertBuilder<T, InsertMode> {
 	return {
 		select(input) {
 			checkTable(table)
@@ -297,14 +337,17 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 		},
 		values(input) {
 			let rows = Array.isArray(input) ? input : [input]
-			let { columns, cells } = collect(table, rows, mode)
+			let inputRows = collect(table, rows, mode)
+			let { columns, cells } = inputRows
 			if (!columns.length) {
 				// YQL does not implement DEFAULT VALUES. Each empty struct supplies one input row.
 				let inputs = sql.raw('AsStruct()' + ', AsStruct()'.repeat(rows.length - 1))
-				return new Mutation(
+				return new InsertMutation(
 					session,
 					table,
-					bindQuery(sql`INSERT INTO ${table} SELECT * FROM AS_TABLE([${inputs}])`, ctes)
+					sql`INSERT INTO ${table} SELECT * FROM AS_TABLE([${inputs}])`,
+					inputRows,
+					ctes
 				)
 			}
 			let names = sql.join(
@@ -312,11 +355,10 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 				sql`, `
 			)
 			let values = new ValueRows(cells, columns)
-			return new Mutation(
-				session,
-				table,
-				bindQuery(sql`${commands[mode]} ${table} (${names}) VALUES ${values}`, ctes)
-			)
+			let statement = sql`${commands[mode]} ${table} (${names}) VALUES ${values}`
+			return mode === 'insert'
+				? new InsertMutation(session, table, statement, inputRows, ctes)
+				: new Mutation(session, table, bindQuery(statement, ctes))
 		},
 	}
 }
