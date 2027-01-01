@@ -7,7 +7,8 @@ import {
 } from '@ydbjs/query/interop'
 import { type SQL, type TablesRelationalConfig, TransactionRollbackError } from 'drizzle-orm'
 import { $with, type YdbCTE, type YdbSelection, bindQuery, select, withQueries } from './select.js'
-import type { YdbTable } from './core.js'
+import type { YdbIndexView, YdbTable } from './core.js'
+import { YdbCount } from './count.js'
 import { insert, remove, update } from './mutations.js'
 import { type YdbRelationalQueries, relationalQueries } from './relations.js'
 import pkg from '../package.json' with { type: 'json' }
@@ -18,7 +19,14 @@ export type {
 	YdbRelationalQuery,
 	YdbRelationalQueryBuilder,
 } from './relations.js'
-export type { InsertBuilder, Mutation, ReturningMutation, UpdateSet } from './mutations.js'
+export type { YdbCount } from './count.js'
+export type {
+	InsertBuilder,
+	InsertMutation,
+	Mutation,
+	ReturningMutation,
+	UpdateSet,
+} from './mutations.js'
 export type { Derived as YdbDerived, YdbSubquery } from './sources.js'
 export type { WithBuilder, YdbCTE, YdbSelect, YdbSelectBuilder, YdbSelection } from './select.js'
 export type { ExecuteOptions } from './session.js'
@@ -42,14 +50,41 @@ class Statements<R extends TablesRelationalConfig> {
 		return this.#session.execute(bindQuery(query), options)
 	}
 
+	/** Await a row count or select it as an uncorrelated scalar. For per-key counts use GROUP BY. */
+	$count(table: YdbTable | YdbIndexView, filters?: SQL) {
+		return new YdbCount(this.#session, table, filters)
+	}
+
 	readonly $with = $with
 
 	with(...ctes: YdbCTE[]) {
-		return withQueries(this.#session, ctes)
+		let session = this.#session
+		return {
+			...withQueries(session, ctes),
+			insert<T extends YdbTable>(table: T) {
+				return insert(session, table, 'insert', ctes)
+			},
+			upsert<T extends YdbTable>(table: T) {
+				return insert(session, table, 'upsert', ctes)
+			},
+			replace<T extends YdbTable>(table: T) {
+				return insert(session, table, 'replace', ctes)
+			},
+			update<T extends YdbTable>(table: T) {
+				return update(session, table, ctes)
+			},
+			delete<T extends YdbTable>(table: T) {
+				return remove(session, table, ctes)
+			},
+		}
 	}
 
 	select<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {
 		return select(this.#session, fields)
+	}
+
+	selectDistinct<Fields extends YdbSelection | undefined = undefined>(fields?: Fields) {
+		return select(this.#session, fields, [], true)
 	}
 
 	insert<T extends YdbTable>(table: T) {
