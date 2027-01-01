@@ -1,0 +1,112 @@
+{
+	"name": "Product stock lookup with YDB",
+	"active": false,
+	"nodes": [
+		{
+			"id": "manual",
+			"name": "Load the example catalog",
+			"type": "n8n-nodes-base.manualTrigger",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {}
+		},
+		{
+			"id": "create",
+			"name": "Create sample table",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [230, 0],
+			"parameters": {
+				"operation": "executeQuery",
+				"query": "CREATE TABLE IF NOT EXISTS n8n_sample_products (id Uint64 NOT NULL, title Utf8, stock Uint32, PRIMARY KEY (id))"
+			}
+		},
+		{
+			"id": "load",
+			"name": "Set stock",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [460, 0],
+			"parameters": {
+				"operation": "upsert",
+				"table": "n8n_sample_products",
+				"data": "{\"id\":\"9007199254740993\",\"title\":\"Studio headphones\",\"stock\":7}"
+			}
+		},
+		{
+			"id": "inspect",
+			"name": "Read stock",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbDatabase",
+			"typeVersion": 1,
+			"position": [690, 0],
+			"parameters": {
+				"operation": "select",
+				"table": "n8n_sample_products",
+				"filters": "{\"id\":\"9007199254740993\"}",
+				"maxRows": 1
+			}
+		},
+		{
+			"id": "chat",
+			"name": "Chat Trigger",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.3,
+			"position": [0, 300],
+			"parameters": { "options": {} }
+		},
+		{
+			"id": "agent",
+			"name": "Catalog Assistant",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 3,
+			"position": [260, 300],
+			"parameters": {
+				"options": {
+					"systemMessage": "Ask for the product ID if missing. Always use the stock lookup tool to get the current stock. Copy the full product ID exactly. If no rows are returned, say the product was not found."
+				}
+			}
+		},
+		{
+			"id": "model",
+			"name": "Chat model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.2,
+			"position": [200, 520],
+			"parameters": {
+				"model": { "__rl": true, "mode": "id", "value": "gpt-4o-mini" },
+				"options": {}
+			}
+		},
+		{
+			"id": "lookup",
+			"name": "Lookup stock",
+			"type": "@ydbjs/n8n-nodes-ydb.ydbQueryTool",
+			"typeVersion": 1,
+			"position": [460, 520],
+			"parameters": {
+				"toolDescription": "Find a product and its stock by exact numeric product ID.",
+				"query": "DECLARE $id AS Uint64; SELECT id, title, stock FROM n8n_sample_products WHERE id = $id LIMIT 1",
+				"parameterTypes": "{\"id\":\"Uint64\"}",
+				"parameters": "={{ { id: $fromAI('id', 'Exact product ID as decimal digits', 'string') } }}",
+				"maxRows": 1
+			}
+		}
+	],
+	"connections": {
+		"Load the example catalog": {
+			"main": [[{ "node": "Create sample table", "type": "main", "index": 0 }]]
+		},
+		"Create sample table": { "main": [[{ "node": "Set stock", "type": "main", "index": 0 }]] },
+		"Set stock": { "main": [[{ "node": "Read stock", "type": "main", "index": 0 }]] },
+		"Chat Trigger": { "main": [[{ "node": "Catalog Assistant", "type": "main", "index": 0 }]] },
+		"Chat model": {
+			"ai_languageModel": [
+				[{ "node": "Catalog Assistant", "type": "ai_languageModel", "index": 0 }]
+			]
+		},
+		"Lookup stock": {
+			"ai_tool": [[{ "node": "Catalog Assistant", "type": "ai_tool", "index": 0 }]]
+		}
+	},
+	"settings": { "executionOrder": "v1" }
+}
