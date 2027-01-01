@@ -170,10 +170,18 @@ export type Hit<K, F, S> = {
 
 export type ScoredHit<K, F, S> = Hit<K, F, S> & { score: number }
 
+export type Mmr = {
+	/** Size of the candidate pool before diversification, from limit to 256. */
+	fetchK: number
+	/** Weight of query similarity relative to diversity. Defaults to 0.5. */
+	lambda?: number
+}
+
 export type Knn<K, F, S> = {
 	[P in Names<F, VectorField>]: {
 		field: P
 		vector: Input<F[P]>
+		mmr?: Mmr
 		filter?: Filter<F & { id: K }>
 	} & Metric &
 		Options<S>
@@ -189,6 +197,7 @@ type Texts<I> = Names<I, { kind: 'fulltext' }>
 type VectorQuery<F, I extends Indexes, N extends keyof I> = {
 	vector: Input<F[I[N]['field'] & keyof F]>
 	searchTopSize?: number
+	mmr?: Mmr
 }
 
 export type Ann<F, I extends Indexes, S> = {

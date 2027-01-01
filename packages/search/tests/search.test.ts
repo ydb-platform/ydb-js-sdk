@@ -275,6 +275,89 @@ test('exact search filters before limiting and projects only selected fields', a
 	expect(hits[1]!.score).toBeCloseTo(Math.sqrt(18))
 })
 
+test('MMR selects within the filtered pool and returns only projected fields in selection order', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	await using docs = new SearchCollection(sql, { table, id: new Uint64Type(), fields })
+	await docs.create(signal)
+
+	let vectors = [
+		[1, 0, 0],
+		[1, 0, 0],
+		[0, 1, 0],
+		[-1, 0, 0],
+		[-1, 0, 0],
+	]
+	let records = vectors.map((embedding, i) => ({
+		id: BigInt(i + 1),
+		title: 'title' + i,
+		language: i === 3 ? 'fr' : 'en',
+		year: 2020,
+		embedding,
+	}))
+	await docs.upsert(records, signal)
+
+	let options = {
+		field: 'embedding',
+		vector: [1, 0, 0],
+		distance: 'euclidean',
+		fields: ['title'],
+		filter: { language: 'en' },
+		limit: 3,
+		mmr: { fetchK: 4, lambda: 0 },
+	} as const
+
+	let diverse = await docs.knn(options, signal)
+	expect(diverse.map((hit) => hit.id)).toEqual([1n, 5n, 3n])
+	expect(diverse[1]).toEqual({ id: 5n, score: 2, fields: { title: 'title4' } })
+
+	let closest = await docs.knn({ ...options, fields: [], mmr: { fetchK: 4, lambda: 1 } }, signal)
+	expect(closest.map((hit) => hit.id)).toEqual([1n, 2n, 3n])
+	expect(closest[0]?.fields).toEqual({})
+
+	let few = await docs.knn(
+		{ ...options, fields: ['embedding'], filter: { language: 'fr' } },
+		signal
+	)
+	expect(few).toHaveLength(1)
+	expect(few[0]?.fields.embedding).toEqual(Float32Array.of(-1, 0, 0))
+	expect(await docs.knn({ ...options, filter: { language: 'de' } }, signal)).toEqual([])
+})
+
+test('MMR keeps ANN prefix, native scores and the cancellation budget', async ({
+	db: { sql, table },
+	signal,
+}) => {
+	await using docs = new SearchCollection(sql, {
+		table,
+		id: new Uint64Type(),
+		fields,
+		indexes: { semantic },
+	})
+	await docs.create(signal)
+	await docs.upsert(articles, signal)
+	await docs.createIndex('semantic', signal)
+
+	let request = {
+		prefix: { language: 'ru' },
+		searchTopSize: 2,
+		vector: [1, 0, 0],
+		fields: ['title'],
+		limit: 2,
+		mmr: { fetchK: 3, lambda: 0.2 },
+	} as const
+
+	let hits = await docs.ann(request, signal)
+	expect(hits[0]?.id).toBe(2n)
+	expect(hits[0]?.score).toBeCloseTo(0.8)
+	expect(hits[1]?.id).toBe(1n)
+	expect(hits[1]?.fields).toEqual({ title: 'storage' })
+	await expect(docs.ann(request, AbortSignal.abort())).rejects.toMatchObject({
+		name: 'AbortError',
+	})
+})
+
 test('ANN searches the bound prefix and validation catches changed dimensions', async ({
 	db: { sql, table },
 	signal,
@@ -563,6 +646,19 @@ test.runIf(main)(
 			signal
 		)
 		expect(weighted[0]?.id).toBe(2n)
+
+		let diverse = await collection.hybrid(
+			{
+				...request,
+				candidateFilter: { year: { gte: 2020 } },
+				mmr: { fetchK: 2, lambda: 0.3 },
+			},
+			signal
+		)
+		expect(diverse).toEqual([
+			{ id: 2n, fields: { title: 'queries' } },
+			{ id: 1n, fields: { title: 'storage' } },
+		])
 
 		// Document 3 satisfies the year predicate but was outside both one-document pools.
 		expect(

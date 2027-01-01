@@ -290,3 +290,44 @@ Search returns up to `limit` hits (1–4,096) in best-first order, with `id` and
 The default projection omits vectors. Pass `fields: []` for IDs and available scores only. For conditional projections use `fields: includeVector ? ['embedding'] as const : undefined` and check `'embedding' in hit.fields` before reading the vector.
 Select only the fields you need because the result is materialized in memory.
 `get(ids)` returns full records in input order, omitting duplicates and missing IDs. Both `get` and `delete` accept up to 4,096 IDs.
+
+## Diversify or rerank a short list
+
+Use `mmr` with `knn`, `ann` or `hybrid` to select diverse results in YDB. Set `limit <= mmr.fetchK <= 256`.
+The original search determines the candidate pool. Hybrid search fuses both branches first and applies any `candidateFilter` before selecting up to `fetchK` candidates. Its default budget per branch is 10 × `fetchK`.
+MMR picks the highest query cosine first, then balances query cosine against the largest cosine with a previous selection. Use nonzero vectors. The default `lambda` is 0.5. Set it to 0 for diversity after the first result or 1 for pure query cosine. Ties within the pool favor the smaller primary key.
+One snapshot query returns the selected fields in MMR order. Candidate vectors stay in YDB unless explicitly projected. Vector hits retain their original score. Hybrid hits have no score.
+The [standalone YQL example](../../examples/search/mmr.yql) shows the same selection on a fixed pool.
+
+```ts
+import { rerank } from '@ydbjs/search'
+
+let diverse = await docs.knn(
+  {
+    field: 'embedding',
+    similarity: 'cosine',
+    vector,
+    fields: ['title'],
+    limit: 12,
+    mmr: { fetchK: 40, lambda: 0.6 },
+  },
+  signal
+)
+
+let results = await rerank(
+  diverse,
+  {
+    query: 'restore backup',
+    getText: (hit) => hit.fields.title,
+    score: scoreTexts,
+    limit: 5,
+  },
+  signal
+)
+```
+
+Use `rerank` to score up to 256 materialized hits with an application function outside the database session. Apply access restrictions before passing passages to any external scorer.
+Supply `scoreTexts(query, texts, signal)` as an async function returning one finite number per input text in order. Higher values rank first, with ties preserving input order. For an empty list the scorer is skipped. Provider failures propagate. Cancellation stops waiting and the scorer must honor the signal to stop its own work.
+Each result contains `{ hit, rerankScore }`. Hybrid hits still have no native numeric score. To rerank BM25 or hybrid hits directly, skip MMR and select only the text fields you need. With `DocumentStore`, use `getText: (hit) => hit.text`.
+
+The [ranking example](../../examples/search/src/ranking.ts) uses a local term scorer and a temporary YDB table.

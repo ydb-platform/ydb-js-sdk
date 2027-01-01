@@ -1,0 +1,44 @@
+-- Run as a single YDB YQL query. Smaller primary keys break ties within the pool.
+-- Use finite, nonzero vectors of equal dimension and lambda in [0, 1].
+$query = Knn::ToBinaryStringFloat([1.0f, 0.0f]);
+$lambda = 0.3;
+$k = 3ul;
+
+$pool = [
+    AsStruct("backup"u AS id, Knn::ToBinaryStringFloat([1.0f, 0.0f]) AS v),
+    AsStruct("copy"u AS id, Knn::ToBinaryStringFloat([1.0f, 0.1f]) AS v),
+    AsStruct("archive"u AS id, Knn::ToBinaryStringFloat([0.6f, 0.8f]) AS v),
+    AsStruct("recovery"u AS id, Knn::ToBinaryStringFloat([0.0f, 1.0f]) AS v)
+];
+
+$initial = ListMap($pool, ($hit) -> {
+    $relevance = Unwrap(Knn::CosineSimilarity($query, $hit.v));
+    RETURN AsStruct($hit AS hit, $relevance AS relevance, -2.0 AS overlap);
+});
+
+$step = ($round, $remaining) -> {
+    $score = ($x) -> (IF(
+        $round == 0,
+        $x.relevance,
+        $lambda * $x.relevance - (1.0 - $lambda) * $x.overlap
+    ));
+
+    $better = ($x, $best) -> {
+        $beats = $score($x) > $score($best) OR ($score($x) == $score($best) AND $x.hit.id < $best.hit.id);
+        RETURN IF($beats, $x, $best);
+    };
+    $winner = Unwrap(ListFold1($remaining, ($x) -> ($x), $better));
+
+    $rest = ListFilter($remaining, ($x) -> ($x.hit.id != $winner.hit.id));
+    $updated = ListMap($rest, ($x) -> {
+        $cos = Unwrap(Knn::CosineSimilarity($x.hit.v, $winner.hit.v));
+        RETURN ReplaceMember($x, "overlap", MaxOf($x.overlap, $cos));
+    });
+
+    RETURN (AsStruct($round AS pos, $winner.hit.id AS id), ListCollect($updated));
+};
+$start = ListCollect($initial);
+$rounds = ListFromRange(0ul, MinOf($k, ListLength($start)));
+$chosen = ListFoldMap($rounds, $start, $step);
+
+SELECT ListExtract($chosen, "id") AS selected;

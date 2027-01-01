@@ -2,11 +2,12 @@ import { Double, Uint64, Utf8 } from '@ydbjs/value/primitive'
 import { Float32Vector } from '@ydbjs/value/vector'
 
 import { Parameters, filter, prefix } from './filter.js'
+import { diversify } from './mmr.js'
 import { type Schema, metric, options, positive, quote } from './schema.js'
-import type { Branches, Fusion, Index, Metric } from './types.js'
+import type { Branches, Fusion, Index, Metric, Mmr } from './types.js'
 import { vector as encodeVector, maxCosineSquaredNorm, minCosineSquaredNorm } from './values.js'
 
-type Common = { limit: number; fields?: readonly string[] | undefined }
+type Common = { limit: number; mmr?: Mmr; fields?: readonly string[] | undefined }
 type Text = { index?: string; text: string }
 type Ann = { index?: string; vector: unknown; searchTopSize?: number }
 type Exact = { field: string; vector: unknown; filter?: unknown } & Metric
@@ -52,7 +53,8 @@ function vectorScore(
 	params: Parameters,
 	field: string,
 	input: unknown,
-	settings: Metric
+	settings: Metric,
+	diverse: boolean
 ) {
 	let spec = schema.vectors.get(field)
 
@@ -61,9 +63,9 @@ function vectorScore(
 	}
 
 	let { fn, name, order } = metric(settings)
-	let target = params.add(encodeVector(spec, input, name === 'cosine'))
+	let target = params.add(encodeVector(spec, input, diverse || name === 'cosine'))
 
-	return { expression: `Knn::${fn}(${quote(field)}, ${target})`, order }
+	return { expression: `Knn::${fn}(${schema.column(field)}, ${target})`, order, target, field }
 }
 
 function textScore(field: string, input: string, params: Parameters) {
@@ -86,37 +88,68 @@ type Plan = {
 	conditions: string[]
 	view?: string
 	pragma?: string
+	vector?: { field: string; target: string }
 }
 
 function select(schema: Schema, params: Parameters, request: Common, plan: Plan) {
 	let fields = request.fields === undefined ? schema.defaults : request.fields
 	let names = schema.projection(fields)
 
-	let columns = ['`id`']
+	let from = quote(schema.table) + (plan.view ? ' VIEW ' + quote(plan.view) : '')
+	let where = plan.conditions.length ? ' WHERE ' + plan.conditions.join(' AND ') : ''
+	let limit = params.add(new Uint64(BigInt(positive(request.limit, 'limit', 4096))))
+	let source = `FROM ${from}${where} ORDER BY ${plan.order}`
+
+	if (request.mmr !== undefined && plan.vector) {
+		let sql = diversify(schema, params, {
+			source,
+			names,
+			vector: plan.vector,
+			score: plan.score,
+			limit,
+			count: request.limit,
+			mmr: request.mmr,
+		})
+
+		return {
+			sql: (plan.pragma ?? '') + sql,
+			names,
+			parameters: params.values,
+			scored: plan.score !== undefined,
+		}
+	}
+
+	let columns = [schema.column('id')]
 
 	if (plan.score) {
 		columns.push(plan.score + ' AS ' + schema.scoreAlias)
 	}
 
 	for (let name of names) {
-		columns.push(quote(name))
+		columns.push(schema.column(name))
 	}
 
-	let from = quote(schema.table) + (plan.view ? ' VIEW ' + quote(plan.view) : '')
-	let where = plan.conditions.length ? ' WHERE ' + plan.conditions.join(' AND ') : ''
-	let limit = params.add(new Uint64(BigInt(positive(request.limit, 'limit', 4096))))
-
-	let sql = `${plan.pragma ?? ''}SELECT ${columns.join(', ')} FROM ${from}${where}
- ORDER BY ${plan.order} LIMIT ${limit}`
+	let sql = `${plan.pragma ?? ''}SELECT ${columns.join(', ')} ${source} LIMIT ${limit}`
 
 	return { sql, names, parameters: params.values, scored: plan.score !== undefined }
 }
 
 export function knn(schema: Schema, request: Common & Exact) {
-	options(request, [...common, 'vector', 'field', 'distance', 'similarity', 'filter'], 'knn')
+	options(
+		request,
+		[...common, 'mmr', 'vector', 'field', 'distance', 'similarity', 'filter'],
+		'knn'
+	)
 
 	let params = new Parameters()
-	let { expression, order } = vectorScore(schema, params, request.field, request.vector, request)
+	let vector = vectorScore(
+		schema,
+		params,
+		request.field,
+		request.vector,
+		request,
+		request.mmr !== undefined
+	)
 	let conditions = request.filter === undefined ? [] : [filter(schema, params, request.filter)]
 
 	// Cosine similarity in YDB is 1 for a zero norm, including rows written by other clients.
@@ -131,14 +164,15 @@ export function knn(schema: Schema, request: Common & Exact) {
 	}
 
 	return select(schema, params, request, {
-		score: expression,
-		order: expression + ' ' + order,
+		vector,
+		score: vector.expression,
+		order: vector.expression + ' ' + vector.order,
 		conditions,
 	})
 }
 
 export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }) {
-	options(request, [...common, 'vector', 'index', 'searchTopSize', 'prefix'], 'ann')
+	options(request, [...common, 'mmr', 'vector', 'index', 'searchTopSize', 'prefix'], 'ann')
 
 	let name = resolve(schema, 'vector', request.index)
 	let index = schema.index(name)
@@ -149,12 +183,20 @@ export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }
 
 	let params = new Parameters()
 	let conditions = prefix(schema, params, index.prefix ?? [], request.prefix)
-	let { expression, order } = vectorScore(schema, params, index.field, request.vector, index)
+	let vector = vectorScore(
+		schema,
+		params,
+		index.field,
+		request.vector,
+		index,
+		request.mmr !== undefined
+	)
 
 	// The prefixed k-means rewrite needs the Knn expression itself as the sort key.
 	return select(schema, params, request, {
-		score: expression,
-		order: expression + ' ' + order,
+		vector,
+		score: vector.expression,
+		order: vector.expression + ' ' + vector.order,
 		conditions,
 		view: name,
 		pragma: pragma(request.searchTopSize),
@@ -279,6 +321,7 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 			'searchTopSize',
 			'prefix',
 			'candidateFilter',
+			'mmr',
 			'fusion',
 		],
 		'hybrid'
@@ -310,9 +353,19 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 	}
 
 	let relevance = textScore(text.field, request.text, params)
-	let { expression } = vectorScore(schema, params, semantic.field, request.vector, semantic)
+	let vector = vectorScore(
+		schema,
+		params,
+		semantic.field,
+		request.vector,
+		semantic,
+		request.mmr !== undefined
+	)
 
-	let count = positive(request.limit, 'limit', 4096) * 10
+	let count =
+		(request.mmr === undefined
+			? positive(request.limit, 'limit', 4096)
+			: positive(request.mmr?.fetchK, 'mmr.fetchK', 256)) * 10
 	let candidates =
 		request.candidates === undefined ? { text: count, vector: count } : request.candidates
 
@@ -321,12 +374,13 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 	let vectorCount = positive(candidates.vector, 'candidates.vector', 65536)
 
 	// YQL requires literal tuples. Explicit pools allow LIMIT to be a parameter.
-	let order = `HybridRank(${relevance}, ${expression}, "rrf" AS Mode,
+	let order = `HybridRank(${relevance}, ${vector.expression}, "rrf" AS Mode,
   ("${lexical}", "${vectorName}") AS Indexes,
   (${lexicalCount}, ${vectorCount}) AS Limits${weights(request.fusion)})`
 
 	return select(schema, params, request, {
 		order,
+		vector,
 		conditions,
 		pragma: pragma(request.searchTopSize),
 	})
