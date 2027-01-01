@@ -1,10 +1,11 @@
 import { Uint64 } from '@ydbjs/value/primitive'
-import { defineRelations, eq } from 'drizzle-orm'
+import { defineRelations, eq, sql } from 'drizzle-orm'
 import { expect, test } from 'vitest'
 
 import { text, timestamp, uint64, ydbTable } from './core.ts'
 import { compile } from './dialect.ts'
 import { relationalSQL } from './relations-query.ts'
+import { $with, select } from './select.ts'
 
 let users = ydbTable('users', { id: uint64().primaryKey(), name: text('full_name') })
 let posts = ydbTable('posts', { id: uint64().primaryKey(), authorId: uint64('author_id') })
@@ -79,4 +80,12 @@ test('temporal filter values require an explicit operator, including under logic
 	expect(() => read({ time })).toThrow(/eq:/u)
 	expect(() => read({ OR: [{ time: { NOT: time } }] })).toThrow(/eq:/u)
 	expect(compile(read({ time: { eq: time } }).sql).params).toHaveLength(1)
+})
+
+test('relational SQL cannot refer to an unbound CTE through a raw predicate', () => {
+	let named = $with('users').as(select({ all: async () => [] }).from(posts))
+	let where = { RAW: sql`${users.id} IN (SELECT id FROM ${named})` }
+	expect(() => relationalSQL(relations, relations.users, { where }, false)).toThrow(
+		/Missing with/u
+	)
 })
