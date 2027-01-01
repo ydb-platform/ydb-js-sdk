@@ -13,22 +13,31 @@ function names(columns: readonly YdbColumn[]) {
 
 function indexDefinition({ name, kind, columns, covering }: YdbIndex) {
 	let result = sql`INDEX ${sql.identifier(name)} GLOBAL `
-	if (typeof kind === 'object') result.append(sql`USING vector_kmeans_tree`)
-	else
+	let settings: string[] = []
+	if (typeof kind !== 'object') {
 		result.append(
 			kind === 'unique' ? sql`UNIQUE SYNC` : kind === 'async' ? sql`ASYNC` : sql`SYNC`
 		)
-	result.append(sql` ON (${names(columns)})`)
-	if (covering.length) result.append(sql` COVER (${names(covering)})`)
-	if (typeof kind === 'object') {
-		let { type, dimensions } = columns.at(-1)!.vector!
-		let metric = kind.distance ? 'distance=' + kind.distance : 'similarity=' + kind.similarity
+	} else if ('mode' in kind) {
 		result.append(
-			sql.raw(
-				` WITH (${metric}, vector_type="${type}", vector_dimension=${dimensions}, clusters=${kind.clusters}, levels=${kind.levels})`
-			)
+			kind.mode === 'plain' ? sql`USING fulltext_plain` : sql`USING fulltext_relevance`
+		)
+		settings.push('tokenizer=standard', 'use_filter_lowercase=' + kind.lowercase)
+		if (kind.stemming) settings.push('use_filter_snowball=true', 'language=' + kind.stemming)
+	} else {
+		result.append(sql`USING vector_kmeans_tree`)
+		let { type, dimensions } = columns.at(-1)!.vector!
+		settings.push(
+			kind.distance ? 'distance=' + kind.distance : 'similarity=' + kind.similarity,
+			`vector_type="${type}"`,
+			'vector_dimension=' + dimensions,
+			'clusters=' + kind.clusters,
+			'levels=' + kind.levels
 		)
 	}
+	result.append(sql` ON (${names(columns)})`)
+	if (covering.length) result.append(sql` COVER (${names(covering)})`)
+	if (settings.length) result.append(sql.raw(` WITH (${settings.join(', ')})`))
 	return result
 }
 
@@ -57,7 +66,7 @@ export function createTable(table: YdbTable, options: { indexes?: boolean } = {}
 	if (options.indexes !== false) {
 		for (let idx of indexes) {
 			// Inline vector indexes can have no searchable cluster tree even after successful writes.
-			if (typeof idx.kind === 'object')
+			if (typeof idx.kind === 'object' && 'clusters' in idx.kind)
 				throw new Error(
 					'Use createTable(table, { indexes: false }) and createIndex() for each index to build the vector search tree.'
 				)
