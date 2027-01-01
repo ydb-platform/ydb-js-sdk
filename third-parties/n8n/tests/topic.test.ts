@@ -232,7 +232,7 @@ test('cancelling an empty manual preview settles the n8n run without a message',
 	}
 })
 
-test('YDB Trigger rejects active Engine v2 workflows before opening a reader', async () => {
+test('YDB Topic Reader rejects active Engine v2 workflows before opening a reader', async () => {
 	let context = {
 		getMode: () => 'trigger',
 		getWorkflowSettings: () => ({ engineType: 'v2' }),
