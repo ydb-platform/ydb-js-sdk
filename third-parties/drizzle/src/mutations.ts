@@ -12,7 +12,7 @@ import {
 import { YdbColumn, type YdbTable } from './core.js'
 import { checkPredicate, checkTable, compile } from './dialect.js'
 import { type Operand, YdbSelect, bindQuery, withQueries } from './select.js'
-import { decoder, sameStorage } from './sources.js'
+import { type YdbCTE, decoder, sameStorage } from './sources.js'
 import type { ExecuteOptions, Session } from './session.js'
 
 type Writer = Pick<Session, 'run' | 'execute'>
@@ -251,13 +251,14 @@ function collect(
 export function insert<T extends YdbTable, M extends InsertMode>(
 	session: Writer & Pick<Session, 'all'>,
 	table: T,
-	mode: M
+	mode: M,
+	ctes: readonly YdbCTE[] = []
 ): InsertBuilder<T, M> {
 	return {
 		select(input) {
 			checkTable(table)
 			let source = typeof input === 'function' ? input(withQueries(session, [])) : input
-			let { query, projected, requires, ctes } = YdbSelect.writeSource(source)
+			let { query, projected, requires, ctes: local } = YdbSelect.writeSource(source)
 			let schema = getTableColumns(table)
 			let keys = new Set<string>()
 			let fields = projected.map(({ key, name, field }) => {
@@ -279,7 +280,7 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 					throw new Error(`Select an explicit value for client-generated column "${key}"`)
 			}
 			let write = sql`${commands[mode]} ${table} SELECT ${sql.join(fields, sql`, `)} FROM (${query}) AS src`
-			return new Mutation(session, table, bindQuery(write, ctes, requires))
+			return new Mutation(session, table, bindQuery(write, [...ctes, ...local], requires))
 		},
 		values(input) {
 			let rows = Array.isArray(input) ? input : [input]
@@ -290,7 +291,7 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 				return new Mutation(
 					session,
 					table,
-					sql`INSERT INTO ${table} SELECT * FROM AS_TABLE([${inputs}])`
+					bindQuery(sql`INSERT INTO ${table} SELECT * FROM AS_TABLE([${inputs}])`, ctes)
 				)
 			}
 			let names = sql.join(
@@ -301,13 +302,18 @@ export function insert<T extends YdbTable, M extends InsertMode>(
 			return new Mutation(
 				session,
 				table,
-				sql`${commands[mode]} ${table} (${names}) VALUES ${values}`
+				bindQuery(sql`${commands[mode]} ${table} (${names}) VALUES ${values}`, ctes)
 			)
 		},
 	}
 }
 
-function filtered<T extends YdbTable>(session: Writer, table: T, query: SQL) {
+function filtered<T extends YdbTable>(
+	session: Writer,
+	table: T,
+	query: SQL,
+	ctes: readonly YdbCTE[]
+) {
 	return {
 		// Awaiting a builder without a predicate must not silently succeed.
 		then(): never {
@@ -317,12 +323,16 @@ function filtered<T extends YdbTable>(session: Writer, table: T, query: SQL) {
 			if (!(condition instanceof SQL))
 				throw new TypeError('Expected a SQL condition in where()')
 			checkPredicate(condition)
-			return new Mutation(session, table, sql`${query} WHERE ${condition}`)
+			return new Mutation(session, table, bindQuery(sql`${query} WHERE ${condition}`, ctes))
 		},
 	}
 }
 
-export function update<T extends YdbTable>(session: Writer, table: T) {
+export function update<T extends YdbTable>(
+	session: Writer,
+	table: T,
+	ctes: readonly YdbCTE[] = []
+) {
 	return {
 		set(values: UpdateSet<T>) {
 			let { columns, cells } = collect(table, [values], 'update')
@@ -334,13 +344,18 @@ export function update<T extends YdbTable>(session: Writer, table: T) {
 			return filtered(
 				session,
 				table,
-				sql`UPDATE ${table} SET ${sql.join(assignments, sql`, `)}`
+				sql`UPDATE ${table} SET ${sql.join(assignments, sql`, `)}`,
+				ctes
 			)
 		},
 	}
 }
 
-export function remove<T extends YdbTable>(session: Writer, table: T) {
+export function remove<T extends YdbTable>(
+	session: Writer,
+	table: T,
+	ctes: readonly YdbCTE[] = []
+) {
 	checkTable(table)
-	return filtered(session, table, sql`DELETE FROM ${table}`)
+	return filtered(session, table, sql`DELETE FROM ${table}`, ctes)
 }

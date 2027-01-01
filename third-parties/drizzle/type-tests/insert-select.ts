@@ -30,3 +30,14 @@ db.insert(dst).select('SELECT * FROM src')
 let generated = ydbTable('a', { id: int32().primaryKey(), label: text().$defaultFn(() => 'x') })
 // @ts-expect-error The function cannot generate values inside the database.
 db.insert(generated).select(db.select({ id: src.id }).from(src))
+
+let cte = db.$with('input').as(q)
+let written = db
+	.with(cte)
+	.insert(dst)
+	.select((qb) => qb.select().from(cte))
+	.returning()
+expectTypeOf<Awaited<typeof written>>().toEqualTypeOf<(typeof dst.$inferSelect)[]>()
+db.with(cte).upsert(dst).select(db.select().from(cte))
+// @ts-expect-error REPLACE still needs every field when a CTE supplies rows.
+db.with(cte).replace(dst).select(q)
