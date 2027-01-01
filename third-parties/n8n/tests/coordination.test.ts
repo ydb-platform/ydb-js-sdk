@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { linkSignals } from '@ydbjs/abortable'
 import { CoordinationClient } from '@ydbjs/coordination'
 import { Driver } from '@ydbjs/core'
 import type { IDataObject, IExecuteFunctions } from 'n8n-workflow'
@@ -110,9 +111,10 @@ test('YDB Coordination uses one preconfigured semaphore slot and cancels a queue
 			async () => {
 				expect((await slots.describe({}, signal)).count).toBe(1n)
 				let ac = new AbortController()
+				using caller = linkSignals(ac.signal, signal)
 				let cancelled = run(
 					path,
-					AbortSignal.any([ac.signal, signal]),
+					caller.signal,
 					async () => {
 						throw new Error('Unexpected child')
 					},

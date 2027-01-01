@@ -7,7 +7,7 @@ import type {
 	INodeTypeDescription,
 } from 'n8n-workflow'
 
-import { connect, operationSignal, ydbMethods, ydbNode } from './connection.js'
+import { connect, linkOperation, ydbMethods, ydbNode } from './connection.js'
 
 async function acquire(
 	session: CoordinationSession,
@@ -133,13 +133,13 @@ export class YdbCoordination implements INodeType {
 			throw new Error('Group items by key before using YDB Coordination')
 		}
 
-		let startup = operationSignal(this)
-		using driver = await connect(this, startup)
+		using startup = linkOperation(this)
+		using driver = await connect(this, startup.signal)
 		// Aborting the session transport would leave a queued request alive until session expiry.
 		using session = new CoordinationSession(driver, { path })
 		using operation = linkSignals(session.signal, this.getExecutionCancelSignal())
 		try {
-			await session.waitReady(startup)
+			await session.waitReady(startup.signal)
 			let lease = await acquire(session, key, resource === 'mutex', waitMs, operation.signal)
 			operation.signal.throwIfAborted()
 			if (!lease)
