@@ -16,6 +16,8 @@ export type {
 	Hit,
 	Index,
 	Metric,
+	Patch,
+	Group,
 	RecordInput,
 	Row,
 	ScoredHit,
