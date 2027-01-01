@@ -3,6 +3,7 @@ import type {
 	BuildQueryResult,
 	BuildRelationalQueryResult,
 	DBQueryConfigColumns,
+	DBQueryConfigExtras,
 	DBQueryConfigOrderBy,
 	EmptyFilter,
 	GetTableViewFieldSelection,
@@ -21,6 +22,7 @@ type QueryOptions<
 	Fields extends GetTableViewFieldSelection<T['table']> = GetTableViewFieldSelection<T['table']>,
 > = {
 	columns?: DBQueryConfigColumns<Fields>
+	extras?: DBQueryConfigExtras<T['table']>
 	where?: TableFilter<T['table']> | EmptyFilter
 	orderBy?: DBQueryConfigOrderBy<T['table'], Fields>
 	offset?: number

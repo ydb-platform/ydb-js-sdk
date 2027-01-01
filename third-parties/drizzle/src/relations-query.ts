@@ -4,9 +4,12 @@ import {
 	One,
 	SQL,
 	and,
+	getOriginalColumnFromAlias,
 	getTableColumns,
 	getTableName,
 	isNoop,
+	isSQLWrapper,
+	relationExtrasToSQL,
 	relationsFilterToSQL,
 	relationsOrderToSQL,
 	sql,
@@ -15,6 +18,7 @@ import type {
 	AnyRelation,
 	AnyTableFilter,
 	BuildRelationalQueryResult,
+	Extras,
 	OrderBy,
 	RelationsBuilderColumnBase,
 	TableRelationalConfig,
@@ -28,6 +32,7 @@ import { type YdbTable, checkTable } from './table.js'
 
 interface Options {
 	columns?: Record<string, boolean | undefined>
+	extras?: Extras
 	where?: AnyTableFilter | typeof EmptyFilter
 	orderBy?: OrderBy
 	with?: Record<string, Options | boolean | undefined>
@@ -44,7 +49,7 @@ function record(value: unknown, key: string): asserts value is Record<string, un
 function options(config: unknown, one: boolean) {
 	record(config, 'config')
 	for (let key of Object.keys(config)) {
-		if (!['where', 'columns', 'orderBy', 'with', 'limit', 'offset'].includes(key)) {
+		if (!['where', 'columns', 'extras', 'orderBy', 'with', 'limit', 'offset'].includes(key)) {
 			throw new Error(`Unsupported YDB relational query option "${key}"`)
 		}
 	}
@@ -58,6 +63,7 @@ function options(config: unknown, one: boolean) {
 		}
 	}
 	if (result.columns !== undefined) record(result.columns, 'columns')
+	if (result.extras !== undefined) record(result.extras, 'extras')
 	if (result.with !== undefined) record(result.with, 'with')
 	if (result.orderBy !== undefined && typeof result.orderBy !== 'function')
 		record(result.orderBy, 'orderBy')
@@ -106,6 +112,24 @@ function predicate(table: YdbTable, filter: Options['where']) {
 	let condition = new SQL(chunks)
 	checkPredicate(condition)
 	return condition
+}
+
+function extraFields(table: YdbTable, extras: Extras) {
+	let fields: Extras = Object.create(null)
+	for (let [key, input] of Object.entries(extras)) {
+		let field = typeof input === 'function' ? input(table, { sql }) : input
+		if (field === undefined) continue
+		if (!isSQLWrapper(field)) throw new TypeError(`Expected SQL in extras."${key}"`)
+		if (field instanceof YdbColumn) {
+			// Column.getSQL() loses the decoder and renders an alias as a bare identifier.
+			let column = field
+			while (column.isAlias) column = getOriginalColumnFromAlias(column)
+			fields[key] = sql`${column}`.mapWith(column)
+		} else {
+			fields[key] = field
+		}
+	}
+	return relationExtrasToSQL(table, fields)
 }
 
 function keyColumns(columns: RelationsBuilderColumnBase[]) {
@@ -237,8 +261,6 @@ export function relationalSQL(
 		let nested = children(schema, current, params.with)
 		let columns = getTableColumns(table)
 		let selected = selection(columns, params.columns)
-		if (!selected.length && !nested.length)
-			throw new Error(`No fields selected for "${current.name}"`)
 		let decoders: BuildRelationalQueryResult['selection'] = []
 		let output = selected.map((key) => {
 			let field = columns[key]!
@@ -246,6 +268,18 @@ export function relationalSQL(
 				decoders.push({ fieldType: 'Column', field, key })
 			return sql`${field} AS ${sql.identifier(key)}`
 		})
+
+		let extras = params.extras && extraFields(table, params.extras)
+		if (extras?.sql) {
+			for (let field of extras.selection) {
+				if (selected.includes(field.key) || nested.some((edge) => edge.key === field.key))
+					throw new Error(`Duplicate relational field "${current.name}.${field.key}"`)
+				decoders.push(field)
+			}
+			output.push(new SQL(extras.sql))
+		}
+		if (!output.length && !nested.length)
+			throw new Error(`No fields selected for "${current.name}"`)
 
 		let where = and(
 			predicate(table, params.where),
@@ -258,7 +292,8 @@ export function relationalSQL(
 				let name = field.name
 				if (
 					(selected.includes(name) && columns[name] !== field) ||
-					nested.some((edge) => edge.key === name)
+					nested.some((edge) => edge.key === name) ||
+					extras?.selection.some((extra) => extra.key === name)
 				)
 					throw new Error(`ORDER BY column "${name}" is shadowed by a relational field`)
 			})
@@ -279,7 +314,11 @@ export function relationalSQL(
 			)
 			source.append(sql` LEFT SEMI JOIN ${parent.rows} AS ${sql.identifier(alias)} ON ${on}`)
 			if (order || params.limit !== undefined || params.offset !== undefined) {
-				let needed = new Set([...keys, ...selected.map((key) => columns[key]!)])
+				// Extra SQL may depend on columns omitted from the public projection.
+				let projected = extras?.sql
+					? Object.values(columns)
+					: selected.map((key) => columns[key]!)
+				let needed = new Set([...keys, ...projected])
 				for (let edge of nested) {
 					for (let field of edge.source) needed.add(field)
 				}

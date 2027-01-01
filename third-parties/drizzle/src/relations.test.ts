@@ -41,7 +41,7 @@ test('unsupported relation options never turn into broader reads', () => {
 	expect(() => read({ with: { missing: true } })).toThrow(/missing/u)
 	expect(() => read({ columns: { missing: true } })).toThrow(/missing/u)
 	expect(() => read({ columns: {} })).toThrow(/No fields/u)
-	expect(() => read({ with: { posts: { extras: {} } } })).toThrow(/extras/u)
+	expect(() => read({ with: { posts: { extras: () => ({}) } } })).toThrow(/extras/u)
 	expect(() => read({ with: { posts: { limit: -1 } } })).toThrow(RangeError)
 	expect(() => read({ with: { posts: { orderBy: { missing: 'asc' } } } })).toThrow(/missing/u)
 	expect(() => read({ offset: 1 })).toThrow(/LIMIT/u)
@@ -80,6 +80,16 @@ test('temporal filter values require an explicit operator, including under logic
 	expect(() => read({ time })).toThrow(/eq:/u)
 	expect(() => read({ OR: [{ time: { NOT: time } }] })).toThrow(/eq:/u)
 	expect(compile(read({ time: { eq: time } }).sql).params).toHaveLength(1)
+})
+
+test('extras cannot hide selected fields or relations', () => {
+	let read = (config: unknown) => relationalSQL(relations, relations.users, config, false)
+	expect(() => read({ extras: { id: sql`1` } })).toThrow(/Duplicate relational field/u)
+	expect(() => read({ with: { posts: true }, extras: { posts: sql`1` } })).toThrow(
+		/Duplicate relational field/u
+	)
+	expect(() => read({ extras: { invalid: false } })).toThrow(/extras/u)
+	expect(() => read({ columns: {}, extras: { skipped: () => undefined } })).toThrow(/No fields/u)
 })
 
 test('relational SQL cannot refer to an unbound CTE through a raw predicate', () => {
