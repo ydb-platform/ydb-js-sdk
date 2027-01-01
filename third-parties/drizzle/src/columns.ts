@@ -362,15 +362,22 @@ export type JsonValue =
 	| readonly (JsonValue | null)[]
 	| { readonly [key: string]: JsonValue | null }
 
+function jsonText(input: unknown) {
+	// JSON.stringify silently turns non-finite numbers into null, even for NOT NULL columns.
+	if (typeof input === 'number' && !Number.isFinite(input))
+		throw new RangeError('Expected a finite JSON number')
+	return JSON.stringify(input)
+}
+
 export function json<T = JsonValue>(name?: string) {
-	return column('object json', 'Json', (v: T) => new value.Json(JSON.stringify(v)))(name)
+	return column('object json', 'Json', (v: T) => new value.Json(jsonText(v)))(name)
 }
 
 export function jsonDocument<T = JsonValue>(name?: string) {
 	return column(
 		'object json',
 		'JsonDocument',
-		(v: T) => new value.JsonDocument(JSON.stringify(v))
+		(v: T) => new value.JsonDocument(jsonText(v))
 	)(name)
 }
 
