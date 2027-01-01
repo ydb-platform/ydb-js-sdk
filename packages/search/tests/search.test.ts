@@ -1,4 +1,4 @@
-import { test as base, expect } from 'vitest'
+import { test as base, expect, vi } from 'vitest'
 
 import { abortable } from '@ydbjs/abortable'
 import { query } from '@ydbjs/query'
@@ -808,6 +808,52 @@ test.runIf(main)(
 		expect(await passages.count({ filter: { documentId: id } }, signal)).toBe(0n)
 		expect(await store.get('guide', signal)).toMatchObject({ chunks: ['unrelated'] })
 		expect(await store.get('guide#0#1', signal)).toMatchObject({ chunks: ['neighbor'] })
+	}
+)
+
+test.runIf(main)(
+	'document search checks the indexes for the requested mode before embedding',
+	async ({ db: { sql, table }, signal }) => {
+		let embedQuery = vi.fn(async () => [1, 0])
+		let embedding = {
+			model: 'fixture',
+			dimensions: 2,
+			embed: async () => [
+				[1, 0],
+				[0, 1],
+			],
+			embedQuery,
+		}
+		await using store = new DocumentStore(sql, { table, embedding })
+		await store.create(signal)
+		await store.add({ id: 'guide', chunks: ['backup', 'restore'] }, signal)
+
+		let request = { text: 'backup', limit: 1 }
+		await expect
+			.soft(store.search({ ...request, mode: 'ann' }, signal))
+			.rejects.toThrow(/semantic.*missing/)
+		await expect
+			.soft(store.search({ ...request, mode: 'hybrid' }, signal))
+			.rejects.toThrow(/semantic.*missing/)
+		expect.soft(embedQuery).not.toHaveBeenCalled()
+
+		await store.createVectorIndex(signal)
+		expect(await store.search({ ...request, mode: 'hybrid' }, signal)).toMatchObject([
+			{ id: 'guide' },
+		])
+
+		await sql`ALTER TABLE ${sql.identifier(table)} DROP INDEX lexical`.signal(signal)
+		await store.validate({ mode: 'ann' }, signal)
+		embedQuery.mockClear()
+
+		await expect
+			.soft(store.search({ ...request, mode: 'hybrid' }, signal))
+			.rejects.toThrow(/lexical.*missing/)
+		expect.soft(embedQuery).not.toHaveBeenCalled()
+		expect(await store.search({ ...request, mode: 'ann' }, signal)).toMatchObject([
+			{ id: 'guide' },
+		])
+		expect(embedQuery).toHaveBeenCalledTimes(1)
 	}
 )
 

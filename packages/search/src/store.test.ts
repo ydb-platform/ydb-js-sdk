@@ -2,6 +2,13 @@ import { create } from '@bufbuild/protobuf'
 import { expect, test, vi } from 'vitest'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
+import {
+	TableIndexDescription_Status as IndexStatus,
+	VectorIndexSettings_Metric as Metric,
+	TableIndexDescriptionSchema,
+	FulltextIndexSettings_Tokenizer as Tokenizer,
+	VectorIndexSettings_VectorType as VectorType,
+} from '@ydbjs/api/table'
 import { QueryClient, query } from '@ydbjs/query'
 import { Double, Json, type Primitive, Uint32, Uint64, Utf8 } from '@ydbjs/value/primitive'
 
@@ -37,6 +44,46 @@ let embedding = {
 			return [1, 0]
 		})
 	},
+}
+
+function documentIndexes(metric = Metric.SIMILARITY_COSINE) {
+	let semantic = create(TableIndexDescriptionSchema, {
+		name: 'semantic',
+		status: IndexStatus.READY,
+		indexColumns: ['embedding'],
+		type: {
+			case: 'globalVectorKmeansTreeIndex',
+			value: {
+				vectorSettings: {
+					settings: {
+						metric,
+						vectorType: VectorType.FLOAT,
+						vectorDimension: embedding.dimensions,
+					},
+				},
+			},
+		},
+	})
+	let lexical = create(TableIndexDescriptionSchema, {
+		name: 'lexical',
+		status: IndexStatus.READY,
+		indexColumns: ['text'],
+		type: {
+			case: 'globalFulltextRelevanceIndex',
+			value: {
+				fulltextSettings: {
+					columns: [
+						{
+							column: 'text',
+							analyzers: { tokenizer: Tokenizer.STANDARD, useFilterLowercase: true },
+						},
+					],
+				},
+			},
+		},
+	})
+
+	return [semantic, lexical] as const
 }
 
 test('invalid document input and unsupported modes fail before opening a session', async () => {
@@ -267,12 +314,16 @@ test('search preserves passage identity, exposes only native scores and never re
 		},
 	})
 
-	mockTables(server, undefined, primaryKey)
+	let tables = mockTables(server, undefined, primaryKey)
 	await using sql = query(server.driver)
 	await using store = new DocumentStore(sql, { table: 'docs', embedding })
 
 	await store.create(signal)
 	await store.createVectorIndex(signal)
+
+	let [table] = tables.values()
+	table!.indexes.push(...documentIndexes())
+	let describe = vi.spyOn(tables, 'get')
 
 	let passage = {
 		id: 'guide',
@@ -292,6 +343,81 @@ test('search preserves passage identity, exposes only native scores and never re
 	])
 
 	expect(await store.search({ ...request, mode: 'hybrid' }, signal)).toEqual([passage])
+	expect(describe).toHaveBeenCalledTimes(1)
+})
+
+test('a building index blocks the fallback encoder and can become ready on the next search', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([])
+		},
+	})
+	let tables = mockTables(server, undefined, primaryKey)
+	await using sql = query(server.driver)
+
+	let embed = vi.fn(embedding.embed)
+	await using store = new DocumentStore(sql, {
+		table: 'docs',
+		embedding: { ...embedding, embed },
+	})
+	await store.create(signal)
+
+	let [table] = tables.values()
+
+	// Readiness must be checked before interpreting the vector settings.
+	table!.indexes.push(
+		create(TableIndexDescriptionSchema, {
+			name: 'semantic',
+			status: IndexStatus.BUILDING,
+			indexColumns: ['embedding'],
+			type: { case: 'globalVectorKmeansTreeIndex', value: {} },
+		})
+	)
+	let describe = vi.spyOn(tables, 'get')
+	let request = { text: 'restore', mode: 'ann', limit: 1 } as const
+
+	await expect(store.search(request, signal)).rejects.toThrow(/semantic.*not ready/)
+	expect(embed).not.toHaveBeenCalled()
+	expect(describe).toHaveBeenCalledTimes(1)
+
+	table!.indexes = [documentIndexes()[0]]
+	await store.search(request, signal)
+	await store.search(request, signal)
+	expect(embed).toHaveBeenCalledTimes(2)
+	expect(describe).toHaveBeenCalledTimes(2)
+})
+
+test('a ready index with the wrong metric cannot trigger a query embedding', async ({ signal }) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield resultPart([])
+		},
+	})
+	let tables = mockTables(server, undefined, primaryKey)
+	await using sql = query(server.driver)
+
+	let embedQuery = vi.fn(async () => [1, 0])
+	await using store = new DocumentStore(sql, {
+		table: 'docs',
+		embedding: { ...embedding, embedQuery },
+	})
+	await store.create(signal)
+
+	let [table] = tables.values()
+	let [semantic] = documentIndexes(Metric.DISTANCE_EUCLIDEAN)
+	table!.indexes.push(semantic)
+	let request = { text: 'restore', limit: 1 }
+
+	await store.validate({ mode: 'knn' }, signal)
+	await expect(store.search({ ...request, mode: 'ann' }, signal)).rejects.toThrow(
+		/semantic.*similarity=cosine/
+	)
+	expect(embedQuery).not.toHaveBeenCalled()
+
+	await store.search({ ...request, mode: 'knn' }, signal)
+	expect(embedQuery).toHaveBeenCalledTimes(1)
 })
 
 test('asymmetric encoders distinguish a single passage from the same query text', async ({
@@ -303,7 +429,7 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 		},
 	})
 
-	mockTables(server, embedding.model, primaryKey)
+	let tables = mockTables(server, undefined, primaryKey)
 	await using sql = query(server.driver)
 	let writes: string[][] = []
 	let queries: string[] = []
@@ -325,6 +451,12 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 		},
 	})
 
+	await store.create(signal)
+
+	let [table] = tables.values()
+	table!.indexes.push(...documentIndexes())
+	let describe = vi.spyOn(tables, 'get')
+
 	let text = 'restore'
 	await store.add({ id: 'guide', text }, signal)
 	await store.search({ text, limit: 1 }, signal)
@@ -337,6 +469,7 @@ test('asymmetric encoders distinguish a single passage from the same query text'
 	await store.search({ mode: 'hybrid', text, limit: 1 }, signal)
 
 	expect(queries).toEqual([text, text, text])
+	expect(describe).toHaveBeenCalledTimes(1)
 	expect(writes).toEqual([[text]])
 })
 

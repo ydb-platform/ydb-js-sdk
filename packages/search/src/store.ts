@@ -59,6 +59,13 @@ export class DocumentConflictError extends Error {
 	}
 }
 
+let requiredIndexes = {
+	fulltext: ['lexical'],
+	knn: [],
+	ann: ['semantic'],
+	hybrid: ['lexical', 'semantic'],
+} as const
+
 let maxChunks = maxBatchRows
 let primaryKey = ['documentId', 'chunkIndex'] as const
 
@@ -113,6 +120,8 @@ function collection(client: QueryClient, table: string, model?: EmbeddingModel) 
 			semantic: { kind: 'vector', field: 'embedding', similarity: 'cosine' },
 		},
 	})
+
+	rows[kTableLayout].trackIndexes = true
 
 	return { rows, model }
 }
@@ -383,18 +392,14 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 				let { mode } = config
 
 				if (mode === 'fulltext') {
-					return this.#store.rows.validate({ indexes: ['lexical'] }, operation)
+					return this.#store.rows.validate(
+						{ indexes: requiredIndexes.fulltext },
+						operation
+					)
 				}
 
 				let { rows } = semanticStore(this.#store, mode)
-				if (mode === 'knn') {
-					return rows.validate({ indexes: [] }, operation)
-				}
-
-				return rows.validate(
-					{ indexes: mode === 'ann' ? ['semantic'] : ['lexical', 'semantic'] },
-					operation
-				)
+				return rows.validate({ indexes: requiredIndexes[mode] }, operation)
 			}
 		)
 	}
@@ -550,7 +555,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 	): Promise<DocumentHit[]> {
 		return this.#operations.run(signal, async (operation) => {
 			options(request, ['text', 'mode', 'limit'], 'document search')
-			let { text, mode = 'fulltext', limit } = request
+			let { text, mode = 'fulltext' as const, limit } = request
 
 			checkText(text, 'search text')
 			positive(limit, 'limit', 4096)
@@ -574,7 +579,7 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 
 			let { model, rows } = semanticStore(store, mode)
 
-			await rows.validateVectors(operation)
+			await rows[kTableLayout].checkSearch(operation, requiredIndexes[mode])
 
 			let vector = await embedQuery(model, text, operation)
 			let query = { vector, limit, fields }
