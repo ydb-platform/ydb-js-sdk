@@ -8,7 +8,13 @@ import {
 	DescribeTableResultSchema,
 	TableServiceDefinition,
 } from '@ydbjs/api/table'
-import { BytesType, type PrimitiveType, Uint32Type, Utf8Type } from '@ydbjs/value/primitive'
+import {
+	BytesType,
+	JsonType,
+	type PrimitiveType,
+	Uint32Type,
+	Utf8Type,
+} from '@ydbjs/value/primitive'
 
 import type { startClientServer } from '../../query/src/client.fixtures.ts'
 
@@ -20,6 +26,18 @@ export function mockTables(
 	keyType: PrimitiveType = new Utf8Type()
 ) {
 	let tables = new Map<string, DescribeTableResult>()
+	let passages = primaryKey.includes('documentId')
+	let fields = passages
+		? { version: new Utf8Type(), chunkCount: new Uint32Type(), text: new Utf8Type() }
+		: {
+				body: new Utf8Type(),
+				document: new Utf8Type(),
+				language: new Utf8Type(),
+				source: new Utf8Type(),
+				author: new Utf8Type(),
+				year: new Uint32Type(),
+			}
+
 	let existing = create(DescribeTableResultSchema, {
 		attributes:
 			model === undefined
@@ -35,7 +53,9 @@ export function mockTables(
 				name,
 				type: name === 'chunkIndex' ? new Uint32Type().encode() : keyType.encode(),
 			})),
-			{ name: 'embedding', type: new BytesType().encode() },
+			...Object.entries(fields).map(([name, type]) => ({ name, type: type.encode() })),
+			{ name: 'metadata', type: new JsonType().encode() },
+			...(!passages || model ? [{ name: 'embedding', type: new BytesType().encode() }] : []),
 		],
 	})
 

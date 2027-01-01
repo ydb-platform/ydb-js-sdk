@@ -1,5 +1,5 @@
 import { create } from '@bufbuild/protobuf'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
 import { QueryClient, query } from '@ydbjs/query'
@@ -164,7 +164,9 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 		},
 	})
 
-	mockTables(server, embedding.model, primaryKey)
+	let tables = mockTables(server, embedding.model, primaryKey)
+	let descriptions = vi.spyOn(tables, 'get')
+
 	await using client = new QueryClient(server.driver)
 	await using store = new DocumentStore(client, {
 		table: 'docs',
@@ -190,6 +192,7 @@ test('embedding survives a transaction replay and is skipped for an unchanged ve
 	)
 
 	expect(calls).toBe(1)
+	expect(descriptions).toHaveBeenCalledTimes(1)
 	expect(server.commits).toHaveLength(1)
 })
 

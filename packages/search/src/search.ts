@@ -101,6 +101,7 @@ function pragma(size?: number) {
 }
 
 type Plan = {
+	predicateFields: Iterable<string>
 	score?: Fragment
 	order: Fragment
 	conditions: Fragment[]
@@ -162,6 +163,7 @@ function select(schema: Schema, request: Common, plan: Plan) {
 		names,
 		scored: plan.score !== undefined,
 		vectorField: plan.vector?.field,
+		predicateFields: plan.predicateFields,
 	}
 }
 
@@ -179,7 +181,13 @@ export function knn(schema: Schema, request: Common & Exact) {
 		request,
 		request.mmr !== undefined
 	)
-	let conditions = request.filter === undefined ? [] : [filter(schema, request.filter)]
+	let condition = request.filter
+	let predicateFields = new Set<string>()
+	let conditions: Fragment[] = []
+
+	if (condition !== undefined) {
+		conditions.push(filter(schema, condition, { fields: predicateFields }))
+	}
 
 	// Cosine similarity in YDB is 1 for a zero norm, including rows written by other clients.
 	if (request.distance === 'cosine' || request.similarity === 'cosine') {
@@ -193,6 +201,7 @@ export function knn(schema: Schema, request: Common & Exact) {
 	}
 
 	return select(schema, request, {
+		predicateFields,
 		vector,
 		score: vector.expression,
 		order: vector.sort,
@@ -210,11 +219,13 @@ export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }
 		throw new TypeError('ann requires a vector index')
 	}
 
-	let conditions = prefix(schema, index.prefix ?? [], request.prefix)
+	let predicateFields = index.prefix ?? []
+	let conditions = prefix(schema, predicateFields, request.prefix)
 	let vector = vectorScore(schema, index.field, request.vector, index, request.mmr !== undefined)
 
 	// The prefixed k-means rewrite needs the Knn expression itself as the sort key.
 	return select(schema, request, {
+		predicateFields,
 		vector,
 		score: vector.expression,
 		order: vector.sort,
@@ -224,8 +235,25 @@ export function ann(schema: Schema, request: Common & Ann & { prefix?: unknown }
 	})
 }
 
-function textFilter(schema: Schema, index: Index, input: unknown, mode: 'fulltext' | 'hybrid') {
-	return filter(schema, input, { excluded: [...(index.prefix ?? []), index.field], mode })
+function textConditions(
+	schema: Schema,
+	index: Index,
+	prefixValue: unknown,
+	mode: 'fulltext' | 'hybrid',
+	input: unknown,
+	score?: Fragment
+) {
+	let keys = index.prefix ?? []
+	let conditions = prefix(schema, keys, prefixValue)
+	let excluded = [...keys, index.field]
+	let predicateFields = new Set(excluded)
+
+	if (score) conditions.push(fragment`${score} > 0`)
+	if (input !== undefined) {
+		conditions.push(filter(schema, input, { excluded, mode, fields: predicateFields }))
+	}
+
+	return { conditions, predicateFields }
 }
 
 export function fulltext(
@@ -243,14 +271,17 @@ export function fulltext(
 	}
 
 	let score = fragment`FulltextScore(${schema.column(index.field)}, $query)`
-	let conditions = prefix(schema, index.prefix ?? [], request.prefix)
-	conditions.push(fragment`${score} > 0`)
-
-	if (request.filter !== undefined) {
-		conditions.push(textFilter(schema, index, request.filter, 'fulltext'))
-	}
+	let { conditions, predicateFields } = textConditions(
+		schema,
+		index,
+		request.prefix,
+		'fulltext',
+		request.filter,
+		score
+	)
 
 	return select(schema, request, {
+		predicateFields,
 		score,
 		text: searchText(request.text),
 		order: fragment`${schema.scoreAlias} DESC`,
@@ -366,12 +397,13 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 		throw new TypeError('Both hybrid indexes must have the same prefix fields')
 	}
 
-	let keys = text.prefix ?? []
-	let conditions = prefix(schema, keys, request.prefix)
-
-	if (request.candidateFilter !== undefined) {
-		conditions.push(textFilter(schema, text, request.candidateFilter, 'hybrid'))
-	}
+	let { conditions, predicateFields } = textConditions(
+		schema,
+		text,
+		request.prefix,
+		'hybrid',
+		request.candidateFilter
+	)
 
 	let relevance = fragment`FulltextScore(${schema.column(text.field)}, ${searchText(request.text)})`
 	let vector = vectorScore(
@@ -400,6 +432,7 @@ export function hybrid(schema: Schema, request: Common & Hybrid) {
 	let order = fragment`HybridRank(${relevance}, ${vector.expression}, ${settings})`
 
 	return select(schema, request, {
+		predicateFields,
 		order,
 		vector,
 		conditions,

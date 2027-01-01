@@ -1,7 +1,8 @@
 import { create } from '@bufbuild/protobuf'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { StatusIds_StatusCode as Status } from '@ydbjs/api/operation'
 import { ExecuteQueryResponsePartSchema } from '@ydbjs/api/query'
+import { DescribeTableResultSchema } from '@ydbjs/api/table'
 import { query } from '@ydbjs/query'
 import { Bool, BoolType, Uint64, Uint64Type, Utf8Type } from '@ydbjs/value/primitive'
 
@@ -249,6 +250,38 @@ test('replacement snapshots the batch and re-reads stale IDs on transaction repl
 	}
 })
 
+test('a retried group delete checks the physical filter type again before writing', async ({
+	signal,
+}) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			yield statusPart(Status.ABORTED)
+		},
+	})
+
+	let tables = mockTables(server, undefined, ['id'], new Uint64Type())
+	let changedTable = create(DescribeTableResultSchema, {
+		primaryKey: ['id'],
+		columns: [
+			{ name: 'id', type: new Uint64Type().encode() },
+			{ name: 'source', type: new Uint64Type().encode() },
+		],
+	})
+	let describe = vi
+		.spyOn(tables, 'get')
+		.mockReturnValueOnce(undefined)
+		.mockReturnValue(changedTable)
+
+	await using sql = query(server.driver)
+	await using docs = new SearchCollection(sql, definition)
+	let request = { filter: { source: 'docs' }, maxRows: 1 }
+
+	await expect(docs.deleteWhere(request, signal)).rejects.toThrow(/source.*Utf8.*UINT64/)
+	expect(describe).toHaveBeenCalledTimes(2)
+	expect(server.executions).toHaveLength(1)
+	expect(server.commits).toHaveLength(0)
+})
+
 test('count preserves Uint64 values and rejects truncated results', async ({ signal }) => {
 	let n = 2n ** 63n + 7n
 	let call = 0
@@ -260,6 +293,7 @@ test('count preserves Uint64 values and rejects truncated results', async ({ sig
 			yield result
 		},
 	})
+	mockTables(server, undefined, ['id'], new Uint64Type())
 
 	await using sql = query(server.driver)
 	await using docs = new SearchCollection(sql, definition)

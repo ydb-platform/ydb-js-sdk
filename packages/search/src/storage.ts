@@ -98,7 +98,11 @@ export function checkPrimaryKey(schema: Schema, table: DescribeTableResult) {
 		)
 	}
 
-	for (let name of schema.primaryKey) {
+	checkColumns(schema, table, schema.primaryKey)
+}
+
+export function checkColumns(schema: Schema, table: DescribeTableResult, names: Iterable<string>) {
+	for (let name of names) {
 		let physical = schema.columnName(name)
 		let column = table.columns.find((item) => item.name === physical)
 
@@ -205,27 +209,36 @@ export function checkVectors(
 	return verified
 }
 
-function nullableJson(schema: Schema, table: DescribeTableResult) {
-	let fields = schema.nullableJson
+type VectorLayout =
+	| boolean
+	| {
+			table: DescribeTableResult
+			checked: Map<string, boolean>
+	  }
 
-	// External tables can expose a required JSON field as Optional<Json> on the wire.
-	for (let [name, type] of schema.columns) {
-		if (!(type instanceof JsonType)) continue
+function inspect(schema: Schema, table: DescribeTableResult, vectors: VectorLayout) {
+	let columns = new Map(table.columns.map(({ name, type }) => [name, type]))
+	let nullableJson = schema.nullableJson
+	let mismatches: Map<string, WireType | undefined> | undefined
 
-		let physical = schema.columnName(name)
-		let column = table.columns.find((item) => item.name === physical)
-		if (column?.type?.type.case === 'optionalType') {
-			if (fields === schema.nullableJson) fields = new Set(fields)
-			fields.add(name)
+	// An unrelated column may differ on an external table. Reject only operations
+	// that use it, even when the first request selected a different set of fields.
+	for (let name of schema.defaults) {
+		let type = schema.columns.get(name)!
+		let actual = columns.get(schema.columnName(name))
+
+		if (primitive(actual) !== base(type).id) {
+			mismatches ??= new Map()
+			mismatches.set(name, actual)
+		}
+
+		if (type instanceof JsonType && actual?.type.case === 'optionalType') {
+			if (nullableJson === schema.nullableJson) nullableJson = new Set(nullableJson)
+			nullableJson.add(name)
 		}
 	}
 
-	return fields
-}
-
-type PartialLayout = {
-	table: DescribeTableResult
-	checked: Map<string, boolean>
+	return { nullableJson, mismatches, vectors, validated: false }
 }
 
 // Release the table description once all vectors have been checked. A caller
@@ -233,31 +246,37 @@ type PartialLayout = {
 export class TableLayout {
 	#schema: Schema
 	#client: QueryClient
-	#state: boolean | PartialLayout | undefined
+	#state: ReturnType<typeof inspect> | undefined
 	#generation = 0
-	#nullableJson: Set<string>
 
 	constructor(client: QueryClient, schema: Schema) {
 		this.#client = client
 		this.#schema = schema
-		this.#nullableJson = schema.nullableJson
+	}
+
+	get schema() {
+		return this.#schema
+	}
+
+	get validated() {
+		return this.#state?.validated ?? false
 	}
 
 	invalidate() {
 		this.#state = undefined
-		this.#nullableJson = this.#schema.nullableJson
 		return ++this.#generation
 	}
 
-	remember(verified: boolean, table: DescribeTableResult, generation: number) {
+	remember(verified: boolean, table: DescribeTableResult, generation: number, validated = false) {
 		if (generation !== this.#generation) return
 
-		this.#state = verified
-		this.#nullableJson = nullableJson(this.#schema, table)
+		this.#state = inspect(this.#schema, table, verified)
+		this.#state.validated = validated
 	}
 
 	raw(names: readonly string[]) {
-		return this.#nullableJson.size > 0 && names.some((name) => this.#nullableJson.has(name))
+		let fields = this.#state?.nullableJson ?? this.#schema.nullableJson
+		return fields.size > 0 && names.some((name) => fields.has(name))
 	}
 
 	async #describe(signal: AbortSignal, tx?: Transaction) {
@@ -265,62 +284,91 @@ export class TableLayout {
 		let table = await describeTable(this.#client, this.#schema, signal, tx)
 		checkPrimaryKey(this.#schema, table)
 
-		let state = this.#schema.vectors.size
+		let vectors = this.#schema.vectors.size
 			? { table, checked: new Map<string, boolean>() }
 			: true
+		let state = inspect(this.#schema, table, vectors)
 
 		// A concurrent validation or index build may have invalidated this snapshot.
 		if (generation === this.#generation && this.#state === undefined) {
 			this.#state = state
-			this.#nullableJson = nullableJson(this.#schema, table)
 		}
 
 		return state
 	}
 
-	async checkKey(signal: AbortSignal, tx?: Transaction) {
-		if (this.#state === undefined) await this.#describe(signal, tx)
+	checkWrite(signal: AbortSignal, tx?: Transaction) {
+		return this.check(signal, tx, undefined, this.#schema.defaults)
+	}
+
+	async checkKey(signal: AbortSignal, tx?: Transaction, fields?: Iterable<string>) {
+		let state = this.#state ?? (await this.#describe(signal, tx))
+		this.#checkColumns(state, fields)
+	}
+
+	#checkColumns({ mismatches }: ReturnType<typeof inspect>, fields?: Iterable<string>) {
+		if (!mismatches || !fields) return
+
+		for (let name of fields) {
+			if (mismatches.has(name)) checkColumn(this.#schema, name, mismatches.get(name))
+		}
 	}
 
 	checkFields(
 		signal: AbortSignal,
 		names: readonly string[],
-		vectorField?: string,
-		tx?: Transaction
+		{
+			vectorField,
+			tx,
+			inputs,
+		}: {
+			vectorField?: string | undefined
+			tx?: Transaction | undefined
+			inputs?: Iterable<string>
+		} = {}
 	) {
 		let vectors = this.#schema.vectors
-		if (!vectors.size || typeof this.#state === 'boolean') {
-			return this.checkKey(signal, tx)
+		if (!vectors.size || typeof this.#state?.vectors === 'boolean') {
+			return this.checkKey(signal, tx, inputs)
 		}
 
 		let selected = names.filter((name) => vectors.has(name))
 		if (vectorField && !selected.includes(vectorField)) selected.push(vectorField)
 
-		return selected.length ? this.check(signal, tx, selected) : this.checkKey(signal, tx)
+		return selected.length
+			? this.check(signal, tx, selected, inputs)
+			: this.checkKey(signal, tx, inputs)
 	}
 
-	async check(signal: AbortSignal, tx?: Transaction, names?: readonly string[]) {
+	async check(
+		signal: AbortSignal,
+		tx?: Transaction,
+		names?: readonly string[],
+		fields?: Iterable<string>
+	) {
 		let state = this.#state ?? (await this.#describe(signal, tx))
-		if (typeof state === 'boolean') return state
+		this.#checkColumns(state, fields)
+
+		let { vectors } = state
+		if (typeof vectors === 'boolean') return vectors
 
 		if (!names) {
-			let verified = checkVectors(this.#schema, state.table)
-			if (state === this.#state) this.#state = verified
-			return verified
+			state.vectors = checkVectors(this.#schema, vectors.table)
+			return state.vectors
 		}
 
 		let verified = true
 		for (let name of names) {
-			let known = state.checked.get(name)
+			let known = vectors.checked.get(name)
 			if (known === undefined) {
-				known = checkVectors(this.#schema, state.table, [name])
-				state.checked.set(name, known)
+				known = checkVectors(this.#schema, vectors.table, [name])
+				vectors.checked.set(name, known)
 			}
 			verified &&= known
 		}
 
-		if (state === this.#state && state.checked.size === this.#schema.vectors.size) {
-			this.#state = !Array.from(state.checked.values()).includes(false)
+		if (vectors.checked.size === this.#schema.vectors.size) {
+			state.vectors = !Array.from(vectors.checked.values()).includes(false)
 		}
 
 		return verified
