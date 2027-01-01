@@ -46,7 +46,7 @@ type Mode = 'fulltext' | 'knn' | 'ann' | 'hybrid'
 
 export class DocumentConflictError extends Error {
 	constructor() {
-		super('Document version changed. Read the current document before replacing it.')
+		super('Document version changed. Read the current document and try again.')
 		this.name = 'DocumentConflictError'
 	}
 }
@@ -190,7 +190,7 @@ type Prepared = ReturnType<typeof prepare>
 
 async function readHeader(
 	rows: Pick<PassageRecords, 'get'>,
-	{ id, expected }: Prepared,
+	{ id, expected }: Pick<Prepared, 'id' | 'expected'>,
 	signal: AbortSignal
 ) {
 	let [head] = await rows.get(
@@ -208,6 +208,36 @@ async function readHeader(
 	}
 
 	return head
+}
+
+async function readPassages(
+	rows: Pick<PassageRecords, 'getRange'>,
+	id: string,
+	version: string,
+	start: number,
+	end: number,
+	signal: AbortSignal
+) {
+	let passages = await rows.getRange(
+		{
+			filter: { documentId: id, chunkIndex: { gte: start, lt: end } },
+			fields: ['version', 'text'],
+			limit: end - start,
+		},
+		signal
+	)
+
+	if (passages.length !== end - start) {
+		throw new Error('Missing document passages')
+	}
+
+	for (let [offset, row] of passages.entries()) {
+		if (row.documentId !== id || row.version !== version || row.chunkIndex !== start + offset) {
+			throw new Error('Inconsistent document passage')
+		}
+	}
+
+	return passages
 }
 
 async function replace<R>(
@@ -409,62 +439,80 @@ export class DocumentStore<C extends StoreConfig = StoreConfig>
 		})
 	}
 
+	#snapshot<T>(
+		signal: AbortSignal,
+		read: (rows: Pick<PassageRecords, 'get' | 'getRange'>) => Promise<T>
+	) {
+		return this.#operations.client.retryTransaction(
+			{ signal, isolation: 'snapshotReadOnly', idempotent: true },
+			(tx) => read(this.#store.rows.withTransaction(tx))
+		)
+	}
+
 	get(id: string, signal?: AbortSignal) {
 		return this.#operations.run(signal, (operation) => {
 			checkText(id, 'id')
 
-			return this.#operations.client.retryTransaction(
-				{ signal: operation, isolation: 'snapshotReadOnly', idempotent: true },
-				async (tx) => {
-					let rows: Pick<PassageRecords, 'get' | 'getRange'> =
-						this.#store.rows.withTransaction(tx)
+			return this.#snapshot(operation, async (rows) => {
+				let [head] = await rows.get(
+					[{ documentId: id, chunkIndex: 0 }],
+					{ fields: ['version', 'chunkCount', 'text', 'metadata'] },
+					operation
+				)
 
-					let [head] = await rows.get(
-						[{ documentId: id, chunkIndex: 0 }],
-						{ fields: ['version', 'chunkCount', 'text', 'metadata'] },
-						operation
-					)
-
-					if (!head) {
-						return undefined
-					}
-
-					checkHeader(head)
-					let { version, chunkCount, metadata } = head
-					object(metadata, 'stored metadata')
-					let chunks = [head.text]
-
-					if (chunkCount > 1) {
-						// Only the first passage needs metadata. Never fetch embeddings to read a document.
-						let tail = await rows.getRange(
-							{
-								filter: { documentId: id, chunkIndex: { gte: 1, lt: chunkCount } },
-								fields: ['version', 'text'],
-								limit: chunkCount - 1,
-							},
-							operation
-						)
-
-						for (let row of tail) {
-							if (
-								row.documentId !== id ||
-								row.version !== version ||
-								row.chunkIndex !== chunks.length
-							) {
-								throw new Error('Inconsistent document passage')
-							}
-
-							chunks.push(row.text)
-						}
-
-						if (chunks.length !== chunkCount) {
-							throw new Error('Missing document passages')
-						}
-					}
-
-					return { id, version, metadata, chunks }
+				if (!head) {
+					return undefined
 				}
-			)
+
+				checkHeader(head)
+				let { version, chunkCount, metadata } = head
+				object(metadata, 'stored metadata')
+				let chunks = [head.text]
+
+				if (chunkCount > 1) {
+					let tail = await readPassages(rows, id, version, 1, chunkCount, operation)
+					for (let row of tail) {
+						chunks.push(row.text)
+					}
+				}
+
+				return { id, version, metadata, chunks }
+			})
+		})
+	}
+
+	/** Read a passage and its neighbors in document order. Pass the hit version to reject stale context. */
+	getChunks(
+		request: { id: string; around: number; before?: number; after?: number; version?: string },
+		signal?: AbortSignal
+	): Promise<{ chunkIndex: number; text: string }[]> {
+		return this.#operations.run(signal, (operation) => {
+			options(request, ['id', 'around', 'before', 'after', 'version'], 'document context')
+			let { id, around, before = 0, after = 0, version } = request
+			checkText(id, 'id')
+
+			if (Object.hasOwn(request, 'version')) {
+				checkText(version, 'version')
+			}
+
+			for (let [name, value] of Object.entries({ around, before, after })) {
+				if (!Number.isSafeInteger(value) || value < 0 || value >= maxChunks) {
+					throw new RangeError(`${name} must be an integer from 0 to ${maxChunks - 1}`)
+				}
+			}
+
+			return this.#snapshot(operation, async (rows) => {
+				let head = await readHeader(rows, { id, expected: version }, operation)
+				if (!head || around >= head.chunkCount) {
+					return []
+				}
+
+				let start = Math.max(0, around - before)
+				let end = Math.min(head.chunkCount, around + after + 1)
+				let passages = await readPassages(rows, id, head.version, start, end, operation)
+
+				return passages.map(({ chunkIndex, text }) => ({ chunkIndex, text }))
+			})
 		})
 	}
 

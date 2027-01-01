@@ -572,3 +572,24 @@ test('document conditions cannot accidentally become unconditional writes', asyn
 
 	expect(server.createCount).toBe(0)
 })
+
+test('invalid context boundaries and stale-read options fail before opening a session', async () => {
+	using server = await startClientServer()
+	await using sql = query(server.driver)
+	await using store = new DocumentStore(sql, { table: 'docs' })
+
+	let request = { id: 'guide', around: 0 }
+
+	await expect(store.getChunks({ ...request, id: ' ' })).rejects.toThrow(/id/)
+	await expect(store.getChunks({ ...request, around: 4096 })).rejects.toThrow(/around/)
+	await expect(store.getChunks({ ...request, before: -1 })).rejects.toThrow(/before/)
+	await expect(store.getChunks({ ...request, after: 1.5 })).rejects.toThrow(/after/)
+	await expect(store.getChunks({ ...request, version: '' })).rejects.toThrow(/version/)
+	// @ts-expect-error Explicit undefined must not suppress a requested version check.
+	await expect(store.getChunks({ ...request, version: undefined })).rejects.toThrow(/version/)
+	await expect(store.getChunks(request, AbortSignal.abort())).rejects.toMatchObject({
+		name: 'AbortError',
+	})
+
+	expect(server.createCount).toBe(0)
+})
