@@ -26,10 +26,8 @@ function unsupportedSavepoint() {
  * driver and the pool. Passing a driver creates a pool. A QueryClient or SQL tag
  * shares its existing pool. The layer only closes what it creates.
  *
- * Interpolations reserve $ydbjs_p0, $ydbjs_p1, … for generated parameters.
- * Use $p0, $p1, … in handwritten SQL passed to sql.unsafe or a reserved connection.
- * When rewriting a compiled statement, pass the parameters returned by .compile()
- * directly to sql.unsafe to preserve their generated names.
+ * Templates, sql.unsafe and reserved connections bind positional arguments
+ * as $ydbjs_p0, $ydbjs_p1, … in array order.
  * Use .raw for the full QueryResult. For dialect-specific queries check sql.driver === 'ydb' or use
  * onDialectOrElse. Effect's exhaustive onDialect only covers its built-in drivers.
  *

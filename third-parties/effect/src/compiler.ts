@@ -2,16 +2,10 @@ import { type QueryParameters, identifier } from '@ydbjs/query'
 import { parameterName } from '@ydbjs/query/interop'
 import { Statement } from 'effect/sql'
 
-// A transformer can pass the result of compile() back to sql.unsafe.
-// Propagate the original binding convention when Effect copies a Literal's params.
-let interpolated = new WeakSet<readonly unknown[]>()
-
 export function bind(params: readonly unknown[]): QueryParameters {
 	let bindings: Record<string, QueryParameters[string]> = {}
-	let generated = interpolated.has(params)
 	for (let i = 0; i < params.length; i++) {
-		let name = generated ? parameterName(i) : `$p${i}`
-		bindings[name] = params[i] as QueryParameters[string]
+		bindings[parameterName(i)] = params[i] as QueryParameters[string]
 	}
 	return bindings
 }
@@ -42,7 +36,7 @@ export let compiler: Statement.Compiler = {
 	},
 	compile(statement, withoutTransform) {
 		let segments: Statement.Segment[] | undefined
-		let explicit: readonly unknown[] | undefined
+		let explicitCount = 0
 		for (let i = 0; i < statement.segments.length; i++) {
 			let segment = statement.segments[i]!
 			// Effect renders empty IN lists as SELECT NULL WHERE 1=0. YQL requires FROM with WHERE.
@@ -52,21 +46,17 @@ export let compiler: Statement.Compiler = {
 			}
 			// Literal parameters bypass Effect's placeholder counter.
 			if (segment['_tag'] === 'Literal' && segment.params?.length) {
-				if (explicit)
+				if (explicitCount)
 					throw new TypeError('Cannot combine parameterized sql.unsafe fragments.')
-				explicit = segment.params
+				explicitCount = segment.params.length
 			}
 		}
 		let compiled = yql.compile(
 			segments ? Statement.fragment(segments) : statement,
 			withoutTransform
 		)
-		let [, params] = compiled
-		if (explicit && explicit.length !== params.length) {
+		if (explicitCount && explicitCount !== compiled[1].length) {
 			throw new TypeError('Cannot mix sql.unsafe parameters with interpolated values.')
-		}
-		if (params.length && (!explicit || interpolated.has(explicit))) {
-			interpolated.add(params)
 		}
 		return compiled
 	},

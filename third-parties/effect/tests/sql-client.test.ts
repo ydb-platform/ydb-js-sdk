@@ -233,7 +233,9 @@ test('reserve holds the borrowed session while a queued transaction is interrupt
 		Effect.gen(function* () {
 			let sql = yield* SqlClient.SqlClient
 			let session = yield* sql.reserve
-			expect(yield* session.execute('SELECT 1 AS id', [], undefined)).toEqual([{ id: 1 }])
+			expect(yield* session.execute('SELECT $ydbjs_p0 AS id', [1], undefined)).toEqual([
+				{ id: 1 },
+			])
 			let queued = channel('ydb:query.session.waiter.enqueued')
 			let waiting = Promise.withResolvers<void>()
 			let notify = (event: unknown) => {

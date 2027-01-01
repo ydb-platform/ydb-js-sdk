@@ -13,14 +13,14 @@ test('YQL identifiers are escaped and nested parameters share a single sequence'
 	let condition = sql`id = ${id} AND name = ${name}`
 	let [text, params] = sql`SELECT ${1} FROM ${sql('a\\b`c')} WHERE ${condition}`.compile()
 	expect(text).toBe('SELECT $ydbjs_p0 FROM `a\\\\b``c` WHERE id = $ydbjs_p1 AND name = $ydbjs_p2')
-	let values = bind(Object.freeze(params))
+	let values = bind(Object.freeze([...params]))
 	expect(values).toEqual({ $ydbjs_p0: 1, $ydbjs_p1: id, $ydbjs_p2: name })
 	expect(values['$ydbjs_p1']).toBe(id)
 })
 
 test('parameterized raw fragments cannot silently reuse generated parameter names', () => {
-	let raw = sql.unsafe('SELECT $p0', [42])
-	expect(raw.compile()).toEqual(['SELECT $p0', [42]])
+	let raw = sql.unsafe('SELECT $ydbjs_p0', [42])
+	expect(raw.compile()).toEqual(['SELECT $ydbjs_p0', [42]])
 	expect(() => sql`${raw}, ${1}`.compile()).toThrow(/sql.unsafe/)
 	expect(() => sql`${raw} UNION ALL ${raw}`.compile()).toThrow(/sql.unsafe/)
 })
