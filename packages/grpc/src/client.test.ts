@@ -227,10 +227,13 @@ test('lets accepted streams finish after GOAWAY and sends new calls on a new ses
 	let responses = await collect(call)
 
 	expect(responses).toEqual(['new connection'])
+	let closed = once(session, 'close', { signal: tc.signal })
 	let end = await finish.promise
 	end()
 	expect((await first.next()).value).toBe('after goaway')
 	expect((await first.next()).done).toBe(true)
+	await closed
+	await collect(client.call(service.unary, '', { signal: tc.signal }))
 	expect(peer.sessions).toHaveLength(2)
 })
 
