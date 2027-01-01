@@ -1,10 +1,24 @@
 export {
+	aggregateList,
+	aggregateListDistinct,
+	countIf,
+	sumIf,
+	maxBy,
+	minBy,
+	percentile,
+	top,
+} from './aggregates.js'
+export {
 	YdbTable,
 	YdbIndexView,
 	indexView,
 	type YdbTableWithColumns,
+	type YdbTableFn,
 	type YdbPrimaryKey,
 	getTableConfig,
+	ydbTableCreator,
+	snakeCase,
+	camelCase,
 	primaryKey,
 	ydbTable,
 } from './table.js'

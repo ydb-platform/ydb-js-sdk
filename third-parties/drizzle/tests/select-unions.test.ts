@@ -1,6 +1,15 @@
 import { desc, eq, gt, sql } from 'drizzle-orm'
 import { expect, inject, test } from 'vitest'
-import { createTable, int32, uint64, union, unionAll, ydbTable } from '../src/core.ts'
+import {
+	aggregateList,
+	aggregateListDistinct,
+	createTable,
+	int32,
+	uint64,
+	union,
+	unionAll,
+	ydbTable,
+} from '../src/core.ts'
 import { drizzle } from '../src/index.ts'
 
 test('YDB unions align aliases, preserve codecs and separate branch and outer pagination', async ({
@@ -133,4 +142,78 @@ test('ordering follows the requested result key even with shadowed or repeated i
 	} finally {
 		await db.execute(sql`DROP TABLE IF EXISTS ${data}`, { timeout: 5000 })
 	}
+})
+
+test('UNION checks the original list item decoders across subqueries', async ({ signal }) => {
+	await using db = drizzle(inject('connectionString'))
+	let items = ydbTable('mapped_' + crypto.randomUUID().replaceAll('-', ''), {
+		id: int32().primaryKey(),
+	})
+
+	class Prefix {
+		#prefix: string
+
+		constructor(prefix: string) {
+			this.#prefix = prefix
+		}
+
+		mapFromDriverValue(value: unknown) {
+			return this.#prefix + value
+		}
+	}
+
+	function branch(map: Prefix | ((value: unknown) => string)) {
+		let source = db
+			.select({ id: sql`${items.id}`.mapWith(map).as('mapped_id') })
+			.from(items)
+			.as('s')
+		return db.select({ ids: aggregateList(source.id) }).from(source)
+	}
+
+	await db.execute(createTable(items), { signal })
+	try {
+		await db.insert(items).values({ id: 1 }).execute({ signal })
+		let left = (id: unknown) => 'left:' + id
+		let right = (id: unknown) => 'right:' + id
+		let row = { ids: ['right:1'] }
+		expect(await branch(right).execute({ signal })).toEqual([row])
+		expect(() => branch(left).unionAll(branch(right))).toThrow(/modes/u)
+		expect(await branch(right).unionAll(branch(right)).execute({ signal })).toEqual([row, row])
+
+		let shared = new Prefix('right:')
+		expect(() => branch(shared).union(branch(new Prefix('left:')))).toThrow(/modes/u)
+		expect(await branch(shared).unionAll(branch(shared)).execute({ signal })).toEqual([
+			row,
+			row,
+		])
+	} finally {
+		await db.execute(sql`DROP TABLE IF EXISTS ${items}`, { timeout: 5000 })
+	}
+})
+
+test('UNION checks struct members and list results projected through a CTE', async () => {
+	await using db = drizzle(inject('connectionString'))
+	let items = ydbTable('items', { id: int32().primaryKey() })
+
+	function fields(name: string, map: (id: unknown) => string) {
+		let id = sql`${items.id}`.mapWith(map)
+		let source = db
+			.select({ id, ids: aggregateList(id) })
+			.from(items)
+			.as('s')
+		return db.$with(name).as(db.select().from(source))
+	}
+
+	let left = fields('l', String)
+	let right = fields('r', (id) => 'other:' + id)
+
+	let structs = (s: typeof left | typeof right) =>
+		db
+			.with(s)
+			.select({ rows: aggregateListDistinct({ id: s.id }) })
+			.from(s)
+	expect(() => structs(left).union(structs(right))).toThrow(/modes/u)
+
+	let lists = (s: typeof left | typeof right) => db.with(s).select({ ids: s.ids }).from(s)
+	expect(() => lists(left).unionAll(lists(right))).toThrow(/modes/u)
 })
