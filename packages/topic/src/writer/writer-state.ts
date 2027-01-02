@@ -9,7 +9,7 @@ import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import type { TransitionResult, TransitionRuntime } from '@ydbjs/fsm'
 
-import { type RetryBackoff, isRetryableTopicError, retryTimer } from '../retry.js'
+import { type RetryBackoff, isRetryableTopicError } from '../retry.js'
 
 import type { AckStatus, WriteAck } from './types.js'
 
@@ -636,7 +636,8 @@ let toReconnecting = function toReconnecting(
 	}
 	let retry: WriterEffect = {
 		type: 'writer.effect.timer.schedule',
-		...retryTimer(error, policyAt),
+		which: 'retry_backoff',
+		...(policyAt !== undefined && { policyAt }),
 	}
 	if (runtime.state === 'reconnecting') return { effects: [retry] }
 	// Reconnecting must not restart the batching delay for already accepted messages.

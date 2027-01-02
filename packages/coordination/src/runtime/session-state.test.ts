@@ -178,17 +178,15 @@ test('moves from ready to reconnecting on disconnect', () => {
 	])
 })
 
-test('a late rejection only reschedules the pending retry', () => {
+test('a late rejection leaves both pending timers in place', () => {
 	let pending = transition('connecting', { type: 'session.timer.start_timeout' })
 	let result = transition(
 		pending.state,
-		{ type: 'session.transport.disconnected', retryAt: 750 },
+		{ type: 'session.transport.disconnected' },
 		pending.context
 	)
 	expect(result.state).toBe('reconnecting')
-	expect(result.effects).toEqual([
-		{ type: 'session.effect.timer.schedule_retry_backoff', retryAt: 750 },
-	])
+	expect(result.effects).toEqual([])
 })
 
 test('a stale recovery timer cannot expire a reconnected session', () => {

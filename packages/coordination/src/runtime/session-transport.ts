@@ -6,6 +6,7 @@ import {
 	SessionRequest_SessionStopSchema,
 } from '@ydbjs/api/coordination'
 import { loggers } from '@ydbjs/debug'
+import { RpcRetryState } from '@ydbjs/retry/grpc'
 import { type MachineRuntime, createMachineRuntime } from '@ydbjs/fsm'
 import { AsyncQueue } from '@ydbjs/fsm/queue'
 
@@ -74,6 +75,7 @@ export class WatchSubscription implements Disposable {
 // ── Session transport ──────────────────────────────────────────────────────────
 
 export class SessionTransport implements Disposable {
+	readonly retry = new RpcRetryState()
 	#ac = new AbortController()
 	#client: CoordinationSessionClient | undefined
 	#registry = new SessionRequestRegistry()
@@ -357,7 +359,7 @@ export class SessionTransport implements Disposable {
 			},
 		})
 
-		let grpcStream = this.#client!.session(input, { signal: ac.signal })
+		let grpcStream = this.#client!.session(input, this.retry.options(ac.signal))
 		if (ac.signal.aborted) return
 
 		dbg.log(
@@ -395,6 +397,7 @@ export class SessionTransport implements Disposable {
 				}
 			} catch (error) {
 				if (!ac.signal.aborted && !isAbortError(error)) {
+					this.retry.record(error)
 					dispatch({ type: 'transport.stream.error', error })
 				}
 			} finally {

@@ -17,7 +17,7 @@ import { AnonymousCredentialsProvider } from '@ydbjs/auth/anonymous'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import { type RetryConfig, defaultRetryConfig, isRetryableError, retry } from '@ydbjs/retry'
-import { getRpcRetryInfo, rpcRetryInfoMiddleware } from '@ydbjs/retry/grpc'
+import { RpcRetryState, rpcRetryInfoMiddleware } from '@ydbjs/retry/grpc'
 import {
 	type Channel,
 	type ChannelOptions,
@@ -49,10 +49,6 @@ import { ConnectionPool } from './pool.js'
 import { detectRuntime } from './runtime.js'
 
 let discoveryCh = tracingChannel<{ driver: DriverIdentity }>('tracing:ydb:driver.discovery')
-
-// nice-grpc applies the first middleware closest to the wire. Each dispatch
-// needs its own trailer even if an outer middleware calls next twice.
-let rpcClients = createClientFactory().use(rpcRetryInfoMiddleware)
 
 export type { DriverHooks, EndpointInfo }
 
@@ -177,6 +173,7 @@ export class Driver implements Disposable {
 	#middleware: ClientMiddleware
 
 	#discoveryClient!: Client<typeof DiscoveryServiceDefinition>
+	#discoveryRetry = new RpcRetryState()
 	#rediscoverTimer?: NodeJS.Timeout
 	// Aborted by close(); links into discovery signals so in-flight rounds
 	// stop ASAP and don't publish ready/failed after driver.closed.
@@ -358,7 +355,7 @@ export class Driver implements Disposable {
 			) as unknown as Channel
 		}
 
-		return rpcClients.use(this.#middleware).create(service, channel, {
+		return createClientFactory().use(this.#middleware).create(service, channel, {
 			'*': this.options.channelOptions,
 		})
 	}
@@ -444,7 +441,10 @@ export class Driver implements Disposable {
 			return call.next(call.request, Object.assign(options, { metadata }))
 		}
 
-		let chain = composeClientMiddleware(debug, stamp)
+		// nice-grpc invokes the first middleware closest to the wire. Each
+		// dispatch needs its own trailer even if an outer middleware calls next twice.
+		let chain = composeClientMiddleware(rpcRetryInfoMiddleware, debug)
+		chain = composeClientMiddleware(chain, stamp)
 		for (let mw of getRegisteredClientMiddlewares()) {
 			chain = composeClientMiddleware(chain, mw)
 		}
@@ -461,26 +461,6 @@ export class Driver implements Disposable {
 		let timeout = this.options['ydb.sdk.discovery_timeout_ms']!
 		let interval = this.options['ydb.sdk.discovery_interval_ms']!
 
-		// Application middleware can outlive the round and mask the rejection with a timeout.
-		let retryAt = 0
-		let rememberRetryAt: ClientMiddleware = async function* (call, options) {
-			try {
-				return yield* call.next(call.request, options)
-			} catch (error) {
-				let hint = getRpcRetryInfo(error)
-				if (hint) {
-					retryAt = Math.max(retryAt, hint.retryAt)
-				}
-
-				throw error
-			}
-		}
-
-		this.#discoveryClient = rpcClients
-			.use(rememberRetryAt)
-			.use(this.#middleware)
-			.create(DiscoveryServiceDefinition, this.#connection.channel)
-
 		dbg.log('discovery enabled, initial timeout %d ms, interval %d ms', timeout, interval)
 
 		this.#discovery(this.#discoverySignal(timeout)).then(
@@ -490,7 +470,7 @@ export class Driver implements Disposable {
 
 		this.#rediscoverTimer = setInterval(() => {
 			// A round can time out before its server-directed wait expires.
-			if (this.#closed || performance.now() < retryAt) {
+			if (this.#closed || performance.now() < (this.#discoveryRetry.retryAt ?? 0)) {
 				return
 			}
 
@@ -597,9 +577,13 @@ export class Driver implements Disposable {
 	}
 
 	async #fetchEndpoints(signal: AbortSignal) {
-		let response = await this.#discoveryClient.listEndpoints(
+		let client = (this.#discoveryClient ??= createClientFactory()
+			.use(this.#middleware)
+			.create(DiscoveryServiceDefinition, this.#connection.channel))
+
+		let response = await client.listEndpoints(
 			{ database: this.database },
-			{ signal }
+			this.#discoveryRetry.options(signal)
 		)
 		assert.ok(response.operation, new DriverResponseError('Missing operation data.'))
 

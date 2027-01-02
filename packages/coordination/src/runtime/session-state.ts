@@ -45,7 +45,7 @@ export type SessionEvent =
 	| { type: 'session.abort'; reason?: unknown }
 	| { type: 'session.destroy'; reason?: unknown }
 	| { type: 'session.transport.started'; sessionId: bigint }
-	| { type: 'session.transport.disconnected'; retryAt?: number }
+	| { type: 'session.transport.disconnected' }
 	| { type: 'session.transport.stopped'; sessionId?: bigint }
 	| { type: 'session.transport.failure'; status: StatusIds_StatusCode; issues?: unknown[] }
 	| { type: 'session.transport.fatal'; error: unknown }
@@ -60,7 +60,7 @@ export type SessionEffect =
 	| { type: 'session.effect.transport.stop' }
 	| { type: 'session.effect.transport.close' }
 	| { type: 'session.effect.timer.schedule_start_timeout' }
-	| { type: 'session.effect.timer.schedule_retry_backoff'; retryAt?: number }
+	| { type: 'session.effect.timer.schedule_retry_backoff' }
 	| { type: 'session.effect.timer.schedule_recovery_window' }
 	| { type: 'session.effect.timer.clear_start_timeout' }
 	| { type: 'session.effect.timer.clear_retry_backoff' }
@@ -170,15 +170,15 @@ export let sessionTransition = function sessionTransition(
 		(state === 'connecting' && event.type === 'session.timer.start_timeout') ||
 		(isSessionLiveState(state) && event.type === 'session.transport.disconnected')
 	) {
-		let retryAt = event.type === 'session.transport.disconnected' ? event.retryAt : undefined
-		if (state === 'reconnecting' && retryAt === undefined) return
+		if (state === 'reconnecting') {
+			return
+		}
+
 		let effects: SessionEffect[] = []
-		if (state === 'connecting')
+		if (state === 'connecting') {
 			effects.push({ type: 'session.effect.timer.clear_start_timeout' })
-		effects.push({
-			type: 'session.effect.timer.schedule_retry_backoff',
-			...(retryAt !== undefined && { retryAt }),
-		})
+		}
+		effects.push({ type: 'session.effect.timer.schedule_retry_backoff' })
 		if (!ctx.recoveryScheduled) {
 			ctx.recoveryScheduled = true
 			effects.push({ type: 'session.effect.timer.schedule_recovery_window' })

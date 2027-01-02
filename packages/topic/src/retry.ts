@@ -1,7 +1,7 @@
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
 import { RetryTimer, isRetryableError, isRetryableStreamError } from '@ydbjs/retry'
-import { getRpcRetryInfo } from '@ydbjs/retry/grpc'
+import type { RpcRetryState } from '@ydbjs/retry/grpc'
 import { ClientError, Status } from 'nice-grpc'
 
 export function isRetryableTopicError(error: unknown, retryOnSchemeError = false): boolean {
@@ -34,16 +34,7 @@ let backoffDelay = function backoffDelay(attempts: number): number {
 	return Math.round(capped / 2 + Math.random() * (capped / 2))
 }
 
-export type RetryBackoff = { which: 'retry_backoff'; serverAt?: number; policyAt?: number }
-
-export function retryTimer(error: unknown, policyAt?: number): RetryBackoff {
-	let info = getRpcRetryInfo(error)
-	return {
-		which: 'retry_backoff',
-		...(info && { serverAt: info.retryAt }),
-		...(policyAt !== undefined && { policyAt }),
-	}
-}
+export type RetryBackoff = { which: 'retry_backoff'; policyAt?: number }
 
 export type TopicTimers = Map<string, ReturnType<typeof setTimeout> | RetryTimer>
 
@@ -63,7 +54,7 @@ export function clearTimer(timers: TopicTimers, key: string): void {
 }
 
 export function scheduleReconnect(
-	ctx: { timers: TopicTimers; attempts: number },
+	ctx: { timers: TopicTimers; attempts: number; transport: { retry: RpcRetryState } },
 	backoff: RetryBackoff,
 	reconnect: () => void
 ): void {
@@ -72,7 +63,8 @@ export function scheduleReconnect(
 	// A custom policy replaces the watchdog grace period once the actual failure arrives.
 	// Otherwise keep the original jitter draw.
 	let policyAt = backoff.policyAt ?? pending ?? performance.now() + backoffDelay(ctx.attempts)
-	let retryAt = Math.max(policyAt, backoff.serverAt ?? 0)
+	let server = ctx.transport.retry
+	let retryAt = Math.max(policyAt, server.retryAt ?? 0)
 	if (retryAt === pending) {
 		return
 	}
@@ -84,7 +76,7 @@ export function scheduleReconnect(
 			ctx.timers.delete(backoff.which)
 			reconnect()
 		},
-		{ ref: false }
+		{ ref: false, server }
 	)
 	ctx.timers.set(backoff.which, retry)
 }

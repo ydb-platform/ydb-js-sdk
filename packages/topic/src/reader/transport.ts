@@ -12,6 +12,7 @@ import {
 } from '@ydbjs/api/topic'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
+import { RpcRetryState } from '@ydbjs/retry/grpc'
 import { YDBError } from '@ydbjs/error'
 import { AsyncPriorityQueue, AsyncQueue } from '@ydbjs/fsm/queue'
 
@@ -44,6 +45,7 @@ export type TransportOutput =
 // ingest task forwards server messages (verbatim, except the init handshake) as
 // transport outputs.
 export class ReaderTransport {
+	readonly retry = new RpcRetryState()
 	#driver: Driver
 	#params: InitParams
 
@@ -158,7 +160,7 @@ export class ReaderTransport {
 
 				let stream = this.#driver
 					.createClient(TopicServiceDefinition)
-					.streamRead(this.#requests(input), { signal: ac.signal })
+					.streamRead(this.#requests(input), this.retry.options(ac.signal))
 
 				dbg.log('stream opened (consumer=%s)', this.#params.consumer)
 
@@ -215,6 +217,7 @@ export class ReaderTransport {
 	}
 
 	#disconnect(error?: unknown): void {
+		this.retry.record(error)
 		this.#closeStream()
 		this.#events.push({
 			type: 'transport.stream.disconnected',

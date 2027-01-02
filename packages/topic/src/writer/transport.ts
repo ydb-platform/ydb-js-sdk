@@ -12,6 +12,7 @@ import {
 } from '@ydbjs/api/topic'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
+import { RpcRetryState } from '@ydbjs/retry/grpc'
 import { YDBError } from '@ydbjs/error'
 import { AsyncPriorityQueue, AsyncQueue } from '@ydbjs/fsm/queue'
 
@@ -65,6 +66,7 @@ export type TransportOutput =
 // is transparent to the writer FSM: each open pushes a fresh init request and the
 // ingest task forwards classified server messages as transport outputs.
 export class WriterTransport {
+	readonly retry = new RpcRetryState()
 	#driver: Driver
 	#params: InitParams
 
@@ -203,7 +205,7 @@ export class WriterTransport {
 			try {
 				let stream = this.#driver
 					.createClient(TopicServiceDefinition)
-					.streamWrite(input, { signal: ac.signal })
+					.streamWrite(input, this.retry.options(ac.signal))
 
 				dbg.log('stream opened (getLastSeqNo=%s)', getLastSeqNo)
 
@@ -278,6 +280,7 @@ export class WriterTransport {
 	}
 
 	#disconnect(error?: unknown): void {
+		this.retry.record(error)
 		this.#closeStream()
 		this.#events.push({
 			type: 'transport.stream.disconnected',
