@@ -30,13 +30,13 @@ function unpack<T extends DescMessage>(detail: Any, schema: T) {
 }
 
 // ydb-platform/ydb#64025 identifies temporary refusals by YDB issue code.
-let KIKIMR_TEMPORARILY_UNAVAILABLE = 2005
-let KIKIMR_OVERLOADED = 2006
+let YDB_TEMPORARILY_UNAVAILABLE = 2005
+let YDB_OVERLOADED = 2006
 
 function transientIssueCode(details: Any[]): number | undefined {
 	for (let detail of details) {
 		let code = unpack(detail, IssueMessageSchema)?.issueCode
-		if (code === KIKIMR_TEMPORARILY_UNAVAILABLE || code === KIKIMR_OVERLOADED) {
+		if (code === YDB_TEMPORARILY_UNAVAILABLE || code === YDB_OVERLOADED) {
 			return code
 		}
 	}
