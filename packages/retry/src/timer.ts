@@ -29,7 +29,8 @@ export class RetryTimer implements Disposable {
 
 		// Timers can wake before a fractional monotonic deadline, even with ceil().
 		let schedule = (remaining: number) => {
-			let handle = setTimeout(check, Math.min(Math.ceil(remaining), MAX_TIMEOUT_MS))
+			let delay = Math.max(0, Math.ceil(remaining))
+			let handle = setTimeout(check, Math.min(delay, MAX_TIMEOUT_MS))
 			if (!ref) handle.unref?.()
 			return handle
 		}

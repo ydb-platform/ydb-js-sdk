@@ -138,13 +138,18 @@ test('the recovery window still expires while a retry awaits its session handsha
 	expect(vi.getTimerCount()).toBe(0)
 })
 
-test('an overflowing local delay cannot turn an overload into an immediate retry', async (tc) => {
-	let { iterator, stream, session } = await openPersistent(tc.signal, 3_000_000_000)
-	let error = await overloadedError(1000)
-	stream.disconnect(error)
-	await expect(iterator.next()).resolves.toMatchObject({ done: true })
-	expect(session.signal.reason).toBe(error)
-})
+test.for([NaN, Infinity, 3_000_000_000])(
+	'rejects retryBackoff %s before starting a session',
+	async (retryBackoff, tc) => {
+		let { driver } = makeFakeDriver()
+		let client = new CoordinationClient(driver)
+		let create = vi.spyOn(driver, 'createClient')
+		await expect(client.createSession('/test', { retryBackoff }, tc.signal)).rejects.toThrow(
+			/retryBackoff/
+		)
+		expect(create).not.toHaveBeenCalled()
+	}
+)
 
 test('createSession reports a terminal gRPC rejection during the first handshake', async (tc) => {
 	let { driver, waitForNextStream } = makeFakeDriver()

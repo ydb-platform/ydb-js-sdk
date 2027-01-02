@@ -73,20 +73,15 @@ let clearAllTimers = function clearAllTimers(ctx: FullCtx): void {
 }
 
 // Maps a TransportOutput event to a SessionEvent for the session FSM.
-let mapTransportOutput = function mapTransportOutput(
-	output: TransportOutput,
-	retryBackoff: number
-): SessionEvent | null {
+let mapTransportOutput = function mapTransportOutput(output: TransportOutput): SessionEvent | null {
 	switch (output.type) {
 		case 'transport.stream.started':
 			return { type: 'session.transport.started', sessionId: output.sessionId }
 		case 'transport.stream.disconnected': {
 			let error = output.reason
 			if (error instanceof ClientError && error.code === Status.RESOURCE_EXHAUSTED) {
+				if (!isRetryableError(error)) return { type: 'session.destroy', reason: error }
 				let info = getRpcRetryInfo(error)
-				if (!isRetryableError(error) || (info && !RetryTimer.supportsDelay(retryBackoff))) {
-					return { type: 'session.destroy', reason: error }
-				}
 				if (info) return { type: 'session.transport.disconnected', retryAt: info.retryAt }
 			}
 			return { type: 'session.transport.disconnected' }
@@ -123,12 +118,16 @@ export function createRuntime(
 	options: CreateSessionOptions,
 	outerSignal?: AbortSignal
 ): SessionRuntime {
+	let retryBackoff = options.retryBackoff ?? 30
+	if (!RetryTimer.supportsDelay(retryBackoff)) {
+		throw new RangeError('retryBackoff must be a finite delay within the Node.js timer limit')
+	}
+
 	let client = driver.createClient(CoordinationServiceDefinition) as CoordinationSessionClient
 	let transport = new SessionTransport(client)
 
 	let path = options.path
 	let description = options.description ?? ''
-	let retryBackoff = options.retryBackoff ?? 30
 	let startTimeout = options.startTimeout ?? 3_000
 	let recoveryWindow = options.recoveryWindow ?? 30_000
 	let reopenAt = 0
@@ -272,7 +271,7 @@ export function createRuntime(
 	// Ingest transport events into the session FSM. The transport emits
 	// lifecycle-significant events (started, disconnected, stopped, failure,
 	// fatal) as an AsyncIterable — the session FSM maps and processes them.
-	machineRuntime.ingest(transport.events, (output) => mapTransportOutput(output, retryBackoff))
+	machineRuntime.ingest(transport.events, mapTransportOutput)
 
 	if (outerSignal?.aborted) {
 		onAbort()
