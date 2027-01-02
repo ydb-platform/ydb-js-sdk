@@ -195,8 +195,16 @@ async function runLoop<R>(
 export function isRetryableError(error: unknown, idempotent = false): boolean {
 	if (error instanceof ClientError) {
 		if (error.code === Status.RESOURCE_EXHAUSTED) {
-			// grpc-js reports a local send limit with the same status as service overload.
-			return !/^Attempted to send message with a size larger than \d+$/.test(error.details)
+			// grpc-js and YDB's gRPC C-core use the overload status for size limits too.
+			return !(
+				/^Attempted to send message with a size larger than \d+$/.test(error.details) ||
+				/^Received message that decompresses to a size larger than \d+$/.test(
+					error.details
+				) ||
+				/^(?:SERVER: |CLIENT: )?(?:Sent|Received) message larger than max \(\d+ vs\.? \d+\)$/.test(
+					error.details
+				)
+			)
 		}
 
 		return (

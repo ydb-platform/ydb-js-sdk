@@ -97,7 +97,8 @@ let options: RetryConfig = {
 `RetryConfig` and `RetryContext` are exported from `@ydbjs/retry`; `RetryBudget` is exported from `@ydbjs/retry/budget`, and `RetryStrategy` from `@ydbjs/retry/strategy`.
 Strategy helpers are available through the root `strategies` namespace or the `/strategy` subpath.
 
-The default policy retries gRPC `ABORTED` and service `RESOURCE_EXHAUSTED` errors. A local gRPC send-size limit is terminal.
+The default policy retries gRPC `ABORTED` and service `RESOURCE_EXHAUSTED` errors. Explicit gRPC send and receive size rejections are terminal under this policy.
+If you supply a custom predicate to `retry()`, retry a size rejection only when the next call can change the request or the limits.
 gRPC `INTERNAL` and `UNAVAILABLE` require `idempotent: true` because the outcome may be unknown.
 
 Aborting `signal` always stops the retry loop without consulting the retry predicate, even when its reason looks retryable.
