@@ -111,7 +111,7 @@ export type EndpointsCtx = {
 	attempts: number
 	// Only the backoff timer can release a server-directed delay.
 	retryAt: number | undefined
-	roundInFlight: { shutdown: Set<bigint> } | undefined
+	roundInFlight: { shutdown: Set<bigint>; lostLastNode: boolean } | undefined
 
 	selfLocation: string
 	// Empty ⇒ the cluster is not in bridge mode ⇒ the pile filter is identity.
@@ -298,9 +298,10 @@ function updateHealth(
 		return { state: 'ready', effects }
 	}
 
-	// A pending retry already covers this loss. An in-flight round either restores
-	// routing or schedules a retry after filtering out shutdown nodes.
-	if (!ctx.roundInFlight && ctx.attempts === 0) {
+	// A round started before the last shutdown may still supply a replacement.
+	if (ctx.roundInFlight) {
+		ctx.roundInFlight.lostLastNode = total === 0
+	} else if (ctx.attempts === 0) {
 		if (total === 0) {
 			effects.push({ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' })
 		} else {
@@ -349,7 +350,7 @@ export type RoundDiff = {
 
 function startRound(ctx: EndpointsCtx): EndpointsEffect {
 	ctx.retryAt = undefined
-	ctx.roundInFlight = { shutdown: new Set() }
+	ctx.roundInFlight = { shutdown: new Set(), lostLastNode: false }
 	return { type: 'endpoints.effect.run_discovery_round' }
 }
 
@@ -674,6 +675,7 @@ export let endpointsTransition = function endpointsTransition(
 		state !== 'closed' &&
 		state !== 'idle'
 	) {
+		let lostLastNode = ctx.roundInFlight?.lostLastNode
 		ctx.attempts += 1
 		ctx.roundInFlight = undefined
 		runtime.emit({
@@ -683,12 +685,12 @@ export let endpointsTransition = function endpointsTransition(
 			retryable: event.retryable,
 		})
 
-		if (!event.retryable) {
+		// A new shutdown needs its own lookup even when the failed refresh cannot be retried.
+		if (!event.retryable && !lostLastNode) {
 			if (state === 'discovering') {
 				return terminate(ctx, event.error, runtime, event.error)
 			}
 
-			// No retry is pending. A later loss of routing must be able to start discovery.
 			ctx.attempts = 0
 
 			return

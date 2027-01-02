@@ -564,6 +564,35 @@ test.for(['ready', 'degraded'])(
 	}
 )
 
+test.for([false, true])(
+	'losing the last node during a rejected refresh triggers one replacement lookup (rejected again: %s)',
+	async (rejectedAgain, tc) => {
+		vi.useFakeTimers()
+		tc.onTestFinished(() => {
+			vi.useRealTimers()
+		})
+		using h = setup([endpoint(1)], { discoveryIntervalMs: 60_000 })
+		await h.pool.ready(tc.signal)
+		h.discovery.fail(new MessageSizeError('response', 1))
+		if (rejectedAgain) {
+			h.discovery.fail(new MessageSizeError('response', 1))
+		}
+		h.discovery.push(discoveryResult([endpoint(2)]))
+
+		h.pool.forceRediscovery()
+		h.pool.reportNodeShutdown(1n)
+		await settle()
+		expect(h.discovery.callCount()).toBe(2)
+
+		await vi.advanceTimersByTimeAsync(100)
+		expect(h.discovery.callCount()).toBe(3)
+		h.pool.reportNodeShutdown(1n)
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(h.discovery.callCount()).toBe(3)
+		expect(h.pool.snapshot.prefer.map((ep) => ep.nodeId)).toEqual(rejectedAgain ? [] : [2n])
+	}
+)
+
 test('a forced refresh cannot bypass or restart a pending discovery retry', async (tc) => {
 	vi.useFakeTimers()
 	tc.onTestFinished(() => {
