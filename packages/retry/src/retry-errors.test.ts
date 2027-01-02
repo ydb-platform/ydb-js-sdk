@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { CommitError, TransactionCompletionError, YDBError } from '@ydbjs/error'
-import { Status } from '@ydbjs/grpc'
+import { RpcError, Status } from '@ydbjs/grpc'
 
 import { defaultRetryConfig, isRetryableError } from './index.js'
 import type { RetryStrategy } from './strategy.js'
@@ -42,6 +42,17 @@ test('ServiceError with RESOURCE_EXHAUSTED is retryable', () => {
 		metadata: {},
 	})
 	expect(isRetryableError(error)).toBe(true)
+})
+
+test.for([
+	'SERVER: Received message larger than max (200 vs. 100)',
+	'grpc: received message larger than max (200 vs. 100)',
+	'grpc: trying to send message larger than max (200 vs. 100)',
+	'trying to send message larger than max (200 vs. 100)',
+	'grpc: message after decompression larger than max (200 vs. 100)',
+	'grpc: received message after decompression larger than max 100',
+])('stops automatic retries for remote message limits: %s', (details) => {
+	expect(isRetryableError(new RpcError(Status.RESOURCE_EXHAUSTED, details), true)).toBe(false)
 })
 
 test('ServiceError with UNAVAILABLE is retryable only for idempotent operations', () => {

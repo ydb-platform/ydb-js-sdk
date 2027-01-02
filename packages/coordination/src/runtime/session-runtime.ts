@@ -2,6 +2,9 @@ import { abortable } from '@ydbjs/abortable'
 import { CoordinationServiceDefinition } from '@ydbjs/api/coordination'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
+import { isServiceError } from '@ydbjs/error'
+import { Status } from '@ydbjs/grpc'
+import { RetryTimer, isRetryableStreamError } from '@ydbjs/retry'
 
 import { SessionClosedError } from '../errors.js'
 import { type Deferred, createDeferred } from './session-registry.js'
@@ -48,14 +51,18 @@ type SessionEnv = {
 	closedDeferred: Deferred<void>
 
 	timerStartTimeout: ReturnType<typeof setTimeout> | null
-	timerRetryBackoff: ReturnType<typeof setTimeout> | null
+	timerRetryBackoff: RetryTimer | null
 	timerRecoveryWindow: ReturnType<typeof setTimeout> | null
 }
 
 type FullCtx = SessionCtx & SessionEnv
 
-let clearTimer = function clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
-	if (timer) {
+let clearTimer = function clearTimer(
+	timer: ReturnType<typeof setTimeout> | RetryTimer | null
+): null {
+	if (timer instanceof RetryTimer) {
+		timer[Symbol.dispose]()
+	} else if (timer) {
 		clearTimeout(timer)
 	}
 
@@ -73,11 +80,21 @@ let mapTransportOutput = function mapTransportOutput(output: TransportOutput): S
 	switch (output.type) {
 		case 'transport.stream.started':
 			return { type: 'session.transport.started', sessionId: output.sessionId }
-		case 'transport.stream.disconnected':
-			return {
-				type: 'session.transport.disconnected',
-				...('reason' in output ? { reason: output.reason } : {}),
+		case 'transport.stream.disconnected': {
+			let error = output.reason
+
+			if (isServiceError(error) && error.code === Status.RESOURCE_EXHAUSTED) {
+				if (!isRetryableStreamError(error)) {
+					return { type: 'session.destroy', reason: error }
+				}
+
+				if (error.retryAt !== undefined) {
+					return { type: 'session.transport.disconnected', retryAt: error.retryAt }
+				}
 			}
+
+			return { type: 'session.transport.disconnected' }
+		}
 		case 'transport.stream.stopped':
 			return {
 				type: 'session.transport.stopped',
@@ -110,14 +127,21 @@ export function createRuntime(
 	options: CreateSessionOptions,
 	outerSignal?: AbortSignal
 ): SessionRuntime {
+	let retryBackoff = options.retryBackoff ?? 30
+
+	if (!RetryTimer.supportsDelay(retryBackoff)) {
+		throw new RangeError('retryBackoff must be a finite delay within the Node.js timer limit')
+	}
+
 	let client = driver.createClient(CoordinationServiceDefinition) as CoordinationSessionClient
 	let transport = new SessionTransport(client)
 
 	let path = options.path
 	let description = options.description ?? ''
-	let retryBackoff = options.retryBackoff ?? 30
 	let startTimeout = options.startTimeout ?? 3_000
 	let recoveryWindow = options.recoveryWindow ?? 30_000
+
+	let reopenAt = 0
 	let finalStatus: 'closed' | 'expired' | undefined
 
 	let finalize = (reason: unknown, kind: 'closed' | 'expired'): void => {
@@ -206,28 +230,41 @@ export function createRuntime(
 				}, ctx.startTimeout)
 			},
 
-			'session.effect.timer.schedule_retry_backoff': (ctx, _effect, runtime) => {
-				dbg.log('disconnected from %s, retrying in %dms', ctx.path, ctx.retryBackoff)
-				ctx.timerRetryBackoff = clearTimer(ctx.timerRetryBackoff)
-				ctx.timerRetryBackoff = setTimeout(() => {
-					ctx.timerRetryBackoff = null
-					runtime.dispatch({ type: 'session.timer.retry_backoff_elapsed' })
-				}, ctx.retryBackoff)
-			},
+			'session.effect.timer.schedule_retry_backoff': (ctx, effect, runtime) => {
+				let now = performance.now()
+				let pending = ctx.timerRetryBackoff?.retryAt
+				let retryAt = Math.max(pending ?? now + ctx.retryBackoff, effect.retryAt ?? 0)
 
-			'session.effect.timer.schedule_recovery_window': (ctx, _effect, runtime) => {
-				if (ctx.timerRecoveryWindow) {
+				reopenAt = effect.retryAt === undefined ? 0 : retryAt
+
+				if (pending === retryAt) {
 					return
 				}
 
+				dbg.log('disconnected from %s, retrying in %dms', ctx.path, retryAt - now)
+
+				ctx.timerRetryBackoff?.[Symbol.dispose]()
+				ctx.timerRetryBackoff = new RetryTimer(retryAt, () => {
+					ctx.timerRetryBackoff = null
+
+					runtime.dispatch({ type: 'session.timer.retry_backoff_elapsed' })
+				})
+			},
+
+			'session.effect.timer.schedule_recovery_window': (ctx, _effect, runtime) => {
 				dbg.log(
 					'recovery window started (%dms) — session expires if not reconnected on %s',
 					ctx.recoveryWindow,
 					ctx.path
 				)
+
 				ctx.timerRecoveryWindow = setTimeout(() => {
 					ctx.timerRecoveryWindow = null
-					runtime.dispatch({ type: 'session.timer.recovery_window_expired' })
+
+					runtime.dispatch({
+						type: 'session.timer.recovery_window_expired',
+						retryAt: reopenAt,
+					})
 				}, ctx.recoveryWindow)
 			},
 

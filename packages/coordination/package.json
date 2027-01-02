@@ -52,7 +52,8 @@
 		"@ydbjs/debug": "^7.0.0-alpha.1",
 		"@ydbjs/error": "^7.0.0-alpha.1",
 		"@ydbjs/fsm": "^7.0.0-alpha.1",
-		"@ydbjs/grpc": "^7.0.0-alpha.0"
+		"@ydbjs/grpc": "^7.0.0-alpha.0",
+		"@ydbjs/retry": "^7.0.0-alpha.1"
 	},
 	"devDependencies": {
 		"@ydbjs/auth": "^7.0.0-alpha.1"

@@ -22,7 +22,7 @@ The `database` request field belongs to `ListEndpoints`; the driver supplies the
 
 ## Calling a service directly
 
-For direct gRPC access, create a `Client` for the server authority and pass it to `createServiceClient(serviceDefinition, transport)`. The service definition supplies each method's path, streaming flags, request serializer, and response deserializer. The method name `close` is reserved for transport cleanup; a definition containing it is rejected. `@ydbjs/api` provides YDB definitions; the transport itself has no database or credentials configuration and does not depend on protobuf or YDB.
+For direct gRPC access, create a `Client` for the server authority and pass it to `createServiceClient(serviceDefinition, transport)`. The service definition supplies each method's path, streaming flags, request serializer, and response deserializer. The method name `close` is reserved for transport cleanup; a definition containing it is rejected. `@ydbjs/api` provides YDB definitions; the transport has no database or credentials configuration. It uses `@bufbuild/protobuf` to read standard Google RPC status details and has no YDB dependency.
 
 `Client` connects lazily to one authority. `connect(signal?)` explicitly waits for a connection. `close()` or disposal cancels outstanding calls and closes its sessions; closing a service client also closes its transport. Share a Client only between services with the same lifetime.
 
@@ -122,7 +122,13 @@ The transport does not replay RPCs, balance nodes, or refresh credentials. YDB D
 
 Errors preserve their gRPC `code`, `details`, `metadata`, and available `cause`. A received non-OK gRPC status produces `RpcError`. `TransportError` extends `RpcError` for HTTP and HTTP/2 failures without a terminal gRPC status; its code does not prove that the server rejected the request before executing it. `ProtocolError` extends `RpcError` for local codec, framing, or protocol validation failures. `MessageSizeError` extends `ProtocolError` and also exposes `direction` and `limit`. Retry policies can distinguish these failures without matching error messages.
 
+`RpcError.details` is the peer's text. A valid `google.rpc.RetryInfo` sets `error.retryAt`. Compare it with `performance.now()` in the same process. The delay starts at status receipt, before callbacks run or buffered responses drain. The longest valid delay wins, rounded up to milliseconds. The caller still decides whether replay is safe.
+
+Use `error.unpackDetails(schema)` to iterate over the matching protobuf messages in `grpc-status-details-bin`. For example, `error.unpackDetails(RetryInfoSchema)` gives the original retry recommendations. Malformed entries are skipped independently.
+
 ## Development
+
+Run `npm run generate --workspace=@ydbjs/grpc` from the repository root to regenerate `google.rpc.Status` and `google.rpc.RetryInfo` from the revision pinned in `buf.gen.yaml`.
 
 From the repository root, build the independent Go peer once and run the transport tests from TypeScript:
 

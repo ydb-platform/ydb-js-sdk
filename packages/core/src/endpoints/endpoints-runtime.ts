@@ -16,7 +16,8 @@ import { PileState_State } from '@ydbjs/api/bridge'
 import { EndpointInfoSchema } from '@ydbjs/api/discovery'
 import type { ListEndpointsResult, EndpointInfo as ProtoEndpointInfo } from '@ydbjs/api/discovery'
 import { loggers } from '@ydbjs/debug'
-import { isRetryableError } from '@ydbjs/retry'
+import { isServiceError } from '@ydbjs/error'
+import { RetryTimer, isRetryableError } from '@ydbjs/retry'
 import { type MachineRuntime, createMachineRuntime } from '@ydbjs/fsm'
 import type { ClientOptions } from '@ydbjs/grpc'
 
@@ -106,7 +107,7 @@ type EndpointsEnv = {
 	ac: AbortController
 	readyWaiters: Set<PromiseWithResolvers<void>>
 	isFinalized: boolean
-	timers: Map<string, ReturnType<typeof setTimeout>>
+	timers: Map<string, ReturnType<typeof setTimeout> | RetryTimer>
 
 	roundStart: number
 	initAt: number
@@ -128,13 +129,20 @@ type FullCtx = EndpointsCtx & EndpointsEnv
 
 let backoffDelay = function backoffDelay(env: EndpointsEnv, attempts: number): number {
 	let capped = Math.min(env.backoffBaseMs * 2 ** attempts, env.backoffMaxMs)
+
 	return Math.round(capped / 2 + Math.random() * (capped / 2))
 }
 
 let clearTimerByKey = function clearTimerByKey(env: EndpointsEnv, key: string): void {
 	let handle = env.timers.get(key)
+
 	if (handle !== undefined) {
-		clearTimeout(handle)
+		if (handle instanceof RetryTimer) {
+			handle[Symbol.dispose]()
+		} else {
+			clearTimeout(handle)
+		}
+
 		env.timers.delete(key)
 	}
 }
@@ -165,15 +173,25 @@ let dropChannel = function dropChannel(
 // pool signal. Called by the `finalize` effect on a clean close and by #consume's
 // finally as a fault backstop — one owner so the two paths can't drift.
 let finalizeEnv = function finalizeEnv(env: EndpointsEnv): void {
-	if (env.isFinalized) return
+	if (env.isFinalized) {
+		return
+	}
+
 	env.isFinalized = true
-	for (let handle of env.timers.values()) clearTimeout(handle)
-	env.timers.clear()
+
+	for (let key of env.timers.keys()) {
+		clearTimerByKey(env, key)
+	}
+
 	for (let nodeId of [...env.channels.keys(), ...env.pinnedChannels.keys()]) {
 		dropChannel(env, nodeId)
 	}
+
 	env.inflight.clear()
-	if (!env.ac.signal.aborted) env.ac.abort(new Error('Endpoints finalized'))
+
+	if (!env.ac.signal.aborted) {
+		env.ac.abort(new Error('Endpoints finalized'))
+	}
 }
 
 // Bridge topology helpers — pure, shared by the round + pool.stats publishers.
@@ -310,10 +328,12 @@ let effects = {
 				// A per-round timeout (not the pool abort) is retryable — keep the
 				// interval/backoff cadence rather than treating it as terminal.
 				let timedOut = timeoutAc.signal.aborted
+
 				runtime.dispatch({
 					type: 'endpoints.discovery.round_failed',
 					error,
 					retryable: timedOut || isRetryableError(error, true),
+					retryAt: isServiceError(error) ? error.retryAt : undefined,
 				})
 			} finally {
 				clearTimeout(timer)
@@ -323,31 +343,41 @@ let effects = {
 	},
 
 	'endpoints.effect.timer.schedule': (ctx: FullCtx, effect, runtime) => {
-		if (ctx.isFinalized) return
+		if (ctx.isFinalized) {
+			return
+		}
+
 		let key = effect.which
 		clearTimerByKey(ctx, key)
 
-		let repeating = effect.which === 'discovery_interval' || effect.which === 'idle_sweep'
-		let delay =
-			effect.which === 'discovery_interval'
-				? ctx.discoveryIntervalMs
-				: effect.which === 'idle_sweep'
-					? ctx.idleIntervalMs
-					: backoffDelay(ctx, ctx.attempts)
+		if (key === 'discovery_backoff') {
+			let retryAt = Math.max(
+				performance.now() + backoffDelay(ctx, ctx.attempts),
+				ctx.retryAt ?? 0
+			)
 
-		let event: EndpointsEvent =
-			effect.which === 'discovery_interval'
-				? { type: 'endpoints.timer.discovery_interval' }
-				: effect.which === 'idle_sweep'
-					? { type: 'endpoints.timer.idle_sweep' }
-					: { type: 'endpoints.timer.discovery_backoff' }
-
-		let handle = repeating
-			? setInterval(() => runtime.dispatch(event), delay)
-			: setTimeout(() => {
+			let timer = new RetryTimer(
+				retryAt,
+				() => {
 					ctx.timers.delete(key)
-					runtime.dispatch(event)
-				}, delay)
+
+					runtime.dispatch({ type: 'endpoints.timer.discovery_backoff' })
+				},
+				{ ref: false }
+			)
+
+			ctx.timers.set(key, timer)
+
+			return
+		}
+
+		let delay = key === 'discovery_interval' ? ctx.discoveryIntervalMs : ctx.idleIntervalMs
+		let event: EndpointsEvent =
+			key === 'discovery_interval'
+				? { type: 'endpoints.timer.discovery_interval' }
+				: { type: 'endpoints.timer.idle_sweep' }
+
+		let handle = setInterval(() => runtime.dispatch(event), delay)
 		handle.unref?.()
 		ctx.timers.set(key, handle)
 	},

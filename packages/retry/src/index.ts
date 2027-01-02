@@ -1,12 +1,12 @@
 import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
-import { setTimeout } from 'timers/promises'
 
 import { abortable, linkSignals } from '@ydbjs/abortable'
-import { StatusIds_StatusCode } from '@ydbjs/api/operation'
+import { IssueMessageSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { loggers } from '@ydbjs/debug'
 import { CommitError, TransactionCompletionError, YDBError, isServiceError } from '@ydbjs/error'
 import { ProtocolError, Status, TransportError } from '@ydbjs/grpc'
 
+import { RetryTimer } from './timer.js'
 import type { RetryConfig } from './config.js'
 import type { RetryContext } from './context.js'
 import { type RetryStrategy, backoff, fixed } from './strategy.js'
@@ -32,7 +32,9 @@ type RetryAttemptCtx = { attempt: number; idempotent: boolean; backoffMs: number
 
 let retryRunCh = tracingChannel<RetryRunCtx, RetryRunCtx>('tracing:ydb:retry.run')
 let retryAttemptCh = tracingChannel<RetryAttemptCtx, RetryAttemptCtx>('tracing:ydb:retry.attempt')
+let attemptCompletedCh = dc('ydb:retry.attempt.completed')
 
+export { RetryTimer }
 export * from './config.js'
 export * from './context.js'
 export * as strategies from './strategy.js'
@@ -49,9 +51,11 @@ export async function retry<R>(
 	fn: (signal: AbortSignal) => R | Promise<R>
 ): Promise<R> {
 	let idempotent = cfg.idempotent ?? false
+
 	// runLoop mutates `runCtx.outcome` before settling so the asyncEnd
 	// subscriber reads the final outcome off the same ctx object.
 	let runCtx: RetryRunCtx = { idempotent }
+
 	return retryRunCh.tracePromise(() => runLoop(cfg, fn, runCtx), runCtx)
 }
 
@@ -65,19 +69,17 @@ async function runLoop<R>(
 	let ctx: RetryContext = { attempt: 0, error: null }
 	let started = performance.now()
 
-	let budget: number
 	// Backoff waited before the NEXT attempt — surfaced on the
 	// retry.attempt ctx so the consumer can stamp `ydb.retry.backoff` on
 	// the corresponding span. `0` for the first attempt.
 	let pendingBackoffMs = 0
-	while (
-		ctx.attempt <
-		(budget = typeof config.budget === 'number' ? config.budget : config.budget!(ctx, config))
-	) {
+	let budget = attemptBudget()
+
+	while (ctx.attempt < budget) {
 		let ac = new AbortController()
 		using linkedSignal = linkSignals(cfg.signal, ac.signal)
 
-		let start = Date.now()
+		let attemptStartedAt = performance.now()
 		let signal = linkedSignal.signal
 		let attemptNumber = ctx.attempt + 1
 
@@ -85,6 +87,7 @@ async function runLoop<R>(
 			signal.throwIfAborted()
 
 			dbg.log('attempt %d: calling retry function', attemptNumber)
+
 			// oxlint-disable-next-line no-await-in-loop
 			let result = await retryAttemptCh.tracePromise(
 				() => abortable(signal, Promise.resolve(fn(signal))),
@@ -92,91 +95,45 @@ async function runLoop<R>(
 			)
 
 			dbg.log('attempt %d: success', attemptNumber)
-			dc('ydb:retry.attempt.completed').publish({
+			attemptCompletedCh.publish({
 				attempt: attemptNumber,
 				idempotent,
 				outcome: 'success' satisfies RetryOutcome,
 			})
+
 			runCtx.outcome = 'success'
+
 			return result
 		} catch (caught) {
-			let error = signal.aborted ? signal.reason : caught
-			ctx.error = error
-			ctx.attempt += 1
+			ctx.error = signal.aborted ? signal.reason : caught
+			ctx.attempt = attemptNumber
 
-			if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
-				dbg.log('attempt %d: abort error, not retryable', ctx.attempt)
-				dc('ydb:retry.attempt.completed').publish({
-					attempt: attemptNumber,
-					idempotent,
-					outcome: 'non_retryable' satisfies RetryOutcome,
-				})
-				runCtx.outcome = 'non_retryable'
-				throw error
-			}
+			let retryAt = finishFailedAttempt(signal, attemptStartedAt)
 
-			if (error instanceof Error && error.name === 'TimeoutError') {
-				dbg.log('attempt %d: timeout error, not retryable', ctx.attempt)
-				dc('ydb:retry.attempt.completed').publish({
-					attempt: attemptNumber,
-					idempotent,
-					outcome: 'non_retryable' satisfies RetryOutcome,
-				})
-				runCtx.outcome = 'non_retryable'
-				throw error
-			}
-
-			let willRetry: boolean
-			if (typeof config.retry === 'boolean') {
-				willRetry = config.retry
-			} else {
-				willRetry = config.retry?.(ctx.error, idempotent) ?? false
-			}
-
-			if (!willRetry || ctx.attempt >= budget) {
-				dbg.log('attempt %d: not retrying, error: %O', ctx.attempt, error)
-				let outcome: RetryOutcome = !willRetry ? 'non_retryable' : 'exhausted'
-				dc('ydb:retry.attempt.completed').publish({
-					attempt: attemptNumber,
-					idempotent,
-					outcome,
-				})
-				runCtx.outcome = outcome
+			if (retryAt === undefined) {
 				break
 			}
 
-			dc('ydb:retry.attempt.completed').publish({
-				attempt: attemptNumber,
-				idempotent,
-				outcome: 'retried' satisfies RetryOutcome,
-			})
+			pendingBackoffMs = Math.max(0, Math.ceil(retryAt - performance.now()))
 
-			let delay: number
-			if (typeof config.strategy === 'number') {
-				delay = config.strategy
-			} else {
-				delay = config.strategy?.(ctx, config) ?? 0
-			}
+			if (pendingBackoffMs > 0) {
+				dbg.log(
+					'attempt %d: waiting %d ms before next retry',
+					attemptNumber,
+					pendingBackoffMs
+				)
 
-			let remaining = Math.max(delay - (Date.now() - start), 0)
-			pendingBackoffMs = remaining
-			if (remaining) {
-				dbg.log('attempt %d: waiting %d ms before next retry', ctx.attempt, remaining)
-				try {
-					// oxlint-disable no-await-in-loop
-					await setTimeout(remaining, void 0, { signal })
-				} catch (waitError) {
-					runCtx.outcome = 'non_retryable'
-					signal.throwIfAborted()
-					throw waitError
-				}
+				// oxlint-disable-next-line no-await-in-loop
+				await RetryTimer.waitUntil(retryAt, signal)
 			}
 
 			signal.throwIfAborted()
-			if (config.onRetry) {
-				config.onRetry(ctx)
-			}
+			config.onRetry?.(ctx)
 		} finally {
+			if (signal.aborted) {
+				runCtx.outcome ??= 'non_retryable'
+			}
+
 			ac.abort('Retry cancelled')
 		}
 	}
@@ -190,20 +147,136 @@ async function runLoop<R>(
 	})
 
 	throw ctx.error
+
+	function attemptBudget(): number {
+		if (typeof config.budget !== 'function') {
+			return config.budget ?? Infinity
+		}
+
+		config.signal?.throwIfAborted()
+		let limit = config.budget(ctx, config)
+		config.signal?.throwIfAborted()
+
+		return limit
+	}
+
+	function finishFailedAttempt(signal: AbortSignal, startedAt: number): number | undefined {
+		let error = ctx.error
+		let attempt = ctx.attempt
+		let rejection =
+			isServiceError(error) && error.code === Status.RESOURCE_EXHAUSTED ? error : undefined
+		let outcome: RetryOutcome = 'non_retryable'
+
+		try {
+			signal.throwIfAborted()
+
+			if (
+				error instanceof Error &&
+				(error.name === 'AbortError' || error.name === 'TimeoutError')
+			) {
+				throw error
+			}
+
+			let allowed =
+				typeof config.retry === 'function' ? config.retry(error, idempotent) : config.retry
+
+			if (!allowed) {
+				return undefined
+			}
+
+			// A dynamic budget can change with the latest failure. Decide before waiting.
+			budget = attemptBudget()
+
+			if (!(attempt < budget)) {
+				outcome = 'exhausted'
+
+				return undefined
+			}
+
+			let delay =
+				typeof config.strategy === 'number'
+					? config.strategy
+					: (config.strategy?.(ctx, config) ?? 0)
+
+			if (!Number.isFinite(delay)) {
+				return undefined
+			}
+
+			// The RPC can fail well before transaction cleanup hands the error to retry().
+			let retryAt = Math.max(startedAt + delay, rejection?.retryAt ?? 0)
+
+			if (!RetryTimer.supportsDelay(retryAt - performance.now())) {
+				return undefined
+			}
+
+			outcome = 'retried'
+
+			return retryAt
+		} finally {
+			// Policy callbacks can throw. The failed attempt still owns one completion event.
+			if (outcome !== 'retried') {
+				runCtx.outcome = outcome
+			}
+
+			if (attemptCompletedCh.hasSubscribers) {
+				let [issue] = rejection?.unpackDetails?.(IssueMessageSchema) ?? []
+
+				attemptCompletedCh.publish({
+					attempt,
+					idempotent,
+					outcome,
+					...(issue && { issueCode: issue.issueCode }),
+				})
+			}
+		}
+	}
 }
 
+// Remote size limits share RESOURCE_EXHAUSTED with temporary overload.
+// Match the transport's complete diagnostic so unrelated service text still retries.
+let messageSizeRejections = [
+	// @ydbjs/grpc
+	/^(?:request|response) message exceeds \d+ bytes$/,
+	// grpc-js and gRPC C-core
+	/^Attempted to send message with a size larger than \d+$/,
+	/^Received message that decompresses to a size larger than \d+$/,
+	/^(?:SERVER: |CLIENT: )?(?:Sent|Received) message larger than max \(\d+ vs\.? \d+\)$/,
+	// grpc-go
+	/^grpc: received message larger than max(?: length allowed on current machine)? \(\d+ vs\. \d+\)$/,
+	/^(?:grpc: )?trying to send message larger than max \(\d+ vs\. \d+\)$/,
+	/^grpc: message after decompression larger than max \(\d+ vs\. \d+\)$/,
+	/^grpc: received message after decompression larger than max \d+$/,
+	/^grpc: message too large \(\d+ bytes\)$/,
+]
+
 export function isRetryableError(error: unknown, idempotent = false): boolean {
-	if (error instanceof TransactionCompletionError) return false
-	if (error instanceof ProtocolError) return false
+	if (error instanceof TransactionCompletionError) {
+		return false
+	}
+
+	if (error instanceof ProtocolError) {
+		return false
+	}
+
 	if (error instanceof TransportError && error.code === Status.RESOURCE_EXHAUSTED) {
 		// HTTP/2 overload resets can arrive after the server applied the request.
 		return idempotent
 	}
 
 	if (isServiceError(error)) {
+		if (error.code === Status.RESOURCE_EXHAUSTED) {
+			if (messageSizeRejections.some((pattern) => pattern.test(error.details))) {
+				return false
+			}
+
+			return (
+				error.retryAt === undefined ||
+				RetryTimer.supportsDelay(error.retryAt - performance.now())
+			)
+		}
+
 		return (
 			error.code === Status.ABORTED ||
-			error.code === Status.RESOURCE_EXHAUSTED ||
 			((error.code === Status.INTERNAL || error.code === Status.UNAVAILABLE) && idempotent)
 		)
 	}

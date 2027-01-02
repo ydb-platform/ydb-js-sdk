@@ -98,7 +98,11 @@ let options: RetryConfig = {
 Strategy helpers are available through the root `strategies` namespace or the `/strategy` subpath.
 
 The default policy does not retry `ProtocolError`, including `MessageSizeError`, because replay does not repair an invalid message or its size limit.
-Server gRPC `ABORTED` and `RESOURCE_EXHAUSTED` statuses remain retryable.
+The default policy retries server gRPC `ABORTED` and temporary `RESOURCE_EXHAUSTED` failures. Explicit gRPC message size rejections are terminal.
+For gRPC `RESOURCE_EXHAUSTED` with a valid `RetryInfo`, the next attempt waits for both the strategy delay from the start of the attempt and the minimum delay from the rejection. Transaction cleanup counts toward both. The hint cannot authorize a retry or extend the caller's budget. If the remaining wait exceeds the Node.js timer limit (2,147,483,647 ms), the retry loop stops.
+
+For a custom reconnect loop, `RetryTimer.waitUntil(retryAt, signal)` from `@ydbjs/retry` waits until an absolute `performance.now()` deadline. `new RetryTimer(retryAt, callback, { ref: false })` schedules a callback without keeping Node.js alive. Dispose the timer to cancel it. A timer that wakes early waits for the remaining time. `RetryTimer.supportsDelay(ms)` checks whether a finite delay fits a single Node.js timeout.
+
 gRPC `INTERNAL`, `UNAVAILABLE`, and HTTP/2 overload resets require `idempotent: true`: these failures do not establish whether the server applied the request.
 `TransactionCompletionError` is terminal because the transaction already committed.
 
@@ -137,7 +141,8 @@ let dynamicBudget: RetryBudget = (ctx) => {
 }
 ```
 
-Pass it as `budget` in the configuration alongside a retry predicate appropriate for those errors.
+The SDK evaluates the budget once before the first attempt and once after each retryable failure, before computing a delay or calling `onRetry`.
+The callback returns the total attempt limit, including completed attempts. If the limit is reached, the last error is returned immediately.
 A larger budget does not make a non-retryable error retryable.
 
 ### Combining strategies
@@ -175,7 +180,7 @@ Every code path that uses `retry()` — driver discovery, query execution, trans
 | ----------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tracing:ydb:retry.run`       | tracing | `{ idempotent: boolean, outcome?: RetryOutcome }` — whole retry loop. `outcome` is set on the ctx before resolve / throw.                                                                                                   |
 | `tracing:ydb:retry.attempt`   | tracing | `{ attempt: number, idempotent: boolean, backoffMs: number }` — a single attempt (including the first); `backoffMs` is the scheduled wait after subtracting the duration of the preceding attempt (`0` for `attempt === 1`) |
-| `ydb:retry.attempt.completed` | publish | `{ attempt: number, idempotent: boolean, outcome: RetryOutcome }` — emitted once per attempt with its outcome                                                                                                               |
+| `ydb:retry.attempt.completed` | publish | `{ attempt: number, idempotent: boolean, outcome: RetryOutcome, issueCode?: number }` — emitted once per attempt. For gRPC `RESOURCE_EXHAUSTED`, `issueCode` comes from the first decodable YDB issue.                      |
 | `ydb:retry.exhausted`         | publish | `{ attempts: number, totalDuration: number, lastError: unknown }` — ms. See below.                                                                                                                                          |
 
 ```ts

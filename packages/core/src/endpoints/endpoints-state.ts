@@ -109,7 +109,9 @@ export type EndpointsCtx = {
 	pinned: Map<bigint, EndpointEntry & { references: number }>
 
 	attempts: number
-	roundInFlight: { shutdown: Set<bigint> } | undefined
+	// Only the backoff timer can release a server-directed delay.
+	retryAt: number | undefined
+	roundInFlight: { shutdown: Set<bigint>; lostLastNode: boolean } | undefined
 
 	selfLocation: string
 	// Empty ⇒ the cluster is not in bridge mode ⇒ the pile filter is identity.
@@ -129,6 +131,7 @@ export let createEndpointsCtx = function createEndpointsCtx(config?: {
 		byNodeId: new Map(),
 		pinned: new Map(),
 		attempts: 0,
+		retryAt: undefined,
 		roundInFlight: undefined,
 		selfLocation: '',
 		pileStates: [],
@@ -160,7 +163,12 @@ export type EndpointsEvent =
 			selfLocation: string
 			pileStates: PileState[]
 	  }
-	| { type: 'endpoints.discovery.round_failed'; error: unknown; retryable: boolean }
+	| {
+			type: 'endpoints.discovery.round_failed'
+			error: unknown
+			retryable: boolean
+			retryAt?: number | undefined
+	  }
 	| { type: 'endpoints.node_shutdown'; nodeId: bigint }
 	// Per-RPC outcomes (the only per-RPC dispatch; cheap enqueue).
 	| { type: 'endpoints.rpc_failed'; nodeId: bigint }
@@ -279,26 +287,35 @@ function updateHealth(
 	effects: EndpointsEffect[] = []
 ): Result {
 	rebuild(ctx, runtime)
+
 	let active = 0
 	let pessimized = 0
+
 	for (let entry of ctx.byNodeId.values()) {
-		if (entry.subState === 'active') active++
-		else if (entry.subState === 'pessimized') pessimized++
+		if (entry.subState === 'active') {
+			active++
+		} else if (entry.subState === 'pessimized') {
+			pessimized++
+		}
 	}
+
 	let total = active + pessimized
+
 	if (total > 0 && pessimized / total < ctx.config.degradedThreshold) {
 		return { state: 'ready', effects }
 	}
 
-	// A pending retry already covers this loss. An in-flight round either restores
-	// routing or schedules a retry after filtering out shutdown nodes.
-	if (!ctx.roundInFlight && ctx.attempts === 0) {
+	// A round started before the last shutdown may still supply a replacement.
+	if (ctx.roundInFlight) {
+		ctx.roundInFlight.lostLastNode = total === 0
+	} else if (ctx.attempts === 0) {
 		if (total === 0) {
 			effects.push({ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' })
 		} else {
 			effects.push(startRound(ctx))
 		}
 	}
+
 	return { state: 'degraded', effects }
 }
 
@@ -340,7 +357,9 @@ export type RoundDiff = {
 }
 
 function startRound(ctx: EndpointsCtx): EndpointsEffect {
-	ctx.roundInFlight = { shutdown: new Set() }
+	ctx.retryAt = undefined
+	ctx.roundInFlight = { shutdown: new Set(), lostLastNode: false }
+
 	return { type: 'endpoints.effect.run_discovery_round' }
 }
 
@@ -650,14 +669,55 @@ export let endpointsTransition = function endpointsTransition(
 		state !== 'idle'
 	) {
 		let endpoints = roundEndpoints(ctx, event.endpoints)
-		if (endpoints.length === 0) return rejectEmptyRound(ctx, runtime)
+
+		if (endpoints.length === 0) {
+			return rejectEmptyRound(ctx, runtime)
+		}
+
 		let effects = applyRound(ctx, endpoints, event.selfLocation, event.pileStates, runtime)
 		effects.push({ type: 'endpoints.effect.timer.schedule', which: 'discovery_interval' })
+
 		if (state === 'discovering') {
 			effects.push({ type: 'endpoints.effect.timer.schedule', which: 'idle_sweep' })
 			runtime.emit({ type: 'endpoints.ready' })
 		}
+
 		return { state: 'ready', effects }
+	}
+
+	if (
+		event.type === 'endpoints.discovery.round_failed' &&
+		state !== 'closed' &&
+		state !== 'idle'
+	) {
+		let lostLastNode = ctx.roundInFlight?.lostLastNode
+
+		ctx.attempts += 1
+		ctx.roundInFlight = undefined
+
+		runtime.emit({
+			type: 'endpoints.discovery_failed',
+			error: event.error,
+			attempt: ctx.attempts,
+			retryable: event.retryable,
+		})
+
+		// A new shutdown needs its own lookup even when the failed refresh cannot be retried.
+		if (!event.retryable && !lostLastNode) {
+			if (state === 'discovering') {
+				return terminate(ctx, event.error, runtime, event.error)
+			}
+
+			ctx.attempts = 0
+
+			return
+		}
+
+		ctx.retryAt = event.retryAt
+
+		return {
+			effects: [{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' }],
+		}
 	}
 
 	switch (state) {
@@ -676,24 +736,6 @@ export let endpointsTransition = function endpointsTransition(
 
 		case 'discovering':
 			switch (event.type) {
-				case 'endpoints.discovery.round_failed': {
-					ctx.attempts += 1
-					ctx.roundInFlight = undefined
-					runtime.emit({
-						type: 'endpoints.discovery_failed',
-						error: event.error,
-						attempt: ctx.attempts,
-						retryable: event.retryable,
-					})
-					if (!event.retryable) {
-						return terminate(ctx, event.error, runtime, event.error)
-					}
-					return {
-						effects: [
-							{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' },
-						],
-					}
-				}
 				case 'endpoints.timer.discovery_backoff':
 					return { effects: [startRound(ctx)] }
 				case 'endpoints.pin':
@@ -705,26 +747,20 @@ export let endpointsTransition = function endpointsTransition(
 		case 'ready':
 		case 'degraded':
 			switch (event.type) {
-				case 'endpoints.discovery.round_failed':
-					// Background failure is never terminal — keep serving the last
-					// snapshot; the interval/backoff retries.
-					ctx.attempts += 1
-					ctx.roundInFlight = undefined
-					runtime.emit({
-						type: 'endpoints.discovery_failed',
-						error: event.error,
-						attempt: ctx.attempts,
-						retryable: event.retryable,
-					})
-					return {
-						effects: [
-							{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' },
-						],
-					}
 				case 'endpoints.discovery.force':
 				case 'endpoints.timer.discovery_interval':
 				case 'endpoints.timer.discovery_backoff':
-					if (ctx.roundInFlight) return ignored()
+					if (ctx.roundInFlight) {
+						return ignored()
+					}
+
+					if (
+						ctx.retryAt !== undefined &&
+						event.type !== 'endpoints.timer.discovery_backoff'
+					) {
+						return ignored()
+					}
+
 					return {
 						effects: [
 							{ type: 'endpoints.effect.timer.clear', which: 'discovery_backoff' },

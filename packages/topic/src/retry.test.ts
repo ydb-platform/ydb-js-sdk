@@ -1,6 +1,6 @@
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
-import { MessageSizeError, RpcError, Status } from '@ydbjs/grpc'
+import { MessageSizeError, ProtocolError, RpcError, Status, TransportError } from '@ydbjs/grpc'
 import { expect, test } from 'vitest'
 
 import { isRetryableTopicError } from './retry.ts'
@@ -27,4 +27,12 @@ test('reconnects a reader after an indeterminate idempotent stream failure', () 
 test.for(['request', 'response'] as const)('does not retry a local %s size limit', (direction) => {
 	expect(isRetryableTopicError(new MessageSizeError(direction, 1024))).toBe(false)
 	expect(isRetryableTopicError(new RpcError(Status.RESOURCE_EXHAUSTED, 'Rate limit'))).toBe(true)
+})
+
+test('retries transport overload but stops on local protocol failures', () => {
+	let reset = new TransportError(Status.RESOURCE_EXHAUSTED, 'HTTP/2 reset')
+	let malformed = new ProtocolError(Status.INTERNAL, 'Malformed grpc-status')
+
+	expect(isRetryableTopicError(reset)).toBe(true)
+	expect(isRetryableTopicError(malformed)).toBe(false)
 })

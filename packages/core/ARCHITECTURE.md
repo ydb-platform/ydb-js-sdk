@@ -50,7 +50,7 @@ Global guard: `endpoints.close` from any non-terminal state → `closed` (immedi
 | discovering    | close                                            | closed           | immediate shutdown                                              |
 | ready/degraded | round_succeeded                                  | ready            | apply round (revive/add/retire + blanket un-ban)                |
 | ready/degraded | round_succeeded (0 endpoints)                    | —                | rejected — keep last snapshot/registry, arm backoff             |
-| ready/degraded | round_failed                                     | ready/degraded   | background failure is **never** terminal; arm backoff           |
+| ready/degraded | round_failed                                     | ready/degraded   | keep snapshot and follow the discovery policy below             |
 | ready/degraded | discovery.force / timer.interval / timer.backoff | —                | single-flight (dropped while a round is in flight)              |
 | ready/degraded | node_shutdown                                    | ready / degraded | retire the node and retry with backoff if routing becomes empty |
 | ready/degraded | rpc_failed                                       | ready / degraded | pessimize the node and refresh at or above the health threshold |
@@ -113,7 +113,8 @@ hard-pin, and the pile-relaxed last-resort tiers still route if every pile is un
   Losing the last routable node schedules discovery with backoff.
   Only one round runs at a time. An in-flight round can supply a replacement, and further losses leave a pending retry in place.
   If filtering out shutdown nodes leaves an empty result, the driver preserves the current routing snapshot and retries with backoff.
-  A non-retryable failure during initial discovery is terminal.
+  While a server-directed backoff is pending, neither the interval nor a forced refresh can start another round. The existing snapshot remains usable.
+  A non-retryable failure terminates initial discovery. During background refresh the driver keeps the existing snapshot without scheduling a retry. If the last node shuts down during that refresh, its loss still triggers one replacement lookup with backoff.
 
 ### Retired-connection lifecycle (churn-avoidance)
 

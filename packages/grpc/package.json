@@ -42,6 +42,7 @@
 		"registry": "https://registry.npmjs.org/"
 	},
 	"scripts": {
+		"generate": "npx --yes --package=@bufbuild/buf@1.75.0 --package=@bufbuild/protoc-gen-es@2.17.0 buf generate",
 		"clean": "rm -rf dist",
 		"build": "tsc && tsc -p type-tests",
 		"test": "vitest --run"
@@ -52,9 +53,7 @@
 	},
 	"engineStrict": true,
 	"dependencies": {
+		"@bufbuild/protobuf": "^2.16.0",
 		"@ydbjs/abortable": "^7.0.0-alpha.0"
-	},
-	"devDependencies": {
-		"@bufbuild/protobuf": "2.17.0"
 	}
 }

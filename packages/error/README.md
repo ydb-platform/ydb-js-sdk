@@ -22,6 +22,11 @@ npm install @ydbjs/error@alpha
 
 `TransactionCompletionError` from `@ydbjs/error` means the database commit succeeded but a completion hook failed. Its `committed` field is `true`, and `cause` contains the original hook error. Replaying the transaction would repeat work already committed.
 
+### Server-directed retries
+
+`isServiceError(error)` also recognizes errors from earlier versions of the transport. Check for `error.unpackDetails` before calling it on a `ServiceError`.
+Use `error.unpackDetails(IssueMessageSchema)` with `IssueMessageSchema` from `@ydbjs/api/operation` to read YDB issues in response order. The gRPC transport supplies `error.retryAt` independently of the YDB issue.
+
 ### Handling YDB Errors
 
 ```ts

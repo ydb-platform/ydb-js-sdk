@@ -9,7 +9,7 @@ import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import type { TransitionResult, TransitionRuntime } from '@ydbjs/fsm'
 
-import { isRetryableTopicError } from '../retry.js'
+import { type RetryBackoff, isRetryableTopicError, retryTimer } from '../retry.js'
 
 import type { AckStatus, WriteAck } from './types.js'
 
@@ -103,7 +103,7 @@ export type GlobalTimerName =
 	| 'graceful_timeout'
 	| 'flush_tick'
 
-export type TimerRef = { which: GlobalTimerName }
+export type TimerRef = { which: Exclude<GlobalTimerName, 'retry_backoff'> } | RetryBackoff
 
 export type WriterEvent =
 	// user (dispatched by the facade)
@@ -606,6 +606,13 @@ let toReconnecting = function toReconnecting(
 	if (error !== undefined) {
 		ctx.lastError = error
 	}
+
+	let retry: WriterEffect = { type: 'writer.effect.timer.schedule', ...retryTimer(error) }
+
+	if (runtime.state === 'reconnecting') {
+		return { effects: [retry] }
+	}
+
 	// Reconnecting must not restart the batching delay for already accepted messages.
 	ctx.batchDue = ctx.messages.length > 0
 
@@ -614,13 +621,15 @@ let toReconnecting = function toReconnecting(
 		attempt: ctx.attempts,
 		...(error !== undefined && { error }),
 	})
+
 	// The disconnected transport already released its stream; connect reopens it.
 	let effects: WriterEffect[] = [
 		{ type: 'writer.effect.timer.clear', which: 'start_timeout' },
 		{ type: 'writer.effect.timer.clear', which: 'flush_tick' },
 		{ type: 'writer.effect.timer.clear', which: 'update_token' },
-		{ type: 'writer.effect.timer.schedule', which: 'retry_backoff' },
+		retry,
 	]
+
 	// Arm the terminal deadline only when recovery is bounded. Unbounded (Infinity)
 	// means reconnect forever — the transition owns that policy so the emitted effects
 	// reflect it (model-testable), instead of the runtime silently dropping the timer.
@@ -753,20 +762,14 @@ export let writerTransition = function writerTransition(
 					}
 
 					ctx.attempts += 1
+
 					return { state: 'connecting', effects: connectEffects(ctx) }
 				case 'writer.stream.disconnected':
 					if (!isRetryableWriterError(event.error, ctx.retryOnSchemeError)) {
 						return terminate(ctx, 'errored', event.error, runtime)
 					}
 
-					if (state === 'connecting') {
-						return toReconnecting(ctx, event.error, runtime)
-					}
-
-					if (event.error !== undefined) {
-						ctx.lastError = event.error
-					}
-					return
+					return toReconnecting(ctx, event.error, runtime)
 				case 'writer.timer.recovery_window':
 					if (ctx.closeRequested) {
 						return ignored(state, event)

@@ -133,9 +133,9 @@ export class SessionTransport implements Disposable {
 					runtime.emit({ type: 'transport.stream.started', sessionId: effect.sessionId })
 				},
 
-				'transport.effect.mark_disconnected': (_ctx, _effect, runtime) => {
+				'transport.effect.mark_disconnected': (_ctx, effect, runtime) => {
 					this.#markDisconnected()
-					runtime.emit({ type: 'transport.stream.disconnected' })
+					runtime.emit({ type: 'transport.stream.disconnected', reason: effect.reason })
 				},
 
 				'transport.effect.notify_watches': () => {
@@ -286,11 +286,11 @@ export class SessionTransport implements Disposable {
 				// oxlint-disable-next-line no-await-in-loop
 				await abortable(combined.signal, this.#readyDeferred.promise)
 				combined.signal.throwIfAborted()
+
 				return
-			} catch (error) {
-				if (combined.signal.aborted) {
-					throw error
-				}
+			} catch {
+				// A terminal disconnect can abort the wait after the reconnect marker rejects it.
+				combined.signal.throwIfAborted()
 			}
 		}
 	}

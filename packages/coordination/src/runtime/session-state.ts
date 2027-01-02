@@ -7,6 +7,20 @@ import { YDBError } from '@ydbjs/error'
 import { SessionClosedError, SessionExpiredError } from '../errors.js'
 import type { TransitionResult, TransitionRuntime } from '@ydbjs/fsm'
 
+// The client can resume iteration after the session has released its timers.
+export class RecoveryWindowExpiredError extends SessionExpiredError {
+	#retryAt: number
+
+	constructor(retryAt: number) {
+		super('Recovery window expired')
+		this.#retryAt = retryAt
+	}
+
+	get retryAt() {
+		return this.#retryAt
+	}
+}
+
 export type SessionState =
 	| 'idle'
 	| 'ready'
@@ -18,10 +32,8 @@ export type SessionState =
 
 export type SessionCtx = {
 	sessionId: bigint | null
-	retryScheduled: boolean
 	hasEverConnected: boolean
 	recoveryScheduled: boolean
-	startTimeoutScheduled: boolean
 }
 
 // Events the session FSM reacts to. Transport-level concerns (ping/pong,
@@ -33,13 +45,13 @@ export type SessionEvent =
 	| { type: 'session.abort'; reason?: unknown }
 	| { type: 'session.destroy'; reason?: unknown }
 	| { type: 'session.transport.started'; sessionId: bigint }
-	| { type: 'session.transport.disconnected'; reason?: unknown }
+	| { type: 'session.transport.disconnected'; retryAt?: number }
 	| { type: 'session.transport.stopped'; sessionId?: bigint }
 	| { type: 'session.transport.failure'; status: StatusIds_StatusCode; issues?: unknown[] }
 	| { type: 'session.transport.fatal'; error: unknown }
 	| { type: 'session.timer.start_timeout' }
 	| { type: 'session.timer.retry_backoff_elapsed' }
-	| { type: 'session.timer.recovery_window_expired' }
+	| { type: 'session.timer.recovery_window_expired'; retryAt?: number }
 
 // Effects the session FSM emits. The transport is autonomous — the session
 // FSM only issues high-level lifecycle commands: connect, stop, close.
@@ -48,7 +60,7 @@ export type SessionEffect =
 	| { type: 'session.effect.transport.stop' }
 	| { type: 'session.effect.transport.close' }
 	| { type: 'session.effect.timer.schedule_start_timeout' }
-	| { type: 'session.effect.timer.schedule_retry_backoff' }
+	| { type: 'session.effect.timer.schedule_retry_backoff'; retryAt?: number }
 	| { type: 'session.effect.timer.schedule_recovery_window' }
 	| { type: 'session.effect.timer.clear_start_timeout' }
 	| { type: 'session.effect.timer.clear_retry_backoff' }
@@ -67,8 +79,6 @@ export let createSessionCtx = function createSessionCtx(): SessionCtx {
 		sessionId: null,
 		hasEverConnected: false,
 		recoveryScheduled: false,
-		retryScheduled: false,
-		startTimeoutScheduled: false,
 	}
 }
 
@@ -96,17 +106,6 @@ export let toSessionFailureReason = function toSessionFailureReason(
 	return new YDBError(status, (issues || []) as any[])
 }
 
-export let clearReconnectScheduling = function clearReconnectScheduling(ctx: SessionCtx): void {
-	ctx.retryScheduled = false
-	ctx.recoveryScheduled = false
-}
-
-export let clearAllScheduling = function clearAllScheduling(context: SessionCtx): void {
-	context.retryScheduled = false
-	context.recoveryScheduled = false
-	context.startTimeoutScheduled = false
-}
-
 export let sessionTransition = function sessionTransition(
 	ctx: SessionCtx,
 	event: SessionEvent,
@@ -117,7 +116,7 @@ export let sessionTransition = function sessionTransition(
 	// Global handlers — apply regardless of current state.
 
 	if (state !== 'closed' && event.type === 'session.destroy') {
-		clearAllScheduling(ctx)
+		ctx.recoveryScheduled = false
 
 		return {
 			state: 'closed',
@@ -135,7 +134,7 @@ export let sessionTransition = function sessionTransition(
 	}
 
 	if (state !== 'closed' && state !== 'expired' && event.type === 'session.transport.fatal') {
-		clearAllScheduling(ctx)
+		ctx.recoveryScheduled = false
 
 		return {
 			state: 'expired',
@@ -151,7 +150,7 @@ export let sessionTransition = function sessionTransition(
 
 	// One recovery window spans backoff and every handshake until sessionStarted.
 	if (event.type === 'session.timer.recovery_window_expired' && ctx.recoveryScheduled) {
-		clearAllScheduling(ctx)
+		ctx.recoveryScheduled = false
 
 		return {
 			state: 'expired',
@@ -161,10 +160,39 @@ export let sessionTransition = function sessionTransition(
 				{ type: 'session.effect.timer.clear_recovery_window' },
 				{
 					type: 'session.effect.runtime.mark_expired',
-					reason: new SessionExpiredError('Recovery window expired'),
+					reason: new RecoveryWindowExpiredError(event.retryAt ?? 0),
 				},
 			],
 		}
+	}
+
+	if (
+		(state === 'connecting' && event.type === 'session.timer.start_timeout') ||
+		(isSessionLiveState(state) && event.type === 'session.transport.disconnected')
+	) {
+		let retryAt = event.type === 'session.transport.disconnected' ? event.retryAt : undefined
+
+		if (state === 'reconnecting' && retryAt === undefined) {
+			return
+		}
+
+		let effects: SessionEffect[] = []
+
+		if (state === 'connecting') {
+			effects.push({ type: 'session.effect.timer.clear_start_timeout' })
+		}
+
+		effects.push({
+			type: 'session.effect.timer.schedule_retry_backoff',
+			...(retryAt !== undefined && { retryAt }),
+		})
+
+		if (!ctx.recoveryScheduled) {
+			ctx.recoveryScheduled = true
+			effects.push({ type: 'session.effect.timer.schedule_recovery_window' })
+		}
+
+		return { state: 'reconnecting', effects }
 	}
 
 	// State-specific handlers.
@@ -172,8 +200,6 @@ export let sessionTransition = function sessionTransition(
 	switch (state) {
 		case 'idle': {
 			if (event.type === 'session.start') {
-				ctx.startTimeoutScheduled = true
-
 				return {
 					state: 'connecting',
 					effects: [
@@ -184,7 +210,7 @@ export let sessionTransition = function sessionTransition(
 			}
 
 			if (event.type === 'session.close' || event.type === 'session.abort') {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				let reason =
 					event.type === 'session.abort'
@@ -210,8 +236,7 @@ export let sessionTransition = function sessionTransition(
 			if (event.type === 'session.transport.started') {
 				ctx.sessionId = event.sessionId
 				ctx.hasEverConnected = true
-				ctx.startTimeoutScheduled = false
-				clearReconnectScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'ready',
@@ -227,7 +252,7 @@ export let sessionTransition = function sessionTransition(
 				event.type === 'session.transport.failure' &&
 				isTerminalSessionStatus(event.status)
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'expired',
@@ -243,32 +268,8 @@ export let sessionTransition = function sessionTransition(
 				}
 			}
 
-			if (
-				event.type === 'session.timer.start_timeout' ||
-				event.type === 'session.transport.disconnected'
-			) {
-				ctx.startTimeoutScheduled = false
-
-				if (!ctx.retryScheduled) {
-					ctx.retryScheduled = true
-				}
-
-				if (!ctx.recoveryScheduled) {
-					ctx.recoveryScheduled = true
-				}
-
-				return {
-					state: 'reconnecting',
-					effects: [
-						{ type: 'session.effect.timer.clear_start_timeout' },
-						{ type: 'session.effect.timer.schedule_retry_backoff' },
-						{ type: 'session.effect.timer.schedule_recovery_window' },
-					],
-				}
-			}
-
 			if (event.type === 'session.close' || event.type === 'session.abort') {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'closing',
@@ -285,29 +286,11 @@ export let sessionTransition = function sessionTransition(
 		}
 
 		case 'ready': {
-			if (event.type === 'session.transport.disconnected') {
-				if (!ctx.retryScheduled) {
-					ctx.retryScheduled = true
-				}
-
-				if (!ctx.recoveryScheduled) {
-					ctx.recoveryScheduled = true
-				}
-
-				return {
-					state: 'reconnecting',
-					effects: [
-						{ type: 'session.effect.timer.schedule_retry_backoff' },
-						{ type: 'session.effect.timer.schedule_recovery_window' },
-					],
-				}
-			}
-
 			if (
 				event.type === 'session.transport.failure' &&
 				isTerminalSessionStatus(event.status)
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'expired',
@@ -324,7 +307,7 @@ export let sessionTransition = function sessionTransition(
 			}
 
 			if (event.type === 'session.close' || event.type === 'session.abort') {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'closing',
@@ -344,8 +327,7 @@ export let sessionTransition = function sessionTransition(
 			if (event.type === 'session.transport.started') {
 				ctx.sessionId = event.sessionId
 				ctx.hasEverConnected = true
-				ctx.startTimeoutScheduled = false
-				clearReconnectScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'ready',
@@ -358,9 +340,6 @@ export let sessionTransition = function sessionTransition(
 			}
 
 			if (event.type === 'session.timer.retry_backoff_elapsed') {
-				ctx.retryScheduled = false
-				ctx.startTimeoutScheduled = true
-
 				return {
 					state: 'connecting',
 					effects: [
@@ -374,7 +353,7 @@ export let sessionTransition = function sessionTransition(
 				event.type === 'session.transport.failure' &&
 				isTerminalSessionStatus(event.status)
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'expired',
@@ -391,7 +370,7 @@ export let sessionTransition = function sessionTransition(
 			}
 
 			if (event.type === 'session.close' || event.type === 'session.abort') {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'closing',
@@ -412,7 +391,7 @@ export let sessionTransition = function sessionTransition(
 				event.type === 'session.transport.stopped' ||
 				event.type === 'session.transport.disconnected'
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'closed',
@@ -433,7 +412,7 @@ export let sessionTransition = function sessionTransition(
 				event.type === 'session.transport.failure' &&
 				isTerminalSessionStatus(event.status)
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'expired',
@@ -493,7 +472,7 @@ export type TransportEffect =
 	| { type: 'transport.effect.send_pong'; opaque: bigint }
 	| { type: 'transport.effect.send_stop' }
 	| { type: 'transport.effect.mark_ready'; sessionId: bigint }
-	| { type: 'transport.effect.mark_disconnected' }
+	| { type: 'transport.effect.mark_disconnected'; reason?: unknown }
 	| { type: 'transport.effect.notify_watches' }
 	| { type: 'transport.effect.finalize'; reason: unknown }
 
@@ -623,6 +602,22 @@ export let transportTransition = function transportTransition(
 		}
 	}
 
+	if (
+		(state === 'connecting' || state === 'ready') &&
+		(event.type === 'transport.stream.ended' || event.type === 'transport.stream.error')
+	) {
+		return {
+			state: 'disconnected',
+			effects: [
+				{ type: 'transport.effect.close_stream' },
+				{
+					type: 'transport.effect.mark_disconnected',
+					reason: event.type === 'transport.stream.error' ? event.error : undefined,
+				},
+			],
+		}
+	}
+
 	switch (state) {
 		case 'idle': {
 			if (event.type === 'transport.connect') {
@@ -696,19 +691,6 @@ export let transportTransition = function transportTransition(
 				return
 			}
 
-			if (
-				event.type === 'transport.stream.ended' ||
-				event.type === 'transport.stream.error'
-			) {
-				return {
-					state: 'disconnected',
-					effects: [
-						{ type: 'transport.effect.close_stream' },
-						{ type: 'transport.effect.mark_disconnected' },
-					],
-				}
-			}
-
 			if (event.type === 'transport.stop' || event.type === 'transport.close') {
 				return {
 					state: 'closed',
@@ -750,19 +732,6 @@ export let transportTransition = function transportTransition(
 
 				// response and watch are handled inline by effects (not FSM concern)
 				return
-			}
-
-			if (
-				event.type === 'transport.stream.ended' ||
-				event.type === 'transport.stream.error'
-			) {
-				return {
-					state: 'disconnected',
-					effects: [
-						{ type: 'transport.effect.close_stream' },
-						{ type: 'transport.effect.mark_disconnected' },
-					],
-				}
 			}
 
 			if (event.type === 'transport.stop') {

@@ -91,6 +91,10 @@ await using writer = createTopicWriter(driver, {
 })
 ```
 
+### Reconnects
+
+Readers and writers wait for both the local backoff and the minimum delay requested by an overloaded server. A late response cannot shorten the pending backoff or extend `recoveryWindowMs`.
+
 ## Reader
 
 ### Options
