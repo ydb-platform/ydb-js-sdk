@@ -504,3 +504,28 @@ test('accepts exponential backoff and jitter', async () => {
 	await expect(result).resolves.eq('success')
 	expect(attempts).eq(2)
 })
+
+test('cancellation in the dynamic budget stops before the next delay', async () => {
+	let controller = new AbortController()
+	let reason = new Error('cancelled')
+	let strategy = vi.fn(() => 0)
+
+	let result = retry(
+		{
+			signal: controller.signal,
+			retry: true,
+			budget: ({ error }) => {
+				if (error) {
+					controller.abort(reason)
+				}
+
+				return 2
+			},
+			strategy,
+		},
+		() => Promise.reject(new Error('retryable'))
+	)
+
+	await expect(result).rejects.toBe(reason)
+	expect(strategy).not.toHaveBeenCalled()
+})

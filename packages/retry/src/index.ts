@@ -73,12 +73,9 @@ async function runLoop<R>(
 	// retry.attempt ctx so the consumer can stamp `ydb.retry.backoff` on
 	// the corresponding span. `0` for the first attempt.
 	let pendingBackoffMs = 0
-	let budget: number
+	let budget = attemptBudget()
 
-	while (
-		ctx.attempt <
-		(budget = typeof config.budget === 'number' ? config.budget : config.budget!(ctx, config))
-	) {
+	while (ctx.attempt < budget) {
 		let ac = new AbortController()
 		using linkedSignal = linkSignals(cfg.signal, ac.signal)
 
@@ -151,6 +148,18 @@ async function runLoop<R>(
 
 	throw ctx.error
 
+	function attemptBudget(): number {
+		if (typeof config.budget !== 'function') {
+			return config.budget ?? Infinity
+		}
+
+		config.signal?.throwIfAborted()
+		let limit = config.budget(ctx, config)
+		config.signal?.throwIfAborted()
+
+		return limit
+	}
+
 	function finishFailedAttempt(signal: AbortSignal, startedAt: number): number | undefined {
 		let error = ctx.error
 		let attempt = ctx.attempt
@@ -175,7 +184,10 @@ async function runLoop<R>(
 				return undefined
 			}
 
-			if (attempt >= budget) {
+			// A dynamic budget can change with the latest failure. Decide before waiting.
+			budget = attemptBudget()
+
+			if (!(attempt < budget)) {
 				outcome = 'exhausted'
 
 				return undefined

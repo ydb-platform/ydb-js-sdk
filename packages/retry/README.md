@@ -141,7 +141,8 @@ let dynamicBudget: RetryBudget = (ctx) => {
 }
 ```
 
-Pass it as `budget` in the configuration alongside a retry predicate appropriate for those errors.
+The SDK evaluates the budget once before the first attempt and once after each retryable failure, before computing a delay or calling `onRetry`.
+The callback returns the total attempt limit, including completed attempts. If the limit is reached, the last error is returned immediately.
 A larger budget does not make a non-retryable error retryable.
 
 ### Combining strategies

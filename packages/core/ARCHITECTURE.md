@@ -50,7 +50,7 @@ Global guard: `endpoints.close` from any non-terminal state → `closed` (immedi
 | discovering    | close                                            | closed           | immediate shutdown                                              |
 | ready/degraded | round_succeeded                                  | ready            | apply round (revive/add/retire + blanket un-ban)                |
 | ready/degraded | round_succeeded (0 endpoints)                    | —                | rejected — keep last snapshot/registry, arm backoff             |
-| ready/degraded | round_failed                                     | ready/degraded   | background failure is **never** terminal; arm backoff           |
+| ready/degraded | round_failed                                     | ready/degraded   | keep snapshot and follow the discovery policy below             |
 | ready/degraded | discovery.force / timer.interval / timer.backoff | —                | single-flight (dropped while a round is in flight)              |
 | ready/degraded | node_shutdown                                    | ready / degraded | retire the node and retry with backoff if routing becomes empty |
 | ready/degraded | rpc_failed                                       | ready / degraded | pessimize the node and refresh at or above the health threshold |

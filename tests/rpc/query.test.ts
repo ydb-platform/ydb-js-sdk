@@ -76,3 +76,35 @@ test.for([
 		expect(server.commits).toHaveLength(1)
 	}
 )
+
+test('a budget exhausted by the last RPC error skips backoff after rollback', async (tc) => {
+	using server = await startClientServer({
+		async *executeQuery() {
+			if (server.executions.length === 1) {
+				throw new RpcError(Status.RESOURCE_EXHAUSTED, 'busy', {
+					'grpc-status-details-bin': statusDetails(2006),
+				})
+			}
+
+			yield resultPart([1])
+		},
+	})
+	await using sql = query(server.driver)
+	let onRetry = vi.fn()
+	let strategy = vi.fn(() => 0)
+
+	let result = sql.transaction(
+		{
+			signal: tc.signal,
+			retry: { budget: ({ error }) => (error ? 1 : 3), strategy },
+			onRetry,
+		},
+		async (tx) => await tx`SELECT 1 AS id`
+	)
+
+	await expect(result).rejects.toMatchObject({ code: Status.RESOURCE_EXHAUSTED, details: 'busy' })
+	expect(server.executions).toHaveLength(1)
+	expect(server.rollbacks).toHaveLength(1)
+	expect(strategy).not.toHaveBeenCalled()
+	expect(onRetry).not.toHaveBeenCalled()
+})

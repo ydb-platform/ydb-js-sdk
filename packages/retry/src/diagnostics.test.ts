@@ -97,21 +97,24 @@ test('publishes tracing:ydb:retry.attempt with backoffMs (0 for first, >0 after 
 	using trace = collectTrace('tracing:ydb:retry.attempt')
 
 	let calls = 0
-	await retry(
-		// strategy: 25ms — first failure waits ~25ms before the second attempt
-		{ retry: true, budget: 5, strategy: 25, idempotent: false },
-		async () => {
-			calls++
-			if (calls < 2) throw new Error('again')
-			return 'ok'
-		}
-	)
 
-	expect(trace.start).toHaveLength(2)
-	let [first, second] = trace.start as Array<{ attempt: number; backoffMs: number }>
-	expect(first.attempt).toBe(1)
-	expect(first.backoffMs).toBe(0)
-	expect(second.attempt).toBe(2)
+	await retry({ retry: true, budget: 5, strategy: 25 }, () => {
+		calls++
+
+		if (calls < 2) {
+			throw new Error('again')
+		}
+
+		return 'ok'
+	})
+
+	expect(trace.start).toMatchObject([
+		{ attempt: 1, backoffMs: 0 },
+		{ attempt: 2, backoffMs: expect.any(Number) },
+	])
+
+	let second = trace.start[1] as { backoffMs: number }
+
 	expect(second.backoffMs).toBeGreaterThan(0)
 	expect(second.backoffMs).toBeLessThanOrEqual(25)
 })
@@ -222,4 +225,50 @@ test('tracing:ydb:retry.run.error carries outcome=exhausted when budget runs out
 
 	expect(trace.error).toHaveLength(1)
 	expect(trace.error[0]).toMatchObject({ outcome: 'exhausted' })
+})
+
+test('uses the last retryable error to admit the next attempt exactly once', async () => {
+	using completed = collect('ydb:retry.attempt.completed')
+	let failure = new Error('retry once')
+	let decisions: unknown[] = []
+	let calls = 0
+
+	let result = await retry(
+		{
+			budget: ({ error }) => {
+				decisions.push(error)
+
+				return error === failure ? 2 : 1
+			},
+			retry: true,
+			strategy: 0,
+		},
+		() => {
+			calls++
+
+			if (calls === 1) {
+				throw failure
+			}
+
+			return 'done'
+		}
+	)
+
+	expect(result).toBe('done')
+	expect(decisions).toEqual([null, failure])
+	expect(completed.payloads).toMatchObject([
+		{ attempt: 1, outcome: 'retried' },
+		{ attempt: 2, outcome: 'success' },
+	])
+})
+
+test('reports exhaustion before a disallowed retry can be scheduled', async () => {
+	using completed = collect('ydb:retry.attempt.completed')
+	let error = new Error('no more attempts')
+	let call = () => Promise.reject(error)
+
+	let result = retry({ budget: (ctx) => (ctx.error ? 1 : 2), retry: true, strategy: 0 }, call)
+
+	await expect(result).rejects.toBe(error)
+	expect(completed.payloads).toMatchObject([{ attempt: 1, outcome: 'exhausted' }])
 })
