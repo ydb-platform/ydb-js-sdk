@@ -179,7 +179,7 @@ Every code path that uses `retry()` — driver discovery, query execution, trans
 | ----------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tracing:ydb:retry.run`       | tracing | `{ idempotent: boolean, outcome?: RetryOutcome }` — whole retry loop. `outcome` is set on the ctx before resolve / throw.                                                                                                   |
 | `tracing:ydb:retry.attempt`   | tracing | `{ attempt: number, idempotent: boolean, backoffMs: number }` — a single attempt (including the first); `backoffMs` is the scheduled wait after subtracting the duration of the preceding attempt (`0` for `attempt === 1`) |
-| `ydb:retry.attempt.completed` | publish | `{ attempt: number, idempotent: boolean, outcome: RetryOutcome, issueCode?: number }` — emitted once per attempt. A recognized YDB issue supplies the optional code.                                                        |
+| `ydb:retry.attempt.completed` | publish | `{ attempt: number, idempotent: boolean, outcome: RetryOutcome, issueCode?: number }` — emitted once per attempt. For gRPC `RESOURCE_EXHAUSTED`, `issueCode` comes from the first decodable YDB issue.                      |
 | `ydb:retry.exhausted`         | publish | `{ attempts: number, totalDuration: number, lastError: unknown }` — ms. See below.                                                                                                                                          |
 
 ```ts

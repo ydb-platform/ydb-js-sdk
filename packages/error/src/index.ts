@@ -1,7 +1,6 @@
+import type { RpcError, RpcStatus } from '@ydbjs/grpc'
 import { type MessageJsonType, toJson } from '@bufbuild/protobuf'
 import { type IssueMessage, IssueMessageSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
-
-export { type ServiceError, isServiceError, transientIssueCode } from './grpc.js'
 
 export class YDBIssue {
 	constructor(
@@ -127,4 +126,27 @@ export class TransactionCompletionError extends Error {
 		super('Transaction committed, but its completion hook failed.', { cause })
 		this.name = 'TransactionCompletionError'
 	}
+}
+
+// A service error can come from an older transport loaded by the application.
+export interface ServiceError extends Error, Readonly<RpcStatus> {
+	readonly retryAt?: number
+	unpackDetails?: RpcError['unpackDetails']
+}
+
+export function isServiceError(error: unknown): error is ServiceError {
+	return (
+		error instanceof Error &&
+		'code' in error &&
+		typeof error.code === 'number' &&
+		'details' in error &&
+		typeof error.details === 'string' &&
+		'metadata' in error &&
+		error.metadata !== null &&
+		typeof error.metadata === 'object' &&
+		(!('retryAt' in error) ||
+			error.retryAt === undefined ||
+			typeof error.retryAt === 'number') &&
+		(!('unpackDetails' in error) || typeof error.unpackDetails === 'function')
+	)
 }

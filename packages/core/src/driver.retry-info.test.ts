@@ -1,6 +1,7 @@
 import { create, toBinary } from '@bufbuild/protobuf'
 import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
-import { isServiceError, transientIssueCode } from '@ydbjs/error'
+import { IssueMessageSchema } from '@ydbjs/api/operation'
+import { isServiceError } from '@ydbjs/error'
 import { RpcError, RpcStatusSchema, Server, Status } from '@ydbjs/grpc'
 import { expect, test, vi } from 'vitest'
 
@@ -28,6 +29,7 @@ test.for([
 	{
 		name: 'unknown issue with standard retry info',
 		bytes: statusDetails(9999, 1n, 1),
+		code: 9999,
 		delay: 1001,
 	},
 	{ name: 'truncated status', bytes: statusDetails(2005).subarray(0, -1) },
@@ -80,7 +82,10 @@ test.for([
 			bytes ? Buffer.from(bytes) : undefined
 		)
 		expect(onTrailer).toHaveBeenCalledExactlyOnceWith(error.metadata)
-		expect(transientIssueCode(error)).toBe(code)
 		expect(error.retryAt).toBe(delay === undefined ? undefined : 100 + delay)
+
+		let [issue] = error.unpackDetails?.(IssueMessageSchema) ?? []
+
+		expect(issue?.issueCode).toBe(code)
 	}
 )

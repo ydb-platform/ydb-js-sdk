@@ -3,7 +3,7 @@ import { expect, expectTypeOf, test } from 'vitest'
 import { create } from '@bufbuild/protobuf'
 import { IssueMessageSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
 import type { RpcError } from '@ydbjs/grpc'
-import { CommitError, YDBError, YDBIssue, isServiceError, transientIssueCode } from './index.ts'
+import { CommitError, YDBError, YDBIssue, isServiceError } from './index.ts'
 
 test('recognizes errors from transports without typed details', () => {
 	let error: unknown = Object.assign(new Error('busy'), {
@@ -18,7 +18,7 @@ test('recognizes errors from transports without typed details', () => {
 
 	expectTypeOf(error.unpackDetails).toEqualTypeOf<RpcError['unpackDetails'] | undefined>()
 	expect(error.retryAt).toBeUndefined()
-	expect(transientIssueCode(error)).toBeUndefined()
+	expect(error.unpackDetails).toBeUndefined()
 })
 
 test('maps code, message, severity and nested issues from a protobuf issue message', () => {

@@ -1,15 +1,9 @@
 import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
 
 import { abortable, linkSignals } from '@ydbjs/abortable'
-import { StatusIds_StatusCode } from '@ydbjs/api/operation'
+import { IssueMessageSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { loggers } from '@ydbjs/debug'
-import {
-	CommitError,
-	TransactionCompletionError,
-	YDBError,
-	isServiceError,
-	transientIssueCode,
-} from '@ydbjs/error'
+import { CommitError, TransactionCompletionError, YDBError, isServiceError } from '@ydbjs/error'
 import { ProtocolError, Status, TransportError } from '@ydbjs/grpc'
 
 import { RetryTimer } from './timer.js'
@@ -38,6 +32,7 @@ type RetryAttemptCtx = { attempt: number; idempotent: boolean; backoffMs: number
 
 let retryRunCh = tracingChannel<RetryRunCtx, RetryRunCtx>('tracing:ydb:retry.run')
 let retryAttemptCh = tracingChannel<RetryAttemptCtx, RetryAttemptCtx>('tracing:ydb:retry.attempt')
+let attemptCompletedCh = dc('ydb:retry.attempt.completed')
 
 export { RetryTimer }
 export * from './config.js'
@@ -103,7 +98,7 @@ async function runLoop<R>(
 			)
 
 			dbg.log('attempt %d: success', attemptNumber)
-			dc('ydb:retry.attempt.completed').publish({
+			attemptCompletedCh.publish({
 				attempt: attemptNumber,
 				idempotent,
 				outcome: 'success' satisfies RetryOutcome,
@@ -211,12 +206,16 @@ async function runLoop<R>(
 				runCtx.outcome = outcome
 			}
 
-			dc('ydb:retry.attempt.completed').publish({
-				attempt,
-				idempotent,
-				outcome,
-				...(rejection && { issueCode: transientIssueCode(rejection) }),
-			})
+			if (attemptCompletedCh.hasSubscribers) {
+				let [issue] = rejection?.unpackDetails?.(IssueMessageSchema) ?? []
+
+				attemptCompletedCh.publish({
+					attempt,
+					idempotent,
+					outcome,
+					...(issue && { issueCode: issue.issueCode }),
+				})
+			}
 		}
 	}
 }
