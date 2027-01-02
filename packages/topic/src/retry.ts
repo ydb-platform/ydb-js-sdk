@@ -1,6 +1,6 @@
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { YDBError } from '@ydbjs/error'
-import { isRetryableError, isRetryableStreamError } from '@ydbjs/retry'
+import { RetryTimer, isRetryableError, isRetryableStreamError } from '@ydbjs/retry'
 import { getRpcRetryInfo } from '@ydbjs/retry/grpc'
 import { ClientError, Status } from 'nice-grpc'
 
@@ -34,9 +34,9 @@ let backoffDelay = function backoffDelay(attempts: number): number {
 	return Math.round(capped / 2 + Math.random() * (capped / 2))
 }
 
-export type RetryTimer = { which: 'retry_backoff'; serverAt?: number; policyAt?: number }
+export type RetryBackoff = { which: 'retry_backoff'; serverAt?: number; policyAt?: number }
 
-export function retryTimer(error: unknown, policyAt?: number): RetryTimer {
+export function retryTimer(error: unknown, policyAt?: number): RetryBackoff {
 	let info = getRpcRetryInfo(error)
 	return {
 		which: 'retry_backoff',
@@ -45,15 +45,36 @@ export function retryTimer(error: unknown, policyAt?: number): RetryTimer {
 	}
 }
 
-export function createRetryDelay() {
-	let retryAt = 0
-	return (attempts: number, pending: boolean, timer: RetryTimer) => {
-		let now = performance.now()
-		// The init watchdog may already have selected a jittered deadline.
-		let policy = timer.policyAt ?? (pending ? retryAt : now + backoffDelay(attempts))
-		let next = Math.max(policy, timer.serverAt ?? 0)
-		if (pending && next <= retryAt) return undefined
-		retryAt = next
-		return Math.max(0, Math.ceil(next - now))
-	}
+export type TopicTimers = Map<string, ReturnType<typeof setTimeout> | RetryTimer>
+
+export function clearTimer(timers: TopicTimers, key: string): void {
+	let timer = timers.get(key)
+	if (!timer) return
+	if (timer instanceof RetryTimer) timer[Symbol.dispose]()
+	else clearTimeout(timer)
+	timers.delete(key)
+}
+
+export function scheduleReconnect(
+	ctx: { timers: TopicTimers; attempts: number },
+	backoff: RetryBackoff,
+	reconnect: () => void
+): void {
+	let current = ctx.timers.get(backoff.which)
+	let pending = current instanceof RetryTimer ? current.retryAt : undefined
+	// A late rejection must not redraw jitter or shorten the watchdog's backoff.
+	let policyAt = backoff.policyAt ?? pending ?? performance.now() + backoffDelay(ctx.attempts)
+	let retryAt = Math.max(policyAt, backoff.serverAt ?? 0)
+	if (pending !== undefined && retryAt <= pending) return
+
+	clearTimer(ctx.timers, backoff.which)
+	let retry = new RetryTimer(
+		retryAt,
+		() => {
+			ctx.timers.delete(backoff.which)
+			reconnect()
+		},
+		{ ref: false }
+	)
+	ctx.timers.set(backoff.which, retry)
 }

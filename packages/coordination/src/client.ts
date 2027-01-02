@@ -1,10 +1,9 @@
-import { addAbortListener } from 'node:events'
 import { aborted } from 'node:util'
 import { linkSignals } from '@ydbjs/abortable'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
+import { RetryTimer } from '@ydbjs/retry'
 
-import { createDeferred } from './runtime/session-registry.js'
 import { RecoveryWindowExpiredError } from './runtime/session-state.js'
 
 import {
@@ -120,13 +119,10 @@ let shouldOpenNextSession = async function shouldOpenNextSession(
 
 	let reason = session.signal.reason
 	if (!(reason instanceof RecoveryWindowExpiredError)) return true
-	let delay = Math.ceil(reason.retryAt - performance.now())
-	if (delay <= 0) return true
-	let ready = createDeferred<void>()
-	using cancel = externalSignal && addAbortListener(externalSignal, () => ready.resolve())
-	void cancel
-	let timer = setTimeout(ready.resolve, delay)
-	await ready.promise
-	clearTimeout(timer)
+	try {
+		await RetryTimer.waitUntil(reason.retryAt, externalSignal)
+	} catch (error) {
+		if (!externalSignal?.aborted) throw error
+	}
 	return !externalSignal?.aborted
 }

@@ -158,3 +158,20 @@ test('createSession reports a terminal gRPC rejection during the first handshake
 	stream.disconnect(error)
 	await expect(opening).rejects.toBe(error)
 })
+
+test('async disposal completes during server-directed reconnect backoff', async (tc) => {
+	vi.useFakeTimers()
+	let { iterator, stream, session } = await openPersistent(tc.signal)
+	stream.disconnect(await overloadedError(1000))
+	await vi.advanceTimersByTimeAsync(100)
+	expect(session.status).toBe('reconnecting')
+
+	{
+		await using active = session
+		expect(active.signal.aborted).toBe(false)
+	}
+
+	expect(session.status).toBe('closed')
+	expect(vi.getTimerCount()).toBe(0)
+	await expect(iterator.next()).resolves.toMatchObject({ done: true })
+})

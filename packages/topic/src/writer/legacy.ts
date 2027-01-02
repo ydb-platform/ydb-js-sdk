@@ -2,10 +2,10 @@ import type { Driver } from '@ydbjs/core'
 import {
 	type RetryConfig,
 	type RetryContext,
+	RetryTimer,
 	defaultRetryConfig,
 	isRetryableError,
 } from '@ydbjs/retry'
-import { getRpcRetryInfo } from '@ydbjs/retry/grpc'
 import { ClientError, Status } from 'nice-grpc'
 
 import { WriterWithStats } from './writer-progress.js'
@@ -56,13 +56,8 @@ function retryPolicy(config: RetryConfig): WriterPolicy {
 				typeof policy.strategy === 'function'
 					? policy.strategy(context, policy)
 					: (policy.strategy ?? 0)
-			let retryAt = started + delay
-			if (
-				getRpcRetryInfo(error) &&
-				(!Number.isFinite(delay) || retryAt - performance.now() > 2_147_483_647)
-			)
-				return undefined
-			return retryAt
+			if (!RetryTimer.supportsDelay(delay)) return undefined
+			return started + delay
 		},
 	}
 }

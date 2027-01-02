@@ -5,7 +5,7 @@ import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 import { type MachineRuntime, createMachineRuntime } from '@ydbjs/fsm'
 
-import { createRetryDelay } from '../retry.js'
+import { type TopicTimers, clearTimer, scheduleReconnect } from '../retry.js'
 
 import { maxSendBytes } from './transport-options.js'
 import { parseReadSettings } from './read-settings.js'
@@ -51,7 +51,7 @@ type ReaderEnv = {
 
 	updateTokenIntervalMs: number
 	gracefulShutdownTimeoutMs: number
-	timers: Map<string, ReturnType<typeof setTimeout>>
+	timers: TopicTimers
 }
 
 type FullCtx = ReaderCtx & ReaderEnv
@@ -63,12 +63,12 @@ export type ReaderRuntime = {
 let dbg = loggers.topic.extend('reader')
 let evdbg = dbg.extend('event')
 
-let timerEvent = function timerEvent(ref: TimerRef): ReaderEvent {
+let timerEvent = function timerEvent(
+	ref: Exclude<TimerRef, { which: 'retry_backoff' }>
+): ReaderEvent {
 	switch (ref.which) {
 		case 'start_timeout':
 			return { type: 'reader.timer.start_timeout' }
-		case 'retry_backoff':
-			return { type: 'reader.timer.retry_backoff' }
 		case 'recovery_window':
 			return { type: 'reader.timer.recovery_window' }
 		case 'update_token':
@@ -111,19 +111,8 @@ let timerKey = function timerKey(ref: TimerRef): string {
 	return 'partitionKey' in ref ? `${ref.which}:${ref.partitionKey}` : ref.which
 }
 
-let clearTimerByKey = function clearTimerByKey(ctx: FullCtx, key: string): void {
-	let handle = ctx.timers.get(key)
-	if (handle) {
-		clearTimeout(handle)
-		ctx.timers.delete(key)
-	}
-}
-
 let finalize = function finalize(ctx: FullCtx, reason: unknown): void {
-	for (let handle of ctx.timers.values()) {
-		clearTimeout(handle)
-	}
-	ctx.timers.clear()
+	for (let key of ctx.timers.keys()) clearTimer(ctx.timers, key)
 	releaseState(ctx)
 	delete ctx.onPartitionSessionStart
 	delete ctx.onPartitionSessionStop
@@ -242,7 +231,6 @@ export function createReaderRuntime(driver: Driver, options: TopicReaderOptions)
 		}
 	)
 
-	let retryDelay = createRetryDelay()
 	let machine = createMachineRuntime<
 		ReaderState,
 		ReaderCtx,
@@ -427,12 +415,14 @@ export function createReaderRuntime(driver: Driver, options: TopicReaderOptions)
 				if (effect.which === 'recovery_window' && fullCtx.timers.has(key)) {
 					return
 				}
-				let delay =
-					effect.which === 'retry_backoff'
-						? retryDelay(fullCtx.attempts, fullCtx.timers.has('retry_backoff'), effect)
-						: delayFor(fullCtx, effect.which)
-				if (delay === undefined) return
-				clearTimerByKey(fullCtx, key)
+				if (effect.which === 'retry_backoff') {
+					scheduleReconnect(fullCtx, effect, () =>
+						runtime.dispatch({ type: 'reader.timer.retry_backoff' })
+					)
+					return
+				}
+				let delay = delayFor(fullCtx, effect.which)
+				clearTimer(fullCtx.timers, key)
 
 				let repeating = effect.which === 'update_token'
 				let event = timerEvent(effect)
@@ -449,7 +439,7 @@ export function createReaderRuntime(driver: Driver, options: TopicReaderOptions)
 			},
 
 			'reader.effect.timer.clear': (fullCtx, effect) => {
-				clearTimerByKey(fullCtx, timerKey(effect))
+				clearTimer(fullCtx.timers, timerKey(effect))
 			},
 
 			'reader.effect.finalize': (fullCtx, effect) => finalize(fullCtx, effect.reason),

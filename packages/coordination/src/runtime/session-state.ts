@@ -632,6 +632,18 @@ export let transportTransition = function transportTransition(
 		}
 	}
 
+	if (
+		(state === 'connecting' || state === 'disconnected') &&
+		(event.type === 'transport.stop' || event.type === 'transport.close')
+	) {
+		// Without a ready stream there is no peer to acknowledge sessionStop.
+		if (event.type === 'transport.stop') runtime.emit({ type: 'transport.stream.disconnected' })
+		return {
+			state: 'closed',
+			effects: [{ type: 'transport.effect.finalize', reason: new SessionClosedError() }],
+		}
+	}
+
 	switch (state) {
 		case 'idle': {
 			if (event.type === 'transport.connect') {
@@ -705,19 +717,6 @@ export let transportTransition = function transportTransition(
 				return
 			}
 
-			if (event.type === 'transport.stop' || event.type === 'transport.close') {
-				return {
-					state: 'closed',
-					effects: [
-						{ type: 'transport.effect.close_stream' },
-						{
-							type: 'transport.effect.finalize',
-							reason: new Error('Transport closed'),
-						},
-					],
-				}
-			}
-
 			return
 		}
 
@@ -787,18 +786,6 @@ export let transportTransition = function transportTransition(
 				return {
 					state: 'connecting',
 					effects: [{ type: 'transport.effect.open_stream' }],
-				}
-			}
-
-			if (event.type === 'transport.stop' || event.type === 'transport.close') {
-				return {
-					state: 'closed',
-					effects: [
-						{
-							type: 'transport.effect.finalize',
-							reason: new Error('Transport closed'),
-						},
-					],
 				}
 			}
 

@@ -2,7 +2,7 @@ import { abortable } from '@ydbjs/abortable'
 import { CoordinationServiceDefinition } from '@ydbjs/api/coordination'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
-import { isRetryableError } from '@ydbjs/retry'
+import { RetryTimer, isRetryableError } from '@ydbjs/retry'
 import { getRpcRetryInfo } from '@ydbjs/retry/grpc'
 import { ClientError, Status } from 'nice-grpc'
 
@@ -51,16 +51,17 @@ type SessionEnv = {
 	closedDeferred: Deferred<void>
 
 	timerStartTimeout: ReturnType<typeof setTimeout> | null
-	timerRetryBackoff: ReturnType<typeof setTimeout> | null
+	timerRetryBackoff: RetryTimer | null
 	timerRecoveryWindow: ReturnType<typeof setTimeout> | null
 }
 
 type FullCtx = SessionCtx & SessionEnv
 
-let clearTimer = function clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
-	if (timer) {
-		clearTimeout(timer)
-	}
+let clearTimer = function clearTimer(
+	timer: ReturnType<typeof setTimeout> | RetryTimer | null
+): null {
+	if (timer instanceof RetryTimer) timer[Symbol.dispose]()
+	else if (timer) clearTimeout(timer)
 
 	return null
 }
@@ -83,11 +84,7 @@ let mapTransportOutput = function mapTransportOutput(
 			let error = output.reason
 			if (error instanceof ClientError && error.code === Status.RESOURCE_EXHAUSTED) {
 				let info = getRpcRetryInfo(error)
-				// An overflowing Node timer would send another request almost immediately.
-				if (
-					!isRetryableError(error) ||
-					(info && (!Number.isFinite(retryBackoff) || retryBackoff > 2_147_483_647))
-				) {
+				if (!isRetryableError(error) || (info && !RetryTimer.supportsDelay(retryBackoff))) {
 					return { type: 'session.destroy', reason: error }
 				}
 				if (info) return { type: 'session.transport.disconnected', retryAt: info.retryAt }
@@ -134,8 +131,7 @@ export function createRuntime(
 	let retryBackoff = options.retryBackoff ?? 30
 	let startTimeout = options.startTimeout ?? 3_000
 	let recoveryWindow = options.recoveryWindow ?? 30_000
-	let retryAt = 0
-	let hinted = false
+	let reopenAt = 0
 	let finalStatus: 'closed' | 'expired' | undefined
 
 	let finalize = (reason: unknown, kind: 'closed' | 'expired'): void => {
@@ -221,21 +217,17 @@ export function createRuntime(
 
 			'session.effect.timer.schedule_retry_backoff': (ctx, effect, runtime) => {
 				let now = performance.now()
-				let minimum = effect.retryAt ?? 0
-				hinted = effect.retryAt !== undefined
-				// A late rejection can extend the watchdog's backoff without restarting it.
-				if (ctx.timerRetryBackoff && minimum <= retryAt) return
-				let delay = Math.max(
-					ctx.timerRetryBackoff ? 0 : ctx.retryBackoff,
-					Math.ceil(minimum - now)
-				)
-				retryAt = now + delay
-				dbg.log('disconnected from %s, retrying in %dms', ctx.path, delay)
-				ctx.timerRetryBackoff = clearTimer(ctx.timerRetryBackoff)
-				ctx.timerRetryBackoff = setTimeout(() => {
+				let pending = ctx.timerRetryBackoff?.retryAt
+				let retryAt = Math.max(pending ?? now + ctx.retryBackoff, effect.retryAt ?? 0)
+				reopenAt = effect.retryAt === undefined ? 0 : retryAt
+				if (pending === retryAt) return
+
+				dbg.log('disconnected from %s, retrying in %dms', ctx.path, retryAt - now)
+				ctx.timerRetryBackoff?.[Symbol.dispose]()
+				ctx.timerRetryBackoff = new RetryTimer(retryAt, () => {
 					ctx.timerRetryBackoff = null
 					runtime.dispatch({ type: 'session.timer.retry_backoff_elapsed' })
-				}, delay)
+				})
 			},
 
 			'session.effect.timer.schedule_recovery_window': (ctx, _effect, runtime) => {
@@ -248,7 +240,7 @@ export function createRuntime(
 					ctx.timerRecoveryWindow = null
 					runtime.dispatch({
 						type: 'session.timer.recovery_window_expired',
-						retryAt: hinted ? retryAt : 0,
+						retryAt: reopenAt,
 					})
 				}, ctx.recoveryWindow)
 			},

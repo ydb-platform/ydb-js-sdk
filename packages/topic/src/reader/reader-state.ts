@@ -2,7 +2,7 @@ import type { Timestamp } from '@bufbuild/protobuf/wkt'
 import { loggers } from '@ydbjs/debug'
 import type { TransitionResult, TransitionRuntime } from '@ydbjs/fsm'
 
-import { type RetryTimer, isRetryableTopicError, retryTimer } from '../retry.js'
+import { type RetryBackoff, isRetryableTopicError, retryTimer } from '../retry.js'
 
 import { TopicPartitionSession } from '../partition-session.js'
 
@@ -172,7 +172,7 @@ export type TimerName = GlobalTimerName | PartitionTimerName
 // Timer control payload — partitionKey is required exactly when the name is partition_*.
 export type TimerRef =
 	| { which: Exclude<GlobalTimerName, 'retry_backoff'> }
-	| RetryTimer
+	| RetryBackoff
 	| { which: PartitionTimerName; partitionKey: string }
 
 // Typed server-stream events, classified from the protobuf in mapTransportOutput.

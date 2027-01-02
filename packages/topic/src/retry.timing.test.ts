@@ -52,9 +52,15 @@ test.for([
 	{ strategy: 1300, rejectAt: 200, retryAt: 1300 },
 	{ strategy: 0, rejectAt: 30_010, retryAt: 30_810 },
 	{ strategy: 31_000, rejectAt: 30_010, retryAt: 31_000 },
+	{
+		strategy: 3_000_000_000,
+		rejectAt: 30_010,
+		retryAt: undefined,
+		error: new ClientError('/topic', Status.UNAVAILABLE, 'network'),
+	},
 ])(
 	'factory writer respects strategy $strategy and a rejection at $rejectAt ms',
-	async ({ strategy, rejectAt, retryAt }, tc) => {
+	async ({ strategy, rejectAt, retryAt, error }, tc) => {
 		vi.useFakeTimers()
 		tc.onTestFinished(() => {
 			vi.clearAllTimers()
@@ -72,9 +78,11 @@ test.for([
 		await stream.waitForInit()
 		await vi.advanceTimersByTimeAsync(rejectAt)
 		void peer.waitForNextStream().then(() => retries.push(performance.now()))
-		stream.fail(await overloadedError(800))
-		await vi.advanceTimersByTimeAsync(retryAt - rejectAt)
-		expect(retries).toEqual([retryAt])
+		stream.fail(error ?? (await overloadedError(800)))
+		await vi.advanceTimersByTimeAsync(retryAt === undefined ? 1 : retryAt - rejectAt)
+		expect(retries).toEqual(retryAt === undefined ? [] : [retryAt])
+		let failure = await writer.close().catch((cause: unknown) => cause)
+		expect(failure).toBe(error)
 	}
 )
 

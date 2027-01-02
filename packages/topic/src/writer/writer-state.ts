@@ -9,7 +9,7 @@ import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import type { TransitionResult, TransitionRuntime } from '@ydbjs/fsm'
 
-import { type RetryTimer, isRetryableTopicError, retryTimer } from '../retry.js'
+import { type RetryBackoff, isRetryableTopicError, retryTimer } from '../retry.js'
 
 import type { AckStatus, WriteAck } from './types.js'
 
@@ -107,7 +107,7 @@ export type GlobalTimerName =
 	| 'graceful_timeout'
 	| 'flush_tick'
 
-export type TimerRef = { which: Exclude<GlobalTimerName, 'retry_backoff'> } | RetryTimer
+export type TimerRef = { which: Exclude<GlobalTimerName, 'retry_backoff'> } | RetryBackoff
 
 export type WriterEvent =
 	// user (dispatched by the facade)
