@@ -97,7 +97,9 @@ let options: RetryConfig = {
 `RetryConfig` and `RetryContext` are exported from `@ydbjs/retry`; `RetryBudget` is exported from `@ydbjs/retry/budget`, and `RetryStrategy` from `@ydbjs/retry/strategy`.
 Strategy helpers are available through the root `strategies` namespace or the `/strategy` subpath.
 
-The default policy retries gRPC `ABORTED` and service `RESOURCE_EXHAUSTED` errors. A local gRPC send-size limit is terminal.
+The default policy retries gRPC `ABORTED` and service `RESOURCE_EXHAUSTED` errors. Explicit gRPC send and receive size rejections are terminal.
+When YDB reports a transient rejection (issue 2005 or 2006) with a valid `RetryInfo`, the driver preserves the original error and records the minimum delay. The next attempt waits for both the configured backoff from the start of the attempt and the server delay from the rejection. A hint cannot enable retries that the policy forbids or extend the attempt budget. If a server-directed wait or the combined backoff exceeds the Node.js timer limit (2,147,483,647 ms), the operation fails with the original error. This also applies if a custom strategy returns an invalid delay for that rejection. An explicit message size rejection remains terminal even with a custom retry predicate.
+Older servers can omit these details. Missing retry information alone does not imply a message size error.
 gRPC `INTERNAL` and `UNAVAILABLE` require `idempotent: true` because the outcome may be unknown.
 
 Aborting `signal` always stops the retry loop without consulting the retry predicate, even when its reason looks retryable.

@@ -1,6 +1,8 @@
 import { type MessageJsonType, toJson } from '@bufbuild/protobuf'
 import { type IssueMessage, IssueMessageSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
 
+export { attachRpcRetryInfo, getRpcRetryInfo } from './retry-info.js'
+
 export class YDBIssue {
 	constructor(
 		public code: number,

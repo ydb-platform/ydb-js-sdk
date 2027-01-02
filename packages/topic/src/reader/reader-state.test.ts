@@ -1,8 +1,9 @@
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
-import { YDBError } from '@ydbjs/error'
+import { YDBError, attachRpcRetryInfo } from '@ydbjs/error'
 import { expect, test } from 'vitest'
 import { ClientError, Status } from 'nice-grpc'
 
+import { statusDetails } from '../../../../tests/grpc-status.ts'
 import { isRetryableTopicError } from '../retry.ts'
 import {
 	type OffsetRange,
@@ -229,6 +230,25 @@ test('becomes ready and issues the initial full-buffer read request', () => {
 	expect(outputs(h, 'reader.session')[0]).toMatchObject({ sessionId: 's1' })
 	let sends = h.effects.filter((e) => e.type === 'reader.effect.send.read_request')
 	expect(sends).toHaveLength(1)
+})
+
+test('applies a server delay only to the reconnect after that rejection', () => {
+	let h = mk()
+	let error = new ClientError('/topic', Status.RESOURCE_EXHAUSTED, 'busy')
+	attachRpcRetryInfo(error, statusDetails(2006))
+	step(h, { type: 'reader.start' })
+	step(h, { type: 'reader.stream.disconnected', error })
+	expect(h.effects).toContainEqual({
+		type: 'reader.effect.timer.schedule',
+		which: 'retry_backoff',
+		minimumDelayMs: 1251,
+	})
+	step(h, { type: 'reader.timer.retry_backoff' })
+	step(h, { type: 'reader.timer.start_timeout' })
+	expect(h.effects).toContainEqual({
+		type: 'reader.effect.timer.schedule',
+		which: 'retry_backoff',
+	})
 })
 
 test('reconnects on a retryable disconnect', () => {

@@ -1,15 +1,34 @@
 import { loggers } from '@ydbjs/debug'
-import { ClientError, type ClientMiddleware } from 'nice-grpc'
+import { attachRpcRetryInfo, getRpcRetryInfo } from '@ydbjs/error'
+import { ClientError, type ClientMiddleware, Status } from 'nice-grpc'
 
 let log = loggers.grpc
 
 export const debug: ClientMiddleware = async function* (call, options) {
 	let hasError = false
+	let details: Uint8Array | undefined
 	try {
-		return yield* call.next(call.request, options)
+		return yield* call.next(call.request, {
+			...options,
+			onTrailer(trailer) {
+				details = trailer.get('grpc-status-details-bin')
+				options.onTrailer?.(trailer)
+			},
+		})
 	} catch (error) {
 		hasError = true
 		if (error instanceof ClientError) {
+			if (error.code === Status.RESOURCE_EXHAUSTED && details) {
+				attachRpcRetryInfo(error, details)
+				let info = getRpcRetryInfo(error)
+				if (info)
+					log.log(
+						'%s: YDB issue %d, minimum delay %d ms',
+						error.path,
+						info.issueCode,
+						info.retryDelayMs
+					)
+			}
 			log.log('%s', error.message)
 		} else if (error instanceof Error && error.name === 'AbortError') {
 			log.log('%s %s: %s', call.method.path, 'CANCELLED', error.message)

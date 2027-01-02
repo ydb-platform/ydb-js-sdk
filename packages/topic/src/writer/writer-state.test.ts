@@ -3,9 +3,11 @@ import { create } from '@bufbuild/protobuf'
 
 import { isRetryableTopicError } from '../retry.ts'
 import type { TransitionRuntime } from '@ydbjs/fsm'
-import { YDBError } from '@ydbjs/error'
+import { YDBError, attachRpcRetryInfo } from '@ydbjs/error'
 import { IssueMessageSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { ClientError, Status } from 'nice-grpc'
+
+import { statusDetails, unsafeRetries } from '../../../../tests/grpc-status.ts'
 
 import {
 	type BufferedMessage,
@@ -385,6 +387,30 @@ test('emits flushed once the buffer drains after a flush request', () => {
 })
 
 // ── reconnect ────────────────────────────────────────────────────────────────────
+
+test.for(unsafeRetries)(
+	'a custom writer policy cannot replay $details after $delay ms with floor $seconds',
+	({ details, seconds, delay }) => {
+		let ctx = ctxWith({ hasEverConnected: true, retryDelay: () => delay })
+		let error = new ClientError('/topic', Status.RESOURCE_EXHAUSTED, details)
+		if (seconds !== null) attachRpcRetryInfo(error, statusDetails(2006, seconds, 0))
+		let d = drive('ready', { type: 'writer.stream.disconnected', error }, ctx)
+		expect(d.state).toBe('errored')
+		expect(d.emitted).toContainEqual({ type: 'writer.error', error })
+	}
+)
+
+test('carries the server delay on the writer reconnect timer', () => {
+	let ctx = ctxWith({ hasEverConnected: true })
+	let error = new ClientError('/topic', Status.RESOURCE_EXHAUSTED, 'busy')
+	attachRpcRetryInfo(error, statusDetails(2005))
+	let disconnect = drive('ready', { type: 'writer.stream.disconnected', error }, ctx)
+	expect(disconnect.effects).toContainEqual({
+		type: 'writer.effect.timer.schedule',
+		which: 'retry_backoff',
+		minimumDelayMs: 1251,
+	})
+})
 
 test('reconnects on a retryable stream disconnect', () => {
 	let ctx = ctxWith({ hasEverConnected: true })

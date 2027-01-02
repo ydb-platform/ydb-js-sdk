@@ -337,6 +337,8 @@ await client.dropNode('/local/my-app')
 | `startTimeout`   | `number` (ms) | `3_000`  | Timeout for the initial session handshake                     |
 | `retryBackoff`   | `number` (ms) | `30`     | Base delay between reconnect attempts                         |
 
+When YDB supplies a minimum retry delay for an overloaded stream, the SDK waits for the longer of that delay and `retryBackoff`. The original recovery window still applies. If the session expires first, `openSession()` waits for the remainder of that delay before creating a replacement. If gRPC rejects a message as too large or Node cannot schedule the required delay, the session closes with the original gRPC error in `session.signal.reason`.
+
 ---
 
 ## Error classes

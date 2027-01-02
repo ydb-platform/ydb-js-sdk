@@ -9,7 +9,7 @@ import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import type { TransitionResult, TransitionRuntime } from '@ydbjs/fsm'
 
-import { isRetryableTopicError } from '../retry.js'
+import { canScheduleWriterRetry, isRetryableTopicError, retryTimer } from '../retry.js'
 
 import type { AckStatus, WriteAck } from './types.js'
 
@@ -147,7 +147,7 @@ export type WriterEffect =
 			messages: StreamWriteMessage_WriteRequest_MessageData[]
 	  }
 	| { type: 'writer.effect.send.update_token' }
-	| ({ type: 'writer.effect.timer.schedule' } & TimerRef)
+	| ({ type: 'writer.effect.timer.schedule'; minimumDelayMs?: number } & TimerRef)
 	| ({ type: 'writer.effect.timer.clear' } & TimerRef)
 	| { type: 'writer.effect.finalize'; reason: unknown }
 
@@ -192,7 +192,7 @@ function isRetryableWriterError(error: unknown, ctx: WriterCtx): boolean {
 
 	if (ctx.retryDelay) {
 		let delay = ctx.retryDelay(error)
-		if (delay === undefined) return false
+		if (delay === undefined || !canScheduleWriterRetry(error, delay)) return false
 		ctx.retryDelayMs = delay
 		return true
 	}
@@ -648,7 +648,7 @@ let toReconnecting = function toReconnecting(
 		{ type: 'writer.effect.timer.clear', which: 'start_timeout' },
 		{ type: 'writer.effect.timer.clear', which: 'flush_tick' },
 		{ type: 'writer.effect.timer.clear', which: 'update_token' },
-		{ type: 'writer.effect.timer.schedule', which: 'retry_backoff' },
+		{ type: 'writer.effect.timer.schedule', ...retryTimer(error) },
 	]
 	// Arm the terminal deadline only when recovery is bounded. Unbounded (Infinity)
 	// means reconnect forever — the transition owns that policy so the emitted effects

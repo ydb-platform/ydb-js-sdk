@@ -1,7 +1,7 @@
 import type { SessionResponse } from '@ydbjs/api/coordination'
 import type { Driver } from '@ydbjs/core'
 
-import { createDeferred } from './session-registry.ts'
+import { type Deferred, createDeferred } from './session-registry.ts'
 import type { SessionRuntime, SessionStatus } from './session-runtime.ts'
 
 // ── fake stream infrastructure ─────────────────────────────────────────────────
@@ -11,7 +11,7 @@ export type FakeStreamHandle = {
 	/** Push a server response message into the open stream. */
 	respond(response: SessionResponse): void
 	/** End the stream as if the transport was lost. */
-	disconnect(): void
+	disconnect(error?: Error): void
 }
 
 export type FakeDriverHandle = {
@@ -55,14 +55,16 @@ export let makeFakeDriver = function makeFakeDriver(): FakeDriverHandle {
 				): AsyncIterable<SessionResponse> {
 					let signal = opts?.signal
 					// Readers waiting for the next stream item.
-					let readers: Array<(result: IteratorResult<SessionResponse>) => void> = []
+					let readers: Deferred<IteratorResult<SessionResponse>>[] = []
 					let queue: SessionResponse[] = []
 					let done = false
+					let failure: Error | undefined
 
 					let finish = function finish(): void {
 						done = true
 						for (let reader of readers.splice(0)) {
-							reader({ value: undefined as unknown as SessionResponse, done: true })
+							if (failure) reader.reject(failure)
+							else reader.resolve({ value: undefined, done: true })
 						}
 					}
 
@@ -80,12 +82,13 @@ export let makeFakeDriver = function makeFakeDriver(): FakeDriverHandle {
 						respond(response) {
 							if (done) return
 							if (readers.length > 0) {
-								readers.shift()!({ value: response, done: false })
+								readers.shift()!.resolve({ value: response, done: false })
 							} else {
 								queue.push(response)
 							}
 						},
-						disconnect() {
+						disconnect(error) {
+							failure = error
 							finish()
 						},
 					}
@@ -103,15 +106,15 @@ export let makeFakeDriver = function makeFakeDriver(): FakeDriverHandle {
 										})
 									}
 									if (done) {
+										if (failure) return Promise.reject(failure)
 										return Promise.resolve({
 											value: undefined as unknown as SessionResponse,
 											done: true,
 										})
 									}
-									let { promise, resolve } =
-										createDeferred<IteratorResult<SessionResponse>>()
-									readers.push(resolve)
-									return promise
+									let reader = createDeferred<IteratorResult<SessionResponse>>()
+									readers.push(reader)
+									return reader.promise
 								},
 							}
 						},

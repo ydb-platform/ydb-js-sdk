@@ -5,6 +5,11 @@ import { expect, test } from 'vitest'
 
 import { isRetryableTopicError } from './retry.ts'
 
+test('a quota description containing "larger than" is not a gRPC size rejection', () => {
+	let error = new ClientError('/topic', Status.RESOURCE_EXHAUSTED, 'Queue larger than usual')
+	expect(isRetryableTopicError(error)).toBe(true)
+})
+
 test('reconnects live topic streams after a server deadline', () => {
 	let error = new ClientError('/topic', Status.DEADLINE_EXCEEDED, 'Stream deadline expired')
 	expect(isRetryableTopicError(error)).toBe(true)

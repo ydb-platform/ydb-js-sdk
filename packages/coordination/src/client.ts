@@ -1,8 +1,10 @@
+import { addAbortListener } from 'node:events'
 import { linkSignals } from '@ydbjs/abortable'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 
 import { createDeferred } from './runtime/session-registry.js'
+import { remainingRetryDelay } from './runtime/session-runtime.js'
 
 import {
 	type CoordinationNodeConfig,
@@ -125,9 +127,17 @@ let shouldOpenNextSession = async function shouldOpenNextSession(
 	}
 	await deferred.promise
 
-	if (externalSignal?.aborted) {
+	if (externalSignal?.aborted || session.status !== 'expired') {
 		return false
 	}
 
-	return session.status === 'expired'
+	let delay = remainingRetryDelay(session.signal)
+	if (delay <= 0) return true
+	let ready = createDeferred<void>()
+	let cancel = externalSignal && addAbortListener(externalSignal, () => ready.resolve())
+	let timer = setTimeout(ready.resolve, delay)
+	await ready.promise
+	clearTimeout(timer)
+	cancel?.[Symbol.dispose]()
+	return !externalSignal?.aborted
 }

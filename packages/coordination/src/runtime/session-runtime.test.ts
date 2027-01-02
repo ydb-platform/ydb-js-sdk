@@ -1,5 +1,9 @@
+import { getEventListeners } from 'node:events'
+import { attachRpcRetryInfo } from '@ydbjs/error'
+import { ClientError, Status } from 'nice-grpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { CoordinationClient } from '../client.ts'
 import { createRuntime } from './session-runtime.ts'
 import { CoordinationSession } from '../session.ts'
 import {
@@ -13,6 +17,156 @@ import {
 // Ensure fake timers are never leaked across tests.
 afterEach(() => {
 	vi.useRealTimers()
+})
+
+// ── stream retry decisions ─────────────────────────────────────────────────────
+
+function overloaded() {
+	let error = new ClientError('/Session', Status.RESOURCE_EXHAUSTED, 'busy')
+	// google.rpc.Status containing a one-second RetryInfo and YDB issue 2006.
+	attachRpcRetryInfo(
+		error,
+		Buffer.from(
+			'CAgaMAoodHlwZS5nb29nbGVhcGlzLmNvbS9nb29nbGUucnBjLlJldHJ5SW5mbxIECgIIARoxCip0eXBlLmdvb2dsZWFwaXMuY29tL1lkYi5Jc3N1ZS5Jc3N1ZU1lc3NhZ2USAyDWDw==',
+			'base64'
+		)
+	)
+	return error
+}
+
+test.for([
+	{ phase: 'connecting', retryBackoff: 30, delay: 1000 },
+	{ phase: 'ready', retryBackoff: 30, delay: 1000 },
+	{ phase: 'reconnecting', retryBackoff: 30, delay: 1000 },
+	{ phase: 'ready', retryBackoff: 1500, delay: 1500 },
+])(
+	'session reconnect honors RetryInfo during $phase with backoff=$retryBackoff',
+	async ({ phase, retryBackoff, delay }) => {
+		vi.useFakeTimers()
+		let { driver, waitForNextStream } = makeFakeDriver()
+		using session = new CoordinationSession(driver, { path: '/test', retryBackoff })
+		let stream = await waitForNextStream()
+		if (phase === 'ready') {
+			stream.respond(sessionStartedResponse(1n))
+			await session.waitReady()
+		} else if (phase === 'reconnecting') {
+			await vi.advanceTimersByTimeAsync(3000) // Trigger the start timeout.
+		}
+		await settle()
+		expect(session.status).toBe(phase)
+		stream.disconnect(overloaded())
+		await vi.advanceTimersByTimeAsync(delay - 1)
+		expect(session.status).toBe('reconnecting')
+		await vi.advanceTimersByTimeAsync(1)
+		expect(session.status).toBe('connecting')
+		// A subsequent disconnect without details must not reuse the old hint.
+		let next = await waitForNextStream()
+		next.disconnect(new ClientError('/Session', Status.RESOURCE_EXHAUSTED, 'busy'))
+		await vi.advanceTimersByTimeAsync(retryBackoff)
+		expect(session.status).toBe('connecting')
+	}
+)
+
+test.for([800, 1200])(
+	'RetryInfo keeps the original %i ms recovery window',
+	async (recoveryWindow) => {
+		vi.useFakeTimers()
+		let { driver, waitForNextStream } = makeFakeDriver()
+		using session = new CoordinationSession(driver, { path: '/test', recoveryWindow })
+		let stream = await waitForNextStream()
+		stream.disconnect(overloaded())
+		await vi.advanceTimersByTimeAsync(recoveryWindow - 1)
+		expect(session.signal.aborted).toBe(false)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(session.status).toBe('expired')
+		expect(vi.getTimerCount()).toBe(0)
+	}
+)
+
+async function interruptedSession(retryBackoff = 30) {
+	vi.useFakeTimers()
+	let { driver, waitForNextStream } = makeFakeDriver()
+	let controller = new AbortController()
+	let client = new CoordinationClient(driver)
+	let options = { recoveryWindow: 800, retryBackoff }
+	let sessions = client.openSession('/test', options, controller.signal)[Symbol.asyncIterator]()
+	let first = sessions.next()
+	let stream = await waitForNextStream()
+	stream.respond(sessionStartedResponse(1n))
+	let previous = await first
+	if (previous.done) throw new Error('Expected a session')
+
+	let opened: number[] = []
+	let start = performance.now()
+	void waitForNextStream().then((next) => {
+		opened.push(performance.now() - start)
+		return next.respond(sessionStartedResponse(2n))
+	})
+	stream.disconnect(overloaded())
+	return { sessions, previous: previous.value, controller, opened }
+}
+
+test.for([
+	{ resumeAt: 0, retryBackoff: 30, expected: 1000 },
+	{ resumeAt: 900, retryBackoff: 30, expected: 1000 },
+	{ resumeAt: 1200, retryBackoff: 30, expected: 1200 },
+	{ resumeAt: 0, retryBackoff: 1400, expected: 1400 },
+])(
+	'openSession respects RetryInfo and $retryBackoff ms backoff when next() runs at $resumeAt ms',
+	async ({ resumeAt, retryBackoff, expected }) => {
+		let { sessions, opened, controller } = await interruptedSession(retryBackoff)
+		await vi.advanceTimersByTimeAsync(resumeAt)
+		let next = sessions.next()
+		await vi.advanceTimersByTimeAsync(expected - resumeAt)
+		expect(opened).toEqual([expected])
+		let replacement = await next
+		if (replacement.done) throw new Error('Expected a replacement session')
+		replacement.value.destroy()
+		expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+	}
+)
+
+test('openSession can be cancelled after expiry while waiting for RetryInfo', async () => {
+	let { sessions, previous, controller, opened } = await interruptedSession()
+	let next = sessions.next()
+	await vi.advanceTimersByTimeAsync(799)
+	expect(previous.status).toBe('reconnecting')
+	await vi.advanceTimersByTimeAsync(1)
+	expect(previous.status).toBe('expired')
+	await vi.advanceTimersByTimeAsync(100)
+	controller.abort()
+	await expect(next).resolves.toMatchObject({ done: true })
+	expect(opened).toEqual([])
+	expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+test.for([
+	{ details: 'Received message larger than max (1025 vs. 1024)', retryBackoff: 30 },
+	{ details: 'Attempted to send message with a size larger than 1024', retryBackoff: 30 },
+	{ details: 'busy', retryBackoff: 3_000_000_000 },
+])('session stops on $details with backoff=$retryBackoff', async ({ details, retryBackoff }) => {
+	vi.useFakeTimers()
+	let { driver, waitForNextStream } = makeFakeDriver()
+	using session = new CoordinationSession(driver, { path: '/test', retryBackoff })
+	let stream = await waitForNextStream()
+	stream.respond(sessionStartedResponse(1n))
+	await session.waitReady()
+	let pending = session
+		.semaphore('test')
+		.create({ limit: 1 })
+		.catch((cause: unknown) => cause)
+	await settle()
+	let error =
+		details === 'busy'
+			? overloaded()
+			: new ClientError('/Session', Status.RESOURCE_EXHAUSTED, details)
+	stream.disconnect(error)
+	await settle()
+	expect(session.status).toBe('closed')
+	expect(session.signal.reason).toBe(error)
+	expect(await pending).toBe(error)
+	expect(vi.getTimerCount()).toBe(0)
 })
 
 // ── waitReady and sessionId ────────────────────────────────────────────────────

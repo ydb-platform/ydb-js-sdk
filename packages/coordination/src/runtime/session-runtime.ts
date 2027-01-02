@@ -2,6 +2,9 @@ import { abortable } from '@ydbjs/abortable'
 import { CoordinationServiceDefinition } from '@ydbjs/api/coordination'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
+import { getRpcRetryInfo } from '@ydbjs/error'
+import { isRetryableError } from '@ydbjs/retry'
+import { ClientError, Status } from 'nice-grpc'
 
 import { SessionClosedError } from '../errors.js'
 import { type Deferred, createDeferred } from './session-registry.js'
@@ -22,6 +25,15 @@ import {
 import { createMachineRuntime } from '@ydbjs/fsm'
 
 let dbg = loggers.coordination.extend('session')
+
+// A session can expire before its backoff ends. Keep the monotonic deadline
+// so openSession() can resume later without retaining a timer.
+let reopenAt = new WeakMap<AbortSignal, number>()
+
+export function remainingRetryDelay(signal: AbortSignal): number {
+	let deadline = reopenAt.get(signal)
+	return deadline === undefined ? 0 : Math.ceil(deadline - performance.now())
+}
 
 export type SessionStatus = SessionState
 
@@ -69,15 +81,31 @@ let clearAllTimers = function clearAllTimers(ctx: FullCtx): void {
 }
 
 // Maps a TransportOutput event to a SessionEvent for the session FSM.
-let mapTransportOutput = function mapTransportOutput(output: TransportOutput): SessionEvent | null {
+let mapTransportOutput = function mapTransportOutput(
+	output: TransportOutput,
+	retryBackoff: number
+): SessionEvent | null {
 	switch (output.type) {
 		case 'transport.stream.started':
 			return { type: 'session.transport.started', sessionId: output.sessionId }
-		case 'transport.stream.disconnected':
+		case 'transport.stream.disconnected': {
+			let error = output.reason
+			if (!(error instanceof ClientError) || error.code !== Status.RESOURCE_EXHAUSTED) {
+				return { type: 'session.transport.disconnected' }
+			}
+			let info = getRpcRetryInfo(error)
+			// Expiry would make openSession() start another stream automatically.
+			if (
+				!isRetryableError(error) ||
+				(info && (!Number.isFinite(retryBackoff) || retryBackoff > 2_147_483_647))
+			) {
+				return { type: 'session.destroy', reason: error }
+			}
 			return {
 				type: 'session.transport.disconnected',
-				...('reason' in output ? { reason: output.reason } : {}),
+				...(info && { retryDelayMs: info.retryDelayMs }),
 			}
+		}
 		case 'transport.stream.stopped':
 			return {
 				type: 'session.transport.stopped',
@@ -201,13 +229,22 @@ export function createRuntime(
 				}, ctx.startTimeout)
 			},
 
-			'session.effect.timer.schedule_retry_backoff': (ctx, _effect, runtime) => {
-				dbg.log('disconnected from %s, retrying in %dms', ctx.path, ctx.retryBackoff)
+			'session.effect.timer.schedule_retry_backoff': (ctx, effect, runtime) => {
+				let delay = ctx.retryBackoff
+				if (effect.minimumDelayMs !== undefined) {
+					delay = Math.max(
+						delay,
+						effect.minimumDelayMs,
+						remainingRetryDelay(ctx.ac.signal)
+					)
+					reopenAt.set(ctx.ac.signal, performance.now() + delay)
+				}
+				dbg.log('disconnected from %s, retrying in %dms', ctx.path, delay)
 				ctx.timerRetryBackoff = clearTimer(ctx.timerRetryBackoff)
 				ctx.timerRetryBackoff = setTimeout(() => {
 					ctx.timerRetryBackoff = null
 					runtime.dispatch({ type: 'session.timer.retry_backoff_elapsed' })
-				}, ctx.retryBackoff)
+				}, delay)
 			},
 
 			'session.effect.timer.schedule_recovery_window': (ctx, _effect, runtime) => {
@@ -253,7 +290,7 @@ export function createRuntime(
 	// Ingest transport events into the session FSM. The transport emits
 	// lifecycle-significant events (started, disconnected, stopped, failure,
 	// fatal) as an AsyncIterable — the session FSM maps and processes them.
-	machineRuntime.ingest(transport.events, mapTransportOutput)
+	machineRuntime.ingest(transport.events, (output) => mapTransportOutput(output, retryBackoff))
 
 	if (outerSignal?.aborted) {
 		onAbort()

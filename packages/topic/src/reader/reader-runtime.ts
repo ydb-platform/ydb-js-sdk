@@ -437,7 +437,7 @@ export function createReaderRuntime(driver: Driver, options: TopicReaderOptions)
 				clearTimerByKey(fullCtx, key)
 
 				let repeating = effect.which === 'update_token'
-				let delay = delayFor(fullCtx, effect.which)
+				let delay = Math.max(delayFor(fullCtx, effect.which), effect.minimumDelayMs ?? 0)
 				let event = timerEvent(effect)
 
 				let handle = repeating

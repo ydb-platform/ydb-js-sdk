@@ -2,7 +2,7 @@ import type { Timestamp } from '@bufbuild/protobuf/wkt'
 import { loggers } from '@ydbjs/debug'
 import type { TransitionResult, TransitionRuntime } from '@ydbjs/fsm'
 
-import { isRetryableTopicError } from '../retry.js'
+import { isRetryableTopicError, retryTimer } from '../retry.js'
 
 import { TopicPartitionSession } from '../partition-session.js'
 
@@ -281,7 +281,7 @@ export type ReaderEffect =
 			session: TopicPartitionSession
 			committedOffset: bigint
 	  }
-	| ({ type: 'reader.effect.timer.schedule' } & TimerRef)
+	| ({ type: 'reader.effect.timer.schedule'; minimumDelayMs?: number } & TimerRef)
 	| ({ type: 'reader.effect.timer.clear' } & TimerRef)
 	| { type: 'reader.effect.finalize'; reason: unknown }
 
@@ -1242,7 +1242,7 @@ let toReconnecting = function toReconnecting(
 	let effects: ReaderEffect[] = [
 		{ type: 'reader.effect.timer.clear', which: 'start_timeout' },
 		{ type: 'reader.effect.timer.clear', which: 'update_token' },
-		{ type: 'reader.effect.timer.schedule', which: 'retry_backoff' },
+		{ type: 'reader.effect.timer.schedule', ...retryTimer(error) },
 	]
 	for (let key of ctx.partitions.keys()) {
 		effects.push({

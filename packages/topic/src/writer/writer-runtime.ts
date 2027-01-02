@@ -268,7 +268,7 @@ export function createWriterRuntime(
 				clearTimerByKey(fullCtx, which)
 
 				let repeating = which === 'update_token' || which === 'flush_tick'
-				let delay = delayFor(fullCtx, which)
+				let delay = Math.max(delayFor(fullCtx, which), effect.minimumDelayMs ?? 0)
 				let event = timerEvent(which)
 
 				let handle = repeating

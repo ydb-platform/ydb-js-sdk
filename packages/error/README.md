@@ -43,6 +43,12 @@ try {
 }
 ```
 
+## gRPC retry information
+
+`getRpcRetryInfo(error)` returns `{ issueCode, retryDelayMs }` for a temporary gRPC rejection reported by the driver. It returns `undefined` for older servers, unknown reasons and malformed hints. The original gRPC code and details stay on the same error.
+
+The driver uses `attachRpcRetryInfo(error, bytes)` to read the binary status trailer on a `RESOURCE_EXHAUSTED` response. It retains only the YDB issue code and delay. Applications normally only need the getter.
+
 ## Development
 
 ### Building the Package

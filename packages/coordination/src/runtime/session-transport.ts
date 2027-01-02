@@ -125,9 +125,9 @@ export class SessionTransport implements Disposable {
 					runtime.emit({ type: 'transport.stream.started', sessionId: effect.sessionId })
 				},
 
-				'transport.effect.mark_disconnected': (_ctx, _effect, runtime) => {
+				'transport.effect.mark_disconnected': (_ctx, effect, runtime) => {
 					this.#markDisconnected()
-					runtime.emit({ type: 'transport.stream.disconnected' })
+					runtime.emit({ type: 'transport.stream.disconnected', reason: effect.reason })
 				},
 
 				'transport.effect.notify_watches': () => {
