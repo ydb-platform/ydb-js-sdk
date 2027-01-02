@@ -23,6 +23,18 @@ test('ClientError with RESOURCE_EXHAUSTED is retryable', () => {
 	expect(isRetryableError(error)).toBe(true)
 })
 
+test.for([
+	'Attempted to send message with a size larger than 1024',
+	'Received message that decompresses to a size larger than 1024',
+	'Received message larger than max (1200 vs 1024)',
+	'Sent message larger than max (1200 vs. 1024)',
+	'SERVER: Received message larger than max (1200 vs. 1024)',
+	'SERVER: Sent message larger than max (1200 vs. 1024)',
+])('rejects a transport size error even for idempotent calls: %s', (details) => {
+	let error = new ClientError('/test', Status.RESOURCE_EXHAUSTED, details)
+	expect(isRetryableError(error, true)).toBe(false)
+})
+
 test('ClientError with UNAVAILABLE is retryable only for idempotent operations', () => {
 	let error = new ClientError('Unavailable', Status.UNAVAILABLE, 'test details')
 	expect(isRetryableError(error, false)).toBe(false)

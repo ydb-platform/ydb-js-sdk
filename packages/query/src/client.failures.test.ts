@@ -438,40 +438,47 @@ test('legacy query cancellation preserves an arbitrary caller abort reason', asy
 	expect(server.executions).toHaveLength(1)
 })
 
-test('tagged transactions do not retry an ExecuteQuery rejected by the client send limit', async (tc) => {
-	using server = await startClientServer(
-		{},
-		{ channelOptions: { 'grpc.max_send_message_length': 1024 } }
-	)
-	await using sql = query(server.driver)
-	let callbacks = 0
-	let retries = 0
-
-	let outcome = await sql
-		.transaction(
+test.for(['send', 'receive'] as const)(
+	'does not replay a transaction after a gRPC %s limit',
+	async (direction, tc) => {
+		using server = await startClientServer(
 			{
-				signal: tc.signal,
-				idempotent: true,
-				retry: { budget: 3, strategy: 0 },
-				onRetry: () => {
-					retries++
+				async *executeQuery() {
+					yield resultPart(Array(512).fill(1))
 				},
 			},
-			async (tx) => {
-				callbacks++
-				await tx`SELECT ${'x'.repeat(2048)} AS payload`
-			}
+			{ channelOptions: { [`grpc.max_${direction}_message_length`]: 1024 } }
 		)
-		.catch((error: unknown) => error)
-	expect(callbacks).toBe(1)
-	expect(retries).toBe(0)
-	expect(server.begins).toHaveLength(1)
-	expect(server.executions).toHaveLength(0)
-	expect(server.commits).toHaveLength(0)
-	expect(outcome).toMatchObject({
-		cause: { code: RpcStatus.RESOURCE_EXHAUSTED, details: expect.stringContaining('1024') },
-	})
-})
+		await using sql = query(server.driver)
+		let callbacks = 0
+		let retries = 0
+
+		let outcome = await sql
+			.transaction(
+				{
+					signal: tc.signal,
+					idempotent: true,
+					retry: { budget: 3, strategy: 0 },
+					onRetry: () => {
+						retries++
+					},
+				},
+				async (tx) => {
+					callbacks++
+					await tx`SELECT ${'x'.repeat(2048)} AS payload`
+				}
+			)
+			.catch((error: unknown) => error)
+		expect(callbacks).toBe(1)
+		expect(retries).toBe(0)
+		expect(server.begins).toHaveLength(1)
+		expect(server.executions).toHaveLength(direction === 'send' ? 0 : 1)
+		expect(server.commits).toHaveLength(0)
+		expect(outcome).toMatchObject({
+			cause: { code: RpcStatus.RESOURCE_EXHAUSTED, details: expect.stringContaining('1024') },
+		})
+	}
+)
 
 test('tagged transactions still retry temporary gRPC RESOURCE_EXHAUSTED responses', async (tc) => {
 	let requests = 0

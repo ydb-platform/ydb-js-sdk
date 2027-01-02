@@ -8,14 +8,8 @@ export function isRetryableTopicError(error: unknown, retryOnSchemeError = false
 		return true
 	}
 
-	// Changing streams cannot make an oversized frame fit; quota exhaustion can recover.
-	if (error instanceof ClientError) {
-		if (error.code === Status.RESOURCE_EXHAUSTED && /larger than/i.test(error.details)) {
-			return false
-		}
-		if (error.code === Status.DEADLINE_EXCEEDED) {
-			return true
-		}
+	if (error instanceof ClientError && error.code === Status.DEADLINE_EXCEEDED) {
+		return true
 	}
 
 	if (
