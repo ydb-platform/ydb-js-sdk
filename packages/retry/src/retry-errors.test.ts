@@ -32,6 +32,7 @@ test.for([
 	'SERVER: Sent message larger than max (1200 vs. 1024)',
 ])('rejects a transport size error even for idempotent calls: %s', (details) => {
 	let error = new ClientError('/test', Status.RESOURCE_EXHAUSTED, details)
+
 	expect(isRetryableError(error, true)).toBe(false)
 })
 

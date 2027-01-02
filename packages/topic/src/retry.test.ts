@@ -12,6 +12,7 @@ test('reconnects live topic streams after a server deadline', () => {
 
 test('reconnects when an overloaded service reports a larger than usual queue', () => {
 	let error = new ClientError('/topic', Status.RESOURCE_EXHAUSTED, 'Queue larger than usual')
+
 	expect(isRetryableTopicError(error)).toBe(true)
 })
 

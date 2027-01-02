@@ -449,6 +449,7 @@ test.for(['send', 'receive'] as const)(
 			},
 			{ channelOptions: { [`grpc.max_${direction}_message_length`]: 1024 } }
 		)
+
 		await using sql = query(server.driver)
 		let callbacks = 0
 		let retries = 0
@@ -465,10 +466,12 @@ test.for(['send', 'receive'] as const)(
 				},
 				async (tx) => {
 					callbacks++
+
 					await tx`SELECT ${'x'.repeat(2048)} AS payload`
 				}
 			)
 			.catch((error: unknown) => error)
+
 		expect(callbacks).toBe(1)
 		expect(retries).toBe(0)
 		expect(server.begins).toHaveLength(1)
