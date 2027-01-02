@@ -1,3 +1,5 @@
+import { once } from 'node:events'
+
 import { create, toBinary } from '@bufbuild/protobuf'
 import { anyPack } from '@bufbuild/protobuf/wkt'
 import { abortable, withResolvers } from '@ydbjs/abortable'
@@ -9,6 +11,7 @@ import { expect, test, vi } from 'vitest'
 
 import { statusDetails } from '../../../tests/rpc/grpc-status.ts'
 import { Driver } from './driver.ts'
+import { addClientMiddleware } from './middleware.ts'
 
 let malformedHint = toBinary(
 	RpcStatusSchema,
@@ -90,6 +93,20 @@ test.for([
 )
 
 test('a background discovery timeout cannot discard a longer server minimum', async (tc) => {
+	// Hold the rejected RPC in application middleware until the round expires.
+	using cleanup = addClientMiddleware(async function* (call, options) {
+		try {
+			return yield* call.next(call.request, options)
+		} catch (error) {
+			if (options.signal && !options.signal.aborted) {
+				await once(options.signal, 'abort', { signal: tc.signal })
+			}
+
+			throw error
+		}
+	})
+	void cleanup
+
 	let requests: number[] = []
 	let refreshed = withResolvers<void>()
 	let server = createServer()

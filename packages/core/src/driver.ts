@@ -50,6 +50,10 @@ import { detectRuntime } from './runtime.js'
 
 let discoveryCh = tracingChannel<{ driver: DriverIdentity }>('tracing:ydb:driver.discovery')
 
+// nice-grpc applies the first middleware closest to the wire. Each dispatch
+// needs its own trailer even if an outer middleware calls next twice.
+let rpcClients = createClientFactory().use(rpcRetryInfoMiddleware)
+
 export type { DriverHooks, EndpointInfo }
 
 export type DriverOptions = {
@@ -173,7 +177,6 @@ export class Driver implements Disposable {
 	#middleware: ClientMiddleware
 
 	#discoveryClient!: Client<typeof DiscoveryServiceDefinition>
-	#discoveryRetryAt = 0
 	#rediscoverTimer?: NodeJS.Timeout
 	// Aborted by close(); links into discovery signals so in-flight rounds
 	// stop ASAP and don't publish ready/failed after driver.closed.
@@ -355,7 +358,7 @@ export class Driver implements Disposable {
 			) as unknown as Channel
 		}
 
-		return createClientFactory().use(this.#middleware).create(service, channel, {
+		return rpcClients.use(this.#middleware).create(service, channel, {
 			'*': this.options.channelOptions,
 		})
 	}
@@ -441,10 +444,7 @@ export class Driver implements Disposable {
 			return call.next(call.request, Object.assign(options, { metadata }))
 		}
 
-		// nice-grpc invokes the first middleware closest to the wire. Each
-		// dispatch needs its own trailer even if an outer middleware calls next twice.
-		let chain = composeClientMiddleware(rpcRetryInfoMiddleware, debug)
-		chain = composeClientMiddleware(chain, stamp)
+		let chain = composeClientMiddleware(debug, stamp)
 		for (let mw of getRegisteredClientMiddlewares()) {
 			chain = composeClientMiddleware(chain, mw)
 		}
@@ -461,6 +461,26 @@ export class Driver implements Disposable {
 		let timeout = this.options['ydb.sdk.discovery_timeout_ms']!
 		let interval = this.options['ydb.sdk.discovery_interval_ms']!
 
+		// Application middleware can outlive the round and mask the rejection with a timeout.
+		let retryAt = 0
+		let rememberRetryAt: ClientMiddleware = async function* (call, options) {
+			try {
+				return yield* call.next(call.request, options)
+			} catch (error) {
+				let hint = getRpcRetryInfo(error)
+				if (hint) {
+					retryAt = Math.max(retryAt, hint.retryAt)
+				}
+
+				throw error
+			}
+		}
+
+		this.#discoveryClient = rpcClients
+			.use(rememberRetryAt)
+			.use(this.#middleware)
+			.create(DiscoveryServiceDefinition, this.#connection.channel)
+
 		dbg.log('discovery enabled, initial timeout %d ms, interval %d ms', timeout, interval)
 
 		this.#discovery(this.#discoverySignal(timeout)).then(
@@ -470,7 +490,7 @@ export class Driver implements Disposable {
 
 		this.#rediscoverTimer = setInterval(() => {
 			// A round can time out before its server-directed wait expires.
-			if (this.#closed || performance.now() < this.#discoveryRetryAt) {
+			if (this.#closed || performance.now() < retryAt) {
 				return
 			}
 
@@ -526,17 +546,8 @@ export class Driver implements Disposable {
 			...defaultRetryConfig,
 			idempotent: true,
 			signal,
-			retry: (error, idempotent) => {
-				let hint = getRpcRetryInfo(error)
-				if (hint) {
-					this.#discoveryRetryAt = hint.retryAt
-				}
-
-				return (
-					error instanceof EmptyDiscoveryResultError ||
-					isRetryableError(error, idempotent)
-				)
-			},
+			retry: (error, idempotent) =>
+				error instanceof EmptyDiscoveryResultError || isRetryableError(error, idempotent),
 			onRetry: (ctx) => {
 				dbg.log('retrying discovery, attempt %d, error: %O', ctx.attempt, ctx.error)
 				this.#safeHook('onDiscoveryError', () =>
@@ -586,11 +597,10 @@ export class Driver implements Disposable {
 	}
 
 	async #fetchEndpoints(signal: AbortSignal) {
-		let client = (this.#discoveryClient ??= createClientFactory()
-			.use(this.#middleware)
-			.create(DiscoveryServiceDefinition, this.#connection.channel))
-
-		let response = await client.listEndpoints({ database: this.database }, { signal })
+		let response = await this.#discoveryClient.listEndpoints(
+			{ database: this.database },
+			{ signal }
+		)
 		assert.ok(response.operation, new DriverResponseError('Missing operation data.'))
 
 		if (response.operation.status !== StatusIds_StatusCode.SUCCESS) {
