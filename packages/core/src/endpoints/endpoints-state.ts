@@ -682,11 +682,18 @@ export let endpointsTransition = function endpointsTransition(
 			attempt: ctx.attempts,
 			retryable: event.retryable,
 		})
+
 		if (!event.retryable) {
-			if (state === 'discovering') return terminate(ctx, event.error, runtime, event.error)
-			// A later scheduled refresh can still replace the current snapshot.
+			if (state === 'discovering') {
+				return terminate(ctx, event.error, runtime, event.error)
+			}
+
+			// No retry is pending. A later loss of routing must be able to start discovery.
+			ctx.attempts = 0
+
 			return
 		}
+
 		ctx.retryAt = event.retryAt
 		return {
 			effects: [{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' }],

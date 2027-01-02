@@ -536,6 +536,34 @@ test('a rejected discovery response keeps its snapshot until the next regular re
 	expect(h.pool.acquire().endpoint.nodeId).toBe(2n)
 })
 
+test.for(['ready', 'degraded'])(
+	'losing the last node starts a new discovery after a rejected refresh in %s',
+	async (state, tc) => {
+		vi.useFakeTimers()
+		tc.onTestFinished(() => {
+			vi.useRealTimers()
+		})
+		using h = setup([endpoint(1)], { discoveryIntervalMs: 60_000 })
+		await h.pool.ready(tc.signal)
+		h.discovery.fail(new MessageSizeError('response', 1))
+		h.discovery.push(discoveryResult([endpoint(2)]))
+
+		if (state === 'degraded') {
+			h.pool.penalize(1n)
+		} else {
+			h.pool.forceRediscovery()
+		}
+		await settle()
+		await vi.advanceTimersByTimeAsync(100)
+		expect(h.discovery.callCount()).toBe(2)
+
+		h.pool.reportNodeShutdown(1n)
+		await settle()
+		await vi.advanceTimersByTimeAsync(100)
+		expect(h.pool.acquire().endpoint.nodeId).toBe(2n)
+	}
+)
+
 test('a forced refresh cannot bypass or restart a pending discovery retry', async (tc) => {
 	vi.useFakeTimers()
 	tc.onTestFinished(() => {

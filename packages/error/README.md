@@ -24,7 +24,8 @@ npm install @ydbjs/error@alpha
 
 ### Server-directed retries
 
-After `isServiceError(error)`, use `transientIssueCode(error)` to read the YDB reason for a temporary rejection. It returns 2005 (node stopping), 2006 (overloaded), or `undefined`. The gRPC transport supplies `error.retryAt` independently of the YDB issue.
+`isServiceError(error)` also recognizes errors from earlier versions of the transport. Check for `error.unpackDetails` before calling it on a `ServiceError`.
+Use `transientIssueCode(error)` to read the YDB reason for a temporary rejection. It returns 2005 (node stopping), 2006 (overloaded), or `undefined`. The gRPC transport supplies `error.retryAt` independently of the YDB issue.
 
 ### Handling YDB Errors
 
