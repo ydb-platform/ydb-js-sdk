@@ -8,8 +8,9 @@ import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import { type RetryContext, defaultRetryConfig, retry } from '@ydbjs/retry'
+import { rpcRetryInfoMiddleware } from '@ydbjs/retry/grpc'
 import { abortable } from '@ydbjs/abortable'
-import { type Client, ClientError, Status, createChannel, createClient } from 'nice-grpc'
+import { type Client, ClientError, Status, createChannel, createClientFactory } from 'nice-grpc'
 
 import { CredentialsProvider } from './index.js'
 
@@ -93,10 +94,12 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 				? credentials.createSsl()
 				: credentials.createInsecure()
 
-		this.#client = createClient(
-			AuthServiceDefinition,
-			createChannel(address, channelCredentials, channelOptions)
-		)
+		this.#client = createClientFactory()
+			.use(rpcRetryInfoMiddleware)
+			.create(
+				AuthServiceDefinition,
+				createChannel(address, channelCredentials, channelOptions)
+			)
 	}
 
 	/**

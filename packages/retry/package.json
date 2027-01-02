@@ -35,6 +35,7 @@
 	"exports": {
 		".": "./dist/index.js",
 		"./budget": "./dist/budget.js",
+		"./grpc": "./dist/grpc.js",
 		"./strategy": "./dist/strategy.js"
 	},
 	"publishConfig": {
@@ -48,6 +49,7 @@
 		"attw": "attw --pack --profile esm-only"
 	},
 	"dependencies": {
+		"@bufbuild/protobuf": "^2.12.0",
 		"@ydbjs/abortable": "^6.2.1",
 		"@ydbjs/api": "^6.1.0",
 		"@ydbjs/debug": "^6.0.7",

@@ -17,6 +17,7 @@ import { AnonymousCredentialsProvider } from '@ydbjs/auth/anonymous'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import { type RetryConfig, defaultRetryConfig, isRetryableError, retry } from '@ydbjs/retry'
+import { rpcRetryInfoMiddleware } from '@ydbjs/retry/grpc'
 import {
 	type Channel,
 	type ChannelOptions,
@@ -439,15 +440,10 @@ export class Driver implements Disposable {
 			return call.next(call.request, Object.assign(options, { metadata }))
 		}
 
-		// Order: debug (logging) → stamp (SDK / db / app headers) → any
-		// externally-registered middleware (e.g. @ydbjs/telemetry's W3C
-		// propagator) → auth (x-ydb-auth-ticket). Auth runs last so a token
-		// refresh that fires from inside another middleware still wins the
-		// final header set.
-		//
-		// The registry snapshot is taken at construction time — call
-		// `addClientMiddleware()` BEFORE `new Driver(...)` for it to apply.
-		let chain = composeClientMiddleware(debug, stamp)
+		// nice-grpc invokes the first middleware closest to the wire. Each
+		// dispatch needs its own trailer even if an outer middleware calls next twice.
+		let chain = composeClientMiddleware(rpcRetryInfoMiddleware, debug)
+		chain = composeClientMiddleware(chain, stamp)
 		for (let mw of getRegisteredClientMiddlewares()) {
 			chain = composeClientMiddleware(chain, mw)
 		}

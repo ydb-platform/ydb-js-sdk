@@ -9,6 +9,7 @@ import { ClientError, Status } from 'nice-grpc'
 
 import type { RetryConfig } from './config.js'
 import type { RetryContext } from './context.js'
+import { getRpcRetryInfo } from './grpc.js'
 import { type RetryStrategy, backoff, fixed } from './strategy.js'
 
 /**
@@ -42,6 +43,7 @@ const BACKOFF_OVERLOAD_MAX_MS = 60_000
 const BACKOFF_DEFAULT_BASE_MS = 10
 const BACKOFF_DEFAULT_MAX_MS = 30_000
 
+let maxTimerMs = 2_147_483_647
 let dbg = loggers.retry
 
 export async function retry<R>(
@@ -77,7 +79,7 @@ async function runLoop<R>(
 		let ac = new AbortController()
 		using linkedSignal = linkSignals(cfg.signal, ac.signal)
 
-		let start = Date.now()
+		let start = performance.now()
 		let signal = linkedSignal.signal
 		let attemptNumber = ctx.attempt + 1
 
@@ -126,39 +128,42 @@ async function runLoop<R>(
 				throw error
 			}
 
-			let willRetry: boolean
-			if (typeof config.retry === 'boolean') {
-				willRetry = config.retry
-			} else {
-				willRetry = config.retry?.(ctx.error, idempotent) ?? false
-			}
-
-			if (!willRetry || ctx.attempt >= budget) {
-				dbg.log('attempt %d: not retrying, error: %O', ctx.attempt, error)
-				let outcome: RetryOutcome = !willRetry ? 'non_retryable' : 'exhausted'
+			let info = getRpcRetryInfo(error)
+			let remaining = 0
+			let outcome: RetryOutcome = 'non_retryable'
+			try {
+				let allowed =
+					typeof config.retry === 'function'
+						? config.retry(error, idempotent)
+						: config.retry
+				if (allowed && ctx.attempt >= budget) {
+					outcome = 'exhausted'
+				} else if (allowed) {
+					let delay =
+						typeof config.strategy === 'number'
+							? config.strategy
+							: (config.strategy?.(ctx, config) ?? 0)
+					// The RPC can fail well before transaction cleanup hands the error to retry().
+					let retryAt = Math.max(start + delay, info?.retryAt ?? 0)
+					remaining = Math.max(0, Math.ceil(retryAt - performance.now()))
+					// Node turns a timeout that overflows into a one-millisecond wait.
+					if (!info || (Number.isFinite(delay) && remaining <= maxTimerMs))
+						outcome = 'retried'
+				}
+			} finally {
+				if (outcome !== 'retried') runCtx.outcome = outcome
 				dc('ydb:retry.attempt.completed').publish({
 					attempt: attemptNumber,
 					idempotent,
 					outcome,
+					...(info && { issueCode: info.issueCode, retryDelayMs: info.retryDelayMs }),
 				})
-				runCtx.outcome = outcome
+			}
+			if (outcome !== 'retried') {
+				dbg.log('attempt %d: not retrying, error: %O', ctx.attempt, error)
 				break
 			}
 
-			dc('ydb:retry.attempt.completed').publish({
-				attempt: attemptNumber,
-				idempotent,
-				outcome: 'retried' satisfies RetryOutcome,
-			})
-
-			let delay: number
-			if (typeof config.strategy === 'number') {
-				delay = config.strategy
-			} else {
-				delay = config.strategy?.(ctx, config) ?? 0
-			}
-
-			let remaining = Math.max(delay - (Date.now() - start), 0)
 			pendingBackoffMs = remaining
 			if (remaining) {
 				dbg.log('attempt %d: waiting %d ms before next retry', ctx.attempt, remaining)
@@ -195,6 +200,9 @@ async function runLoop<R>(
 export function isRetryableError(error: unknown, idempotent = false): boolean {
 	if (error instanceof ClientError) {
 		if (error.code === Status.RESOURCE_EXHAUSTED) {
+			let info = getRpcRetryInfo(error)
+			if (info) return info.retryDelayMs <= maxTimerMs
+
 			// grpc-js and YDB's gRPC C-core use the overload status for size limits too.
 			return !(
 				/^Attempted to send message with a size larger than \d+$/.test(error.details) ||
