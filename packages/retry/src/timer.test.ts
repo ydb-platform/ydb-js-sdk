@@ -32,3 +32,18 @@ test('disposing after an early wake cancels the replacement timeout', async (tc)
 	expect(vi.getTimerCount()).toBe(0)
 	expect(retry).not.toHaveBeenCalled()
 })
+
+test('an elapsed callback deadline still schedules an asynchronous retry without a negative timeout', async (tc) => {
+	vi.useFakeTimers()
+	tc.onTestFinished(() => {
+		vi.useRealTimers()
+	})
+	using schedule = vi.spyOn(globalThis, 'setTimeout')
+	let retry = vi.fn()
+	using timer = new RetryTimer(performance.now() - 25, retry)
+	void timer
+	expect(retry).not.toHaveBeenCalled()
+	expect(schedule.mock.calls[0]![1]).toBe(0)
+	await vi.advanceTimersByTimeAsync(1)
+	expect(retry).toHaveBeenCalledOnce()
+})

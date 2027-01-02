@@ -1,12 +1,24 @@
 import { create, toBinary } from '@bufbuild/protobuf'
-import { RpcStatusSchema } from '@ydbjs/api/operation'
-import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
+import { anyPack } from '@bufbuild/protobuf/wkt'
+import { abortable, withResolvers } from '@ydbjs/abortable'
+import { RpcStatusSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
+import { DiscoveryServiceDefinition, ListEndpointsResultSchema } from '@ydbjs/api/discovery'
 import { getRpcRetryInfo } from '@ydbjs/retry/grpc'
-import { ClientError, ServerError, Status, createServer } from 'nice-grpc'
+import { ClientError, type Metadata, ServerError, Status, createServer } from 'nice-grpc'
 import { expect, test, vi } from 'vitest'
 
 import { statusDetails } from '../../../tests/rpc/grpc-status.ts'
 import { Driver } from './driver.ts'
+
+let malformedHint = toBinary(
+	RpcStatusSchema,
+	create(RpcStatusSchema, {
+		code: Status.RESOURCE_EXHAUSTED,
+		details: [
+			{ typeUrl: 'type.googleapis.com/google.rpc.RetryInfo', value: Uint8Array.of(10, 1) },
+		],
+	})
+)
 
 test.for([
 	{ name: 'stopping node', bytes: statusDetails(2005, 1n, 1), code: 2005 },
@@ -15,6 +27,16 @@ test.for([
 		name: 'multiple hints',
 		bytes: Uint8Array.of(...statusDetails(2006, 1n, 1), ...statusDetails(9999, 0n, 5)),
 		code: 2006,
+	},
+	{
+		name: 'malformed hint before valid details',
+		bytes: Uint8Array.of(...malformedHint, ...statusDetails(2006, 1n, 1)),
+		code: 2006,
+	},
+	{
+		name: 'malformed hint after valid details',
+		bytes: Uint8Array.of(...statusDetails(2005, 1n, 1), ...malformedHint),
+		code: 2005,
 	},
 	{ name: 'legacy response', bytes: undefined },
 	{ name: 'different gRPC code', bytes: statusDetails(2006), status: Status.UNAVAILABLE },
@@ -48,7 +70,10 @@ test.for([
 			'ydb.sdk.enable_discovery': false,
 		})
 		let client = driver.createClient(DiscoveryServiceDefinition)
-		let onTrailer = vi.fn()
+		using clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+		let onTrailer = vi.fn((_trailer: Metadata) => {
+			clock.mockReturnValue(900)
+		})
 		let error = await client
 			.whoAmI({}, { onTrailer, signal: tc.signal })
 			.catch((cause: unknown) => cause)
@@ -60,6 +85,47 @@ test.for([
 		)
 		let info = getRpcRetryInfo(error)
 		expect(info?.issueCode).toBe(code)
-		expect(info?.retryDelayMs).toBe(code ? 1001 : undefined)
+		expect(info?.retryAt).toBe(code ? 1101 : undefined)
 	}
 )
+
+test('a background discovery timeout cannot discard a longer server minimum', async (tc) => {
+	let requests: number[] = []
+	let refreshed = withResolvers<void>()
+	let server = createServer()
+	tc.onTestFinished(() => server.forceShutdown())
+	server.add(
+		{ listEndpoints: DiscoveryServiceDefinition.listEndpoints },
+		{
+			async listEndpoints(_request, context) {
+				requests.push(performance.now())
+				if (requests.length === 2) {
+					context.trailer.set('grpc-status-details-bin', statusDetails(2006))
+					throw new ServerError(Status.RESOURCE_EXHAUSTED, 'busy')
+				}
+				if (requests.length === 3) {
+					refreshed.resolve()
+				}
+
+				let result = create(ListEndpointsResultSchema, {
+					endpoints: [{ nodeId: 1, address: '127.0.0.1', port }],
+				})
+				return {
+					operation: {
+						ready: true,
+						status: StatusIds_StatusCode.SUCCESS,
+						result: anyPack(ListEndpointsResultSchema, result),
+					},
+				}
+			},
+		}
+	)
+	let port = await server.listen('127.0.0.1:0')
+	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
+		'ydb.sdk.discovery_interval_ms': 400,
+		'ydb.sdk.discovery_timeout_ms': 300,
+	})
+	await driver.ready(tc.signal)
+	await abortable(tc.signal, refreshed.promise)
+	expect(requests[2]! - requests[1]!).toBeGreaterThanOrEqual(1000)
+})

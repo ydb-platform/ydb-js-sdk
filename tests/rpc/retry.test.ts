@@ -60,6 +60,5 @@ test('reports the server rejection once when the retry strategy throws', async (
 		attempt: 1,
 		outcome: 'non_retryable',
 		issueCode: 2006,
-		retryDelayMs: 100,
 	})
 })
