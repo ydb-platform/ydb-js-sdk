@@ -99,7 +99,7 @@ Strategy helpers are available through the root `strategies` namespace or the `/
 
 The default policy does not retry `ProtocolError`, including `MessageSizeError`, because replay does not repair an invalid message or its size limit.
 The default policy retries server gRPC `ABORTED` and temporary `RESOURCE_EXHAUSTED` failures. Explicit gRPC message size rejections are terminal.
-For YDB issues 2005 and 2006 with a valid retry hint, the next attempt waits for both the strategy delay from the start of the attempt and the minimum delay from the rejection. Transaction cleanup counts toward both. The hint cannot authorize a retry or extend the caller's budget. A minimum delay above the Node.js timer limit (2,147,483,647 ms) is terminal.
+For gRPC `RESOURCE_EXHAUSTED` with a valid `RetryInfo`, the next attempt waits for both the strategy delay from the start of the attempt and the minimum delay from the rejection. Transaction cleanup counts toward both. The hint cannot authorize a retry or extend the caller's budget. A minimum delay above the Node.js timer limit (2,147,483,647 ms) is terminal.
 
 For a custom reconnect loop, `RetryTimer.waitUntil(retryAt, signal)` from `@ydbjs/retry` waits until an absolute `performance.now()` deadline. `new RetryTimer(retryAt, callback, { ref: false })` schedules a callback without keeping Node.js alive. Dispose the timer to cancel it. A timer that wakes early waits for the remaining time. `RetryTimer.supportsDelay(ms)` checks whether a finite delay fits a single Node.js timeout.
 

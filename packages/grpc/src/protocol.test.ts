@@ -3,12 +3,16 @@ import { constants } from 'node:http2'
 import { setTimeout } from 'node:timers/promises'
 import { deflateSync, gzipSync } from 'node:zlib'
 
-import { expect, test } from 'vitest'
+import { create, toBinary } from '@bufbuild/protobuf'
+import { anyPack } from '@bufbuild/protobuf/wkt'
+import { expect, test, vi } from 'vitest'
 
 import { collect, frame, rawServer, reply, requests, service } from '../tests/fixtures.ts'
 import { Client } from './client.ts'
 import { RpcError, Status } from './error.ts'
 import { createServiceClient } from './service.ts'
+import { RetryInfoSchema } from './gen/google/rpc/error_details_pb.ts'
+import { StatusSchema } from './gen/google/rpc/status_pb.ts'
 import type { Metadata, RpcStatus } from './types.ts'
 
 // A controlled HTTP/2 peer can send malformed framing and trailers that a real YDB server cannot produce on demand.
@@ -675,6 +679,41 @@ test('caller cancellation still wins over buffered responses after OK trailers',
 	await trailers.promise
 	controller.abort(reason)
 	await expect(iterator.next()).rejects.toBe(reason)
+})
+
+test('a standard retry delay starts at status receipt while responses are buffered', async (tc) => {
+	let hint = anyPack(RetryInfoSchema, create(RetryInfoSchema, { retryDelay: { seconds: 1n } }))
+	let code = Status.RESOURCE_EXHAUSTED
+	let status = toBinary(StatusSchema, create(StatusSchema, { code, details: [hint] }))
+	await using peer = await rawServer((stream) => {
+		stream.resume()
+		reply(
+			stream,
+			['first', 'second'],
+			{},
+			{
+				'grpc-status': String(code),
+				'grpc-status-details-bin': Buffer.from(status).toString('base64'),
+			}
+		)
+	})
+
+	let trailers = Promise.withResolvers<Metadata>()
+	using client = new Client(peer.authority)
+	using clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+	let responses = client.call(service.serverStream, '', {
+		signal: tc.signal,
+		onTrailer: trailers.resolve,
+	})
+	expect((await responses.next()).value).toBe('first')
+	await trailers.promise
+	clock.mockReturnValue(900)
+	expect((await responses.next()).value).toBe('second')
+	await expect(responses.next()).rejects.toMatchObject({
+		code,
+		retryDelayMs: 1000,
+		retryAt: 1100,
+	})
 })
 
 test('drains buffered responses before reporting non-OK server trailers', async (tc) => {

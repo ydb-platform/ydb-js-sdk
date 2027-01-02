@@ -109,6 +109,8 @@ export type EndpointsCtx = {
 	pinned: Map<bigint, EndpointEntry & { references: number }>
 
 	attempts: number
+	// Only the backoff timer can release a server-directed delay.
+	retryAt: number | undefined
 	roundInFlight: { shutdown: Set<bigint> } | undefined
 
 	selfLocation: string
@@ -129,6 +131,7 @@ export let createEndpointsCtx = function createEndpointsCtx(config?: {
 		byNodeId: new Map(),
 		pinned: new Map(),
 		attempts: 0,
+		retryAt: undefined,
 		roundInFlight: undefined,
 		selfLocation: '',
 		pileStates: [],
@@ -160,7 +163,12 @@ export type EndpointsEvent =
 			selfLocation: string
 			pileStates: PileState[]
 	  }
-	| { type: 'endpoints.discovery.round_failed'; error: unknown; retryable: boolean }
+	| {
+			type: 'endpoints.discovery.round_failed'
+			error: unknown
+			retryable: boolean
+			retryAt?: number | undefined
+	  }
 	| { type: 'endpoints.node_shutdown'; nodeId: bigint }
 	// Per-RPC outcomes (the only per-RPC dispatch; cheap enqueue).
 	| { type: 'endpoints.rpc_failed'; nodeId: bigint }
@@ -340,6 +348,7 @@ export type RoundDiff = {
 }
 
 function startRound(ctx: EndpointsCtx): EndpointsEffect {
+	ctx.retryAt = undefined
 	ctx.roundInFlight = { shutdown: new Set() }
 	return { type: 'endpoints.effect.run_discovery_round' }
 }
@@ -660,6 +669,28 @@ export let endpointsTransition = function endpointsTransition(
 		return { state: 'ready', effects }
 	}
 
+	if (
+		event.type === 'endpoints.discovery.round_failed' &&
+		state !== 'closed' &&
+		state !== 'idle'
+	) {
+		ctx.attempts += 1
+		ctx.roundInFlight = undefined
+		runtime.emit({
+			type: 'endpoints.discovery_failed',
+			error: event.error,
+			attempt: ctx.attempts,
+			retryable: event.retryable,
+		})
+		// Background failures keep serving the last snapshot.
+		if (state === 'discovering' && !event.retryable)
+			return terminate(ctx, event.error, runtime, event.error)
+		ctx.retryAt = event.retryAt
+		return {
+			effects: [{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' }],
+		}
+	}
+
 	switch (state) {
 		case 'idle':
 			switch (event.type) {
@@ -676,24 +707,6 @@ export let endpointsTransition = function endpointsTransition(
 
 		case 'discovering':
 			switch (event.type) {
-				case 'endpoints.discovery.round_failed': {
-					ctx.attempts += 1
-					ctx.roundInFlight = undefined
-					runtime.emit({
-						type: 'endpoints.discovery_failed',
-						error: event.error,
-						attempt: ctx.attempts,
-						retryable: event.retryable,
-					})
-					if (!event.retryable) {
-						return terminate(ctx, event.error, runtime, event.error)
-					}
-					return {
-						effects: [
-							{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' },
-						],
-					}
-				}
 				case 'endpoints.timer.discovery_backoff':
 					return { effects: [startRound(ctx)] }
 				case 'endpoints.pin':
@@ -705,26 +718,15 @@ export let endpointsTransition = function endpointsTransition(
 		case 'ready':
 		case 'degraded':
 			switch (event.type) {
-				case 'endpoints.discovery.round_failed':
-					// Background failure is never terminal — keep serving the last
-					// snapshot; the interval/backoff retries.
-					ctx.attempts += 1
-					ctx.roundInFlight = undefined
-					runtime.emit({
-						type: 'endpoints.discovery_failed',
-						error: event.error,
-						attempt: ctx.attempts,
-						retryable: event.retryable,
-					})
-					return {
-						effects: [
-							{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' },
-						],
-					}
 				case 'endpoints.discovery.force':
 				case 'endpoints.timer.discovery_interval':
 				case 'endpoints.timer.discovery_backoff':
 					if (ctx.roundInFlight) return ignored()
+					if (
+						ctx.retryAt !== undefined &&
+						event.type !== 'endpoints.timer.discovery_backoff'
+					)
+						return ignored()
 					return {
 						effects: [
 							{ type: 'endpoints.effect.timer.clear', which: 'discovery_backoff' },

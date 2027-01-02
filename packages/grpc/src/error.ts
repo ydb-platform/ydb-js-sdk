@@ -1,3 +1,6 @@
+import type { Any } from '@bufbuild/protobuf/wkt'
+
+import { readStatusDetails } from './status-details.js'
 import type { Metadata, RpcStatus } from './types.js'
 
 export enum Status {
@@ -24,6 +27,10 @@ export class RpcError extends Error implements RpcStatus {
 	readonly code: number
 	readonly details: string
 	readonly metadata: Metadata
+	readonly statusDetails?: readonly Any[]
+	readonly retryDelayMs?: number
+	/** Earliest retry on the performance.now() clock. */
+	readonly retryAt?: number
 
 	constructor(code: number, details: string, metadata: Metadata = {}, options?: ErrorOptions) {
 		super(details, options)
@@ -31,6 +38,18 @@ export class RpcError extends Error implements RpcStatus {
 		this.code = code
 		this.details = details
 		this.metadata = metadata
+
+		let bytes = metadata['grpc-status-details-bin']
+		if (!(bytes instanceof Uint8Array)) return
+
+		let receivedAt = performance.now()
+		let status = readStatusDetails(code, bytes)
+		if (!status) return
+		this.statusDetails = status.details
+		if (status.delay !== undefined) {
+			this.retryDelayMs = status.delay
+			this.retryAt = receivedAt + status.delay
+		}
 	}
 }
 

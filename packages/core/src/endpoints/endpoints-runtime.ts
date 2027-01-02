@@ -16,7 +16,8 @@ import { PileState_State } from '@ydbjs/api/bridge'
 import { EndpointInfoSchema } from '@ydbjs/api/discovery'
 import type { ListEndpointsResult, EndpointInfo as ProtoEndpointInfo } from '@ydbjs/api/discovery'
 import { loggers } from '@ydbjs/debug'
-import { isRetryableError } from '@ydbjs/retry'
+import { isServiceError } from '@ydbjs/error'
+import { RetryTimer, isRetryableError } from '@ydbjs/retry'
 import { type MachineRuntime, createMachineRuntime } from '@ydbjs/fsm'
 import type { ClientOptions } from '@ydbjs/grpc'
 
@@ -106,7 +107,7 @@ type EndpointsEnv = {
 	ac: AbortController
 	readyWaiters: Set<PromiseWithResolvers<void>>
 	isFinalized: boolean
-	timers: Map<string, ReturnType<typeof setTimeout>>
+	timers: Map<string, ReturnType<typeof setTimeout> | RetryTimer>
 
 	roundStart: number
 	initAt: number
@@ -134,7 +135,8 @@ let backoffDelay = function backoffDelay(env: EndpointsEnv, attempts: number): n
 let clearTimerByKey = function clearTimerByKey(env: EndpointsEnv, key: string): void {
 	let handle = env.timers.get(key)
 	if (handle !== undefined) {
-		clearTimeout(handle)
+		if (handle instanceof RetryTimer) handle[Symbol.dispose]()
+		else clearTimeout(handle)
 		env.timers.delete(key)
 	}
 }
@@ -167,8 +169,7 @@ let dropChannel = function dropChannel(
 let finalizeEnv = function finalizeEnv(env: EndpointsEnv): void {
 	if (env.isFinalized) return
 	env.isFinalized = true
-	for (let handle of env.timers.values()) clearTimeout(handle)
-	env.timers.clear()
+	for (let key of env.timers.keys()) clearTimerByKey(env, key)
 	for (let nodeId of [...env.channels.keys(), ...env.pinnedChannels.keys()]) {
 		dropChannel(env, nodeId)
 	}
@@ -314,6 +315,7 @@ let effects = {
 					type: 'endpoints.discovery.round_failed',
 					error,
 					retryable: timedOut || isRetryableError(error, true),
+					retryAt: isServiceError(error) ? error.retryAt : undefined,
 				})
 			} finally {
 				clearTimeout(timer)
@@ -327,27 +329,29 @@ let effects = {
 		let key = effect.which
 		clearTimerByKey(ctx, key)
 
-		let repeating = effect.which === 'discovery_interval' || effect.which === 'idle_sweep'
-		let delay =
-			effect.which === 'discovery_interval'
-				? ctx.discoveryIntervalMs
-				: effect.which === 'idle_sweep'
-					? ctx.idleIntervalMs
-					: backoffDelay(ctx, ctx.attempts)
-
-		let event: EndpointsEvent =
-			effect.which === 'discovery_interval'
-				? { type: 'endpoints.timer.discovery_interval' }
-				: effect.which === 'idle_sweep'
-					? { type: 'endpoints.timer.idle_sweep' }
-					: { type: 'endpoints.timer.discovery_backoff' }
-
-		let handle = repeating
-			? setInterval(() => runtime.dispatch(event), delay)
-			: setTimeout(() => {
+		if (key === 'discovery_backoff') {
+			let retryAt = Math.max(
+				performance.now() + backoffDelay(ctx, ctx.attempts),
+				ctx.retryAt ?? 0
+			)
+			let timer = new RetryTimer(
+				retryAt,
+				() => {
 					ctx.timers.delete(key)
-					runtime.dispatch(event)
-				}, delay)
+					runtime.dispatch({ type: 'endpoints.timer.discovery_backoff' })
+				},
+				{ ref: false }
+			)
+			ctx.timers.set(key, timer)
+			return
+		}
+
+		let delay = key === 'discovery_interval' ? ctx.discoveryIntervalMs : ctx.idleIntervalMs
+		let event: EndpointsEvent =
+			key === 'discovery_interval'
+				? { type: 'endpoints.timer.discovery_interval' }
+				: { type: 'endpoints.timer.idle_sweep' }
+		let handle = setInterval(() => runtime.dispatch(event), delay)
 		handle.unref?.()
 		ctx.timers.set(key, handle)
 	},

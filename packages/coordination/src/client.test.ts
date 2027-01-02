@@ -1,66 +1,51 @@
-import { expect, test } from 'vitest'
+import { setImmediate } from 'node:timers/promises'
+import { expect, test, vi } from 'vitest'
 
 import { CoordinationClient } from './client.ts'
-import {
-	makeFakeDriver,
-	sessionStartedResponse,
-	settle,
-} from './runtime/session-runtime.fixtures.ts'
+import { makeFakeDriver, sessionStartedResponse } from './runtime/session-runtime.fixtures.ts'
 
-// The fake peer controls when the original stream disconnects and when its replacement is ready.
-test('reopens automatically once the current session expires', async (tc) => {
+test('reopens an expired session after the caller releases the yielded handle', async (tc) => {
+	vi.useFakeTimers()
+	tc.onTestFinished(() => {
+		vi.clearAllTimers()
+		vi.useRealTimers()
+	})
 	let { driver, waitForNextStream } = makeFakeDriver()
 	let client = new CoordinationClient(driver)
-
-	// Pre-register both stream slots so we never race the reopen against the
-	// fake driver delivering the handle before we're listening for it.
-	let firstStreamP = waitForNextStream()
-	let secondStreamP = waitForNextStream()
-
+	let first = waitForNextStream()
 	let seen: bigint[] = []
 
 	let iterating = (async () => {
 		for await (let session of client.openSession(
 			'/test',
-			{
-				startTimeout: 999_999,
-				retryBackoff: 999_999,
-				recoveryWindow: 20,
-			},
+			{ retryBackoff: 1000, recoveryWindow: 20 },
 			tc.signal
 		)) {
 			seen.push(session.sessionId!)
-
 			if (seen.length === 1) {
-				// Drop the transport — with retryBackoff effectively disabled and a
-				// 20 ms recovery window, the session moves reconnecting → expired,
-				// which is what openSession()'s reopen loop watches for.
-				let stream = await firstStreamP
+				let stream = await first
 				stream.disconnect()
 				continue
 			}
-
-			// Second session received — the reopen behavior is confirmed.
-			// `break` lets the generator finish naturally, no external
-			// AbortController required.
 			session.destroy()
 			break
 		}
 	})()
 
-	// Bring the first session to ready — triggers the disconnect above.
-	let firstStream = await firstStreamP
-	firstStream.respond(sessionStartedResponse(1n))
-	await settle()
+	let stream = await first
+	stream.respond(sessionStartedResponse(1n))
+	await setImmediate()
+	expect(seen).toEqual([1n])
 
-	// Reopen lands on the second stream — bring it to ready too.
-	let secondStream = await secondStreamP
-	secondStream.respond(sessionStartedResponse(2n))
-
-	await iterating
-
+	// The pending next() must survive GC without an application reference to the session.
+	globalThis.gc?.()
+	await setImmediate()
+	globalThis.gc?.()
+	void waitForNextStream().then((next) => next.respond(sessionStartedResponse(2n)))
+	await vi.advanceTimersByTimeAsync(20)
 	expect(seen).toEqual([1n, 2n])
-}, 10_000)
+	await iterating
+})
 
 test('does not hang when the external signal is already aborted by the time the reopen check runs', async () => {
 	let { driver, waitForNextStream } = makeFakeDriver()

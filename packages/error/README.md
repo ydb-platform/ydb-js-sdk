@@ -24,7 +24,7 @@ npm install @ydbjs/error@alpha
 
 ### Server-directed retries
 
-The driver and static login client use `createRpcError` for gRPC service failures. After `isServiceError(error)`, a temporary YDB rejection with a valid retry hint exposes `error.issueCode`, `error.retryDelayMs` and `error.retryAt`. Compare `retryAt` with `performance.now()` in the same process. It is the earliest retry time, measured from the arrival of the status. The original code, details and metadata remain available.
+After `isServiceError(error)`, use `transientIssueCode(error)` to read the YDB reason for a temporary rejection. It returns 2005 (node stopping), 2006 (overloaded), or `undefined`. The gRPC transport supplies `error.retryAt` and `error.retryDelayMs` independently of the YDB issue.
 
 ### Handling YDB Errors
 

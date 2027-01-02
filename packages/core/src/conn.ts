@@ -1,6 +1,5 @@
 import type { EndpointInfo as ProtoEndpointInfo } from '@ydbjs/api/discovery'
 import { loggers } from '@ydbjs/debug'
-import { createRpcError } from '@ydbjs/error'
 import { Client, type ClientOptions, type Transport } from '@ydbjs/grpc'
 
 import type { EndpointInfo } from './hooks.js'
@@ -30,19 +29,15 @@ export class GrpcConnection implements Connection {
 			pile: endpoint.bridgePileName,
 		})
 
-		this.client = new Client(
-			`${endpoint.ssl ? 'https' : 'http'}://${address}`,
-			{
-				...options,
-				tls: {
-					...options?.tls,
-					...(endpoint.sslTargetNameOverride && {
-						servername: endpoint.sslTargetNameOverride,
-					}),
-				},
+		this.client = new Client(`${endpoint.ssl ? 'https' : 'http'}://${address}`, {
+			...options,
+			tls: {
+				...options?.tls,
+				...(endpoint.sslTargetNameOverride && {
+					servername: endpoint.sslTargetNameOverride,
+				}),
 			},
-			createRpcError
-		)
+		})
 		dbg.log('create connection to node id=%d address=%s', this.endpoint.nodeId, address)
 	}
 

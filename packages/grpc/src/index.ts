@@ -20,3 +20,6 @@ export type {
 export { createServiceClient } from './service.js'
 
 export { Server } from './server.js'
+
+export { StatusSchema as RpcStatusSchema } from './gen/google/rpc/status_pb.js'
+export { RetryInfoSchema } from './gen/google/rpc/error_details_pb.js'

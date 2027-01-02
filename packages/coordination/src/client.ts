@@ -1,4 +1,4 @@
-import { aborted } from 'node:util'
+import { once } from 'node:events'
 import { linkSignals } from '@ydbjs/abortable'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
@@ -114,7 +114,7 @@ let shouldOpenNextSession = async function shouldOpenNextSession(
 	externalSignal?: AbortSignal
 ): Promise<boolean> {
 	using combined = linkSignals(session.signal, externalSignal)
-	await aborted(combined.signal, session)
+	if (!combined.signal.aborted) await once(combined.signal, 'abort')
 	if (externalSignal?.aborted || session.status !== 'expired') return false
 
 	let reason = session.signal.reason

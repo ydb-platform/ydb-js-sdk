@@ -56,7 +56,7 @@ Unary and client-streaming methods return `Promise<Response>`. Server-streaming 
 
 ### Generating gRPC and Protocol Buffer Files
 
-Use Node.js 22.6 or later to regenerate the bindings from `packages/api`. Both Buf templates pin the same YDB protocol revision. The message template also pins the Google APIs revision for `RpcStatusSchema` and `RetryInfoSchema`, exported from `@ydbjs/api/operation`. The command installs the tools from `plugins/package-lock.json` before generation.
+Use Node.js 22.6 or later to regenerate the bindings from `packages/api`. Both Buf templates pin the same YDB protocol revision. The command installs the tools from `plugins/package-lock.json` before generation.
 
 ```sh
 npm run generate

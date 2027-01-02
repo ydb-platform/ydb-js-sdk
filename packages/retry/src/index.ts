@@ -3,7 +3,13 @@ import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
 import { abortable, linkSignals } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { loggers } from '@ydbjs/debug'
-import { CommitError, TransactionCompletionError, YDBError, isServiceError } from '@ydbjs/error'
+import {
+	CommitError,
+	TransactionCompletionError,
+	YDBError,
+	isServiceError,
+	transientIssueCode,
+} from '@ydbjs/error'
 import { ProtocolError, Status, TransportError } from '@ydbjs/grpc'
 
 import { RetryTimer } from './timer.js'
@@ -180,13 +186,30 @@ async function runLoop<R>(
 				idempotent,
 				outcome,
 				...(rejection?.retryAt !== undefined && {
-					issueCode: rejection.issueCode,
+					issueCode: transientIssueCode(rejection),
 					retryDelayMs: rejection.retryDelayMs,
 				}),
 			})
 		}
 	}
 }
+
+// Remote size limits share RESOURCE_EXHAUSTED with temporary overload.
+// Match the transport's complete diagnostic so unrelated service text still retries.
+let messageSizeRejections = [
+	// @ydbjs/grpc
+	/^(?:request|response) message exceeds \d+ bytes$/,
+	// grpc-js and gRPC C-core
+	/^Attempted to send message with a size larger than \d+$/,
+	/^Received message that decompresses to a size larger than \d+$/,
+	/^(?:SERVER: |CLIENT: )?(?:Sent|Received) message larger than max \(\d+ vs\.? \d+\)$/,
+	// grpc-go
+	/^grpc: received message larger than max(?: length allowed on current machine)? \(\d+ vs\. \d+\)$/,
+	/^(?:grpc: )?trying to send message larger than max \(\d+ vs\. \d+\)$/,
+	/^grpc: message after decompression larger than max \(\d+ vs\. \d+\)$/,
+	/^grpc: received message after decompression larger than max \d+$/,
+	/^grpc: message too large \(\d+ bytes\)$/,
+]
 
 export function isRetryableError(error: unknown, idempotent = false): boolean {
 	if (error instanceof TransactionCompletionError) return false
@@ -198,18 +221,8 @@ export function isRetryableError(error: unknown, idempotent = false): boolean {
 
 	if (isServiceError(error)) {
 		if (error.code === Status.RESOURCE_EXHAUSTED) {
-			if (error.retryDelayMs !== undefined)
-				return RetryTimer.supportsDelay(error.retryDelayMs)
-			// Local size errors are ProtocolError. A remote gRPC limit has only a status message.
-			return !(
-				/^Attempted to send message with a size larger than \d+$/.test(error.details) ||
-				/^Received message that decompresses to a size larger than \d+$/.test(
-					error.details
-				) ||
-				/^(?:SERVER: |CLIENT: )?(?:Sent|Received) message larger than max \(\d+ vs\.? \d+\)$/.test(
-					error.details
-				)
-			)
+			if (messageSizeRejections.some((pattern) => pattern.test(error.details))) return false
+			return error.retryDelayMs === undefined || RetryTimer.supportsDelay(error.retryDelayMs)
 		}
 
 		return (

@@ -12,12 +12,3 @@ inputs:
     depth: 1
     paths:
       - protos
-  - git_repo: https://github.com/googleapis/googleapis.git
-    ref: 376e6be375320fe2b5c3539e2de10752406fff4b
-    depth: 1
-    paths:
-      - google/rpc/status.proto
-      - google/rpc/error_details.proto
-    types:
-      - google.rpc.Status
-      - google.rpc.RetryInfo

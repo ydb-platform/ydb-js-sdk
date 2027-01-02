@@ -5,6 +5,7 @@ import { Status } from '@ydbjs/grpc'
 import { expect, test, vi } from 'vitest'
 import { setImmediate } from 'node:timers/promises'
 
+import { overloadedError } from '../../../../tests/rpc/grpc-status.ts'
 import { EndpointsUnavailableError } from '../errors.ts'
 import {
 	type DiscoveryResult,
@@ -513,6 +514,58 @@ test('reaps a retired connection idle past the grace window', async (tc) => {
 })
 
 // ── discovery recovery + throwing hooks ───────────────────────────────────────
+
+test('a forced refresh cannot bypass or restart a pending discovery retry', async (tc) => {
+	vi.useFakeTimers()
+	tc.onTestFinished(() => {
+		vi.useRealTimers()
+	})
+	let discovery = makeFakeDiscovery()
+	discovery.push(discoveryResult([endpoint(1)]))
+	discovery.fail(overloadedError(1000))
+	discovery.push(discoveryResult([endpoint(2)]))
+	discovery.hang()
+	using h = makeEndpointPool({ discovery, discoveryIntervalMs: 100 })
+	await h.pool.ready(tc.signal)
+	h.pool.forceRediscovery()
+	await settle()
+	await vi.advanceTimersByTimeAsync(999)
+	h.pool.forceRediscovery()
+	await settle()
+	expect(h.pool.acquire().endpoint.nodeId).toBe(1n)
+	expect(discovery.callCount()).toBe(2)
+	await vi.advanceTimersByTimeAsync(1)
+	expect(discovery.callCount()).toBe(3)
+	expect(h.pool.acquire().endpoint.nodeId).toBe(2n)
+	h.pool.forceRediscovery()
+	await settle()
+	expect(discovery.callCount()).toBe(4)
+	h.pool.close()
+	await settle()
+	expect(discovery.lastSignal()?.aborted).toBe(true)
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+test('cancelling one ready waiter leaves the shared delay until pool close', async (tc) => {
+	vi.useFakeTimers()
+	tc.onTestFinished(() => {
+		vi.useRealTimers()
+	})
+	let discovery = makeFakeDiscovery()
+	discovery.fail(overloadedError(1000))
+	using h = makeEndpointPool({ discovery })
+	let caller = new AbortController()
+	let first = h.pool.ready(caller.signal)
+	let second = h.pool.ready(tc.signal)
+	await vi.advanceTimersByTimeAsync(500)
+	caller.abort()
+	await expect(first).rejects.toBe(caller.signal.reason)
+	expect(discovery.callCount()).toBe(1)
+	expect(vi.getTimerCount()).toBe(1)
+	h.pool.close()
+	await expect(second).rejects.toThrow(/closed/i)
+	expect(vi.getTimerCount()).toBe(0)
+})
 
 test('a retryable initial failure recovers on the next successful round', async (tc) => {
 	let discovery = makeFakeDiscovery()

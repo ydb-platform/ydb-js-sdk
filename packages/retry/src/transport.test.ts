@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { gzipSync } from 'node:zlib'
 import { expect, test } from 'vitest'
 
-import { Client, MessageSizeError, ProtocolError, Status } from '@ydbjs/grpc'
+import { Client, MessageSizeError, ProtocolError, Server, Status } from '@ydbjs/grpc'
 
 import { collect, frame, rawServer, reply, service } from '../../grpc/tests/fixtures.ts'
 import { retry } from './index.ts'
@@ -55,6 +55,35 @@ async function overloadResetPeer(signal: AbortSignal) {
 		throw error
 	}
 }
+
+test.for(['request', 'response'] as const)(
+	'stops after the server rejects an oversized %s',
+	async (direction, tc) => {
+		using server = new Server(
+			direction === 'request' ? { maxReceiveBytes: 1 } : { maxSendBytes: 1 }
+		)
+		let executions = 0
+		server.add(service, {
+			unary() {
+				executions++
+				return 'response'
+			},
+		})
+		let port = await server.listen()
+		using client = new Client('http://127.0.0.1:' + port)
+		let attempts = 0
+		let result = retry({ signal: tc.signal, budget: 3, strategy: 0 }, (signal) => {
+			attempts++
+			return collect(client.call(service.unary, 'request', { signal }))
+		})
+		await expect(result).rejects.toMatchObject({
+			code: Status.RESOURCE_EXHAUSTED,
+			details: direction + ' message exceeds 1 bytes',
+		})
+		expect(attempts).toBe(1)
+		expect(executions).toBe(direction === 'request' ? 0 : 1)
+	}
+)
 
 for (let idempotent of [false, true]) {
 	for (let direction of ['request', 'response', 'compressed response'] as const) {

@@ -42,10 +42,6 @@ function errorDetails(error: unknown): string {
 	return error instanceof Error ? error.message : String(error)
 }
 
-function rpcErrorFromStatus({ code, details, metadata }: RpcStatus): RpcError {
-	return new RpcError(code, details, metadata)
-}
-
 function errorStatus(error: unknown, code = Status.UNKNOWN): RpcStatus {
 	return error instanceof RpcError ? error : { code, details: errorDetails(error), metadata: {} }
 }
@@ -74,7 +70,10 @@ function statusFromHeaders(
 	} catch {
 		// Preserve malformed escapes instead of hiding the server's status.
 	}
-	return { code: Number(value), details, metadata: responseMetadata(headers, rawHeaders) }
+	let code = Number(value)
+	let metadata = responseMetadata(headers, rawHeaders)
+	if (code !== Status.OK) return new RpcError(code, details, metadata)
+	return { code, details, metadata }
 }
 
 function httpError(code: number): RpcError {
@@ -230,18 +229,12 @@ export class Client implements Transport, Disposable {
 	#authority: URL
 	#socketPath: string | undefined
 	#options: ClientOptions
-	#errorFromStatus: (status: RpcStatus) => RpcError
 	#current: Session | undefined
 	#sessions = new Set<Session>()
 	#responseConsumers = new Set<(error: unknown) => void>()
 	#closed = false
 
-	constructor(
-		authority: string | URL,
-		options: ClientOptions = {},
-		errorFromStatus: (status: RpcStatus) => RpcError = rpcErrorFromStatus
-	) {
-		this.#errorFromStatus = errorFromStatus
+	constructor(authority: string | URL, options: ClientOptions = {}) {
 		let url = new URL(authority)
 		if (url.username || url.password) {
 			throw new TypeError('Transport authority cannot contain credentials')
@@ -496,7 +489,7 @@ export class Client implements Transport, Disposable {
 		let responseSettled = false
 		let hasResponseError = false
 		let responseError: unknown
-		let serverResult: Status.OK | RpcError | undefined
+		let serverStatus: RpcStatus | undefined
 		let encoding = 'identity'
 		let receivedMessages = 0
 		let onDeadline = () => fail(deadline!.signal.reason)
@@ -537,7 +530,7 @@ export class Client implements Transport, Disposable {
 		let onAbort = () =>
 			fail(options.signal!.reason, errorStatus(options.signal!.reason, Status.CANCELLED))
 		let failBeforeServerStatus = (error: unknown) => {
-			if (serverResult === undefined) {
+			if (!serverStatus) {
 				// A peer's deadline reset can be observed before the local timer callback runs.
 				if (
 					error instanceof RpcError &&
@@ -550,11 +543,9 @@ export class Client implements Transport, Disposable {
 				fail(error)
 			}
 		}
-		let acceptServerStatus = (headers: IncomingHttpHeaders, rawHeaders?: string[]) => {
-			let status = statusFromHeaders(headers, rawHeaders)
+		let acceptServerStatus = (status: RpcStatus | undefined) => {
 			if (status) {
-				// Buffered responses may delay consumption of the failure past its retry deadline.
-				serverResult = status.code === Status.OK ? Status.OK : this.#errorFromStatus(status)
+				serverStatus = status
 				requestController.abort()
 				stopDeadline()
 				// Buffered responses remain cancellable after the session releases this RPC.
@@ -610,15 +601,17 @@ export class Client implements Transport, Disposable {
 					return
 				}
 				try {
+					// A trailers-only response starts the retry delay before observers run.
+					let status = statusFromHeaders(headers, rawHeaders)
 					options.onHeader?.(responseMetadata(headers, rawHeaders))
 					if (responseSettled) {
 						return
 					}
-					acceptServerStatus(headers, rawHeaders)
+					acceptServerStatus(status)
 					if (responseSettled) {
 						return
 					}
-					if (headers[':status'] !== 200 && serverResult === undefined) {
+					if (headers[':status'] !== 200 && !serverStatus) {
 						throw httpError(Number(headers[':status']))
 					}
 					let contentType = headers['content-type']
@@ -639,7 +632,7 @@ export class Client implements Transport, Disposable {
 			stream.on('trailers', (headers, _flags, rawHeaders?: string[]) => {
 				if (!responseSettled) {
 					try {
-						acceptServerStatus(headers, rawHeaders)
+						acceptServerStatus(statusFromHeaders(headers, rawHeaders))
 					} catch (error) {
 						fail(error)
 					}
@@ -668,7 +661,7 @@ export class Client implements Transport, Disposable {
 				// Normal EOF can precede consumption of complete buffered gRPC frames.
 				if (
 					!responseSettled &&
-					serverResult === undefined &&
+					!serverStatus &&
 					(stream!.rstCode !== constants.NGHTTP2_NO_ERROR || !stream!.readableEnded)
 				) {
 					failBeforeServerStatus(streamError(stream!.rstCode, session!.http2))
@@ -680,7 +673,7 @@ export class Client implements Transport, Disposable {
 				if (!error || frames!.destroyed) {
 					return
 				}
-				if (serverResult === undefined) {
+				if (!serverStatus) {
 					frames!.destroy(error)
 					return
 				}
@@ -741,14 +734,15 @@ export class Client implements Transport, Disposable {
 				}
 			}
 			responseController.signal.throwIfAborted()
-			if (serverResult === undefined) {
+			if (!serverStatus) {
 				throw new ProtocolError(Status.UNKNOWN, 'RPC ended without grpc-status')
 			}
-			if (serverResult !== Status.OK) throw serverResult
+			if (serverStatus instanceof RpcError) throw serverStatus
 			if (!method.responseStream && receivedMessages !== 1) {
 				throw new ProtocolError(Status.INTERNAL, 'Received no response for a unary RPC')
 			}
 			responseSettled = true
+			notifyStatus(serverStatus)
 		} catch (error) {
 			fail(error)
 			throw hasResponseError ? responseError : error

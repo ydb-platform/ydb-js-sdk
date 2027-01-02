@@ -113,6 +113,7 @@ hard-pin, and the pile-relaxed last-resort tiers still route if every pile is un
   Losing the last routable node schedules discovery with backoff.
   Only one round runs at a time. An in-flight round can supply a replacement, and further losses leave a pending retry in place.
   If filtering out shutdown nodes leaves an empty result, the driver preserves the current routing snapshot and retries with backoff.
+  While a server-directed backoff is pending, neither the interval nor a forced refresh can start another round. The existing snapshot remains usable.
   A non-retryable failure during initial discovery is terminal.
 
 ### Retired-connection lifecycle (churn-avoidance)

@@ -1,9 +1,8 @@
+import type { RpcError } from '@ydbjs/grpc'
 import { type MessageJsonType, toJson } from '@bufbuild/protobuf'
 import { type IssueMessage, IssueMessageSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
 
-import type { ServiceError } from './grpc.js'
-
-export { createRpcError, type ServiceError } from './grpc.js'
+export { transientIssueCode } from './grpc.js'
 
 export class YDBIssue {
 	constructor(
@@ -131,7 +130,7 @@ export class TransactionCompletionError extends Error {
 	}
 }
 
-export function isServiceError(error: unknown): error is ServiceError {
+export function isServiceError(error: unknown): error is RpcError {
 	return (
 		error instanceof Error &&
 		'code' in error &&

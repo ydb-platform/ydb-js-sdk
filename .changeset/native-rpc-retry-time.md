@@ -1,5 +1,4 @@
 ---
-'@ydbjs/api': minor
 '@ydbjs/grpc': minor
 '@ydbjs/error': minor
 '@ydbjs/retry': minor
@@ -9,4 +8,4 @@
 '@ydbjs/coordination': patch
 ---
 
-Expose the earliest retry time on temporary YDB service errors and respect it during login, queries and stream reconnects. Explicit gRPC size limits stop automatic replay. Invalid Coordination backoffs are rejected before the session opens.
+Decode standard Google RPC retry information directly on `RpcError` and respect it during discovery, login, queries and stream reconnects. Explicit gRPC size limits stop automatic replay. Invalid Coordination backoffs are rejected before the session opens.
