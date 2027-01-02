@@ -105,6 +105,8 @@ For a temporary gRPC rejection (YDB issue 2005 or 2006), the next attempt must s
 
 `getRpcRetryInfo(error)` from `@ydbjs/retry/grpc` returns the issue code (`issueCode`), minimum delay in milliseconds (`retryDelayMs`) and earliest retry time on the `performance.now()` clock (`retryAt`). It returns `undefined` when the error has no recognized hint. The driver and the static login client install `rpcRetryInfoMiddleware` automatically. For a standalone nice-grpc client, install it with `createClientFactory().use(rpcRetryInfoMiddleware)`.
 
+For a custom reconnect loop, `RetryTimer.waitUntil(retryAt, signal)` from `@ydbjs/retry` waits until an absolute `performance.now()` deadline. `new RetryTimer(retryAt, callback, { ref: false })` schedules a callback without keeping Node.js alive. Dispose the timer to cancel it. A timer that wakes early waits for the remaining time. `RetryTimer.supportsDelay(ms)` checks whether a finite delay fits a single Node.js timeout.
+
 Aborting `signal` always stops the retry loop without consulting the retry predicate, even when its reason looks retryable.
 The rejection preserves `signal.reason`, including cancellation during backoff.
 Errors named `AbortError` or `TimeoutError` also stop retries.
