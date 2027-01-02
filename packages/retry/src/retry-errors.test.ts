@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { CommitError, TransactionCompletionError, YDBError } from '@ydbjs/error'
 import { RpcError, Status } from '@ydbjs/grpc'
@@ -149,83 +149,36 @@ test('Unknown error types are not retryable', () => {
 	expect(isRetryableError(nullError)).toBe(false)
 })
 
-// Tests for defaultRetryConfig strategy behavior
-test('defaultRetryConfig uses fixed(0) for BAD_SESSION', () => {
-	let error = new YDBError(StatusIds_StatusCode.BAD_SESSION, [])
-	let ctx = { attempt: 2, error }
-
+test.for([
+	new YDBError(StatusIds_StatusCode.BAD_SESSION, []),
+	new YDBError(StatusIds_StatusCode.SESSION_EXPIRED, []),
+	new RpcError(Status.ABORTED, 'transaction aborted'),
+])('only the first recovery from %s is immediate', (error) => {
 	let strategy = defaultRetryConfig.strategy as RetryStrategy
-	let delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(0)
+	using random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
+
+	expect(strategy({ attempt: 1, error }, defaultRetryConfig)).toBe(0)
+	expect(strategy({ attempt: 2, error }, defaultRetryConfig)).toBe(15)
+	expect(strategy({ attempt: 3, error }, defaultRetryConfig)).toBe(30)
+	expect(random).toHaveBeenCalledTimes(2)
 })
 
-test('defaultRetryConfig uses fixed(0) for SESSION_EXPIRED', () => {
-	let error = new YDBError(StatusIds_StatusCode.SESSION_EXPIRED, [])
-	let ctx = { attempt: 2, error }
-
+test.for([
+	{ error: new YDBError(StatusIds_StatusCode.OVERLOADED, []), base: 300, cap: 60_000 },
+	{ error: new RpcError(Status.RESOURCE_EXHAUSTED, 'busy'), base: 300, cap: 60_000 },
+	{ error: new RpcError(Status.UNAVAILABLE, 'offline'), base: 10, cap: 30_000 },
+])('the default delay grows exponentially up to $cap ms for $error', ({ error, base, cap }) => {
 	let strategy = defaultRetryConfig.strategy as RetryStrategy
-	let delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(0)
-})
+	using random = vi.spyOn(Math, 'random').mockReturnValue(0)
 
-test('defaultRetryConfig uses fixed(0) for ServiceError ABORTED', () => {
-	let error = Object.assign(new Error('test details'), {
-		code: Status.ABORTED,
-		details: 'test details',
-		metadata: {},
-	})
-	let ctx = { attempt: 2, error }
+	expect(strategy({ attempt: 1, error }, defaultRetryConfig)).toBe(base)
+	expect(strategy({ attempt: 2, error }, defaultRetryConfig)).toBe(2 * base)
+	expect(strategy({ attempt: 100, error }, defaultRetryConfig)).toBe(cap / 2)
 
-	let strategy = defaultRetryConfig.strategy as RetryStrategy
-	let delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(0)
-})
+	random.mockReturnValue(1 - Number.EPSILON)
 
-test('defaultRetryConfig uses exponential(1000) for OVERLOADED', () => {
-	let error = new YDBError(StatusIds_StatusCode.OVERLOADED, [])
-	let ctx = { attempt: 0, error }
-
-	let strategy = defaultRetryConfig.strategy as RetryStrategy
-	let delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(1000)
-
-	ctx = { attempt: 1, error }
-	delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(2000)
-})
-
-test('defaultRetryConfig uses exponential(1000) for ServiceError RESOURCE_EXHAUSTED', () => {
-	let error = Object.assign(new Error('test details'), {
-		code: Status.RESOURCE_EXHAUSTED,
-		details: 'test details',
-		metadata: {},
-	})
-	let ctx = { attempt: 0, error }
-
-	let strategy = defaultRetryConfig.strategy as RetryStrategy
-	let delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(1000)
-
-	ctx = { attempt: 1, error }
-	delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(2000)
-})
-
-test('defaultRetryConfig uses exponential(10) for other errors', () => {
-	let error = new Error('Generic error')
-	let ctx = { attempt: 0, error }
-
-	let strategy = defaultRetryConfig.strategy as RetryStrategy
-	let delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(10)
-
-	ctx = { attempt: 1, error }
-	delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(20)
-
-	ctx = { attempt: 2, error }
-	delay = strategy(ctx, defaultRetryConfig)
-	expect(delay).toBe(40)
+	expect(strategy({ attempt: 1, error }, defaultRetryConfig)).toBe(2 * base - 1)
+	expect(strategy({ attempt: 100, error }, defaultRetryConfig)).toBe(cap - 1)
 })
 
 test('defaultRetryConfig has correct default values', () => {
