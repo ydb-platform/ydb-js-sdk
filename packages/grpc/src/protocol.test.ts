@@ -681,6 +681,25 @@ test('caller cancellation still wins over buffered responses after OK trailers',
 	await expect(iterator.next()).rejects.toBe(reason)
 })
 
+test.for(['first', 'last'])(
+	'a malformed RetryInfo placed %s cannot hide valid details',
+	(position) => {
+		let valid = anyPack(
+			RetryInfoSchema,
+			create(RetryInfoSchema, { retryDelay: { seconds: 1n } })
+		)
+		let malformed = { ...valid, value: Uint8Array.of(10, 1) }
+		let details = position === 'first' ? [malformed, valid] : [valid, malformed]
+		let code = Status.RESOURCE_EXHAUSTED
+		let status = toBinary(StatusSchema, create(StatusSchema, { code, details }))
+		using clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+		void clock
+		let error = new RpcError(code, 'busy', { 'grpc-status-details-bin': status })
+		expect(error.retryAt).toBe(1100)
+		expect([...error.unpackDetails(RetryInfoSchema)]).toHaveLength(1)
+	}
+)
+
 test('a standard retry delay starts at status receipt while responses are buffered', async (tc) => {
 	let hint = anyPack(RetryInfoSchema, create(RetryInfoSchema, { retryDelay: { seconds: 1n } }))
 	let code = Status.RESOURCE_EXHAUSTED
@@ -711,7 +730,6 @@ test('a standard retry delay starts at status receipt while responses are buffer
 	expect((await responses.next()).value).toBe('second')
 	await expect(responses.next()).rejects.toMatchObject({
 		code,
-		retryDelayMs: 1000,
 		retryAt: 1100,
 	})
 })

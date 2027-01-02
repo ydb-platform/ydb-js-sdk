@@ -32,10 +32,8 @@ export type SessionState =
 
 export type SessionCtx = {
 	sessionId: bigint | null
-	retryScheduled: boolean
 	hasEverConnected: boolean
 	recoveryScheduled: boolean
-	startTimeoutScheduled: boolean
 }
 
 // Events the session FSM reacts to. Transport-level concerns (ping/pong,
@@ -81,8 +79,6 @@ export let createSessionCtx = function createSessionCtx(): SessionCtx {
 		sessionId: null,
 		hasEverConnected: false,
 		recoveryScheduled: false,
-		retryScheduled: false,
-		startTimeoutScheduled: false,
 	}
 }
 
@@ -110,17 +106,6 @@ export let toSessionFailureReason = function toSessionFailureReason(
 	return new YDBError(status, (issues || []) as any[])
 }
 
-export let clearReconnectScheduling = function clearReconnectScheduling(ctx: SessionCtx): void {
-	ctx.retryScheduled = false
-	ctx.recoveryScheduled = false
-}
-
-export let clearAllScheduling = function clearAllScheduling(context: SessionCtx): void {
-	context.retryScheduled = false
-	context.recoveryScheduled = false
-	context.startTimeoutScheduled = false
-}
-
 export let sessionTransition = function sessionTransition(
 	ctx: SessionCtx,
 	event: SessionEvent,
@@ -131,7 +116,7 @@ export let sessionTransition = function sessionTransition(
 	// Global handlers — apply regardless of current state.
 
 	if (state !== 'closed' && event.type === 'session.destroy') {
-		clearAllScheduling(ctx)
+		ctx.recoveryScheduled = false
 
 		return {
 			state: 'closed',
@@ -149,7 +134,7 @@ export let sessionTransition = function sessionTransition(
 	}
 
 	if (state !== 'closed' && state !== 'expired' && event.type === 'session.transport.fatal') {
-		clearAllScheduling(ctx)
+		ctx.recoveryScheduled = false
 
 		return {
 			state: 'expired',
@@ -165,7 +150,7 @@ export let sessionTransition = function sessionTransition(
 
 	// One recovery window spans backoff and every handshake until sessionStarted.
 	if (event.type === 'session.timer.recovery_window_expired' && ctx.recoveryScheduled) {
-		clearAllScheduling(ctx)
+		ctx.recoveryScheduled = false
 
 		return {
 			state: 'expired',
@@ -187,8 +172,6 @@ export let sessionTransition = function sessionTransition(
 	) {
 		let retryAt = event.type === 'session.transport.disconnected' ? event.retryAt : undefined
 		if (state === 'reconnecting' && retryAt === undefined) return
-		ctx.startTimeoutScheduled = false
-		ctx.retryScheduled = true
 		let effects: SessionEffect[] = []
 		if (state === 'connecting')
 			effects.push({ type: 'session.effect.timer.clear_start_timeout' })
@@ -208,8 +191,6 @@ export let sessionTransition = function sessionTransition(
 	switch (state) {
 		case 'idle': {
 			if (event.type === 'session.start') {
-				ctx.startTimeoutScheduled = true
-
 				return {
 					state: 'connecting',
 					effects: [
@@ -220,7 +201,7 @@ export let sessionTransition = function sessionTransition(
 			}
 
 			if (event.type === 'session.close' || event.type === 'session.abort') {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				let reason =
 					event.type === 'session.abort'
@@ -246,8 +227,7 @@ export let sessionTransition = function sessionTransition(
 			if (event.type === 'session.transport.started') {
 				ctx.sessionId = event.sessionId
 				ctx.hasEverConnected = true
-				ctx.startTimeoutScheduled = false
-				clearReconnectScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'ready',
@@ -263,7 +243,7 @@ export let sessionTransition = function sessionTransition(
 				event.type === 'session.transport.failure' &&
 				isTerminalSessionStatus(event.status)
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'expired',
@@ -280,7 +260,7 @@ export let sessionTransition = function sessionTransition(
 			}
 
 			if (event.type === 'session.close' || event.type === 'session.abort') {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'closing',
@@ -301,7 +281,7 @@ export let sessionTransition = function sessionTransition(
 				event.type === 'session.transport.failure' &&
 				isTerminalSessionStatus(event.status)
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'expired',
@@ -318,7 +298,7 @@ export let sessionTransition = function sessionTransition(
 			}
 
 			if (event.type === 'session.close' || event.type === 'session.abort') {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'closing',
@@ -338,8 +318,7 @@ export let sessionTransition = function sessionTransition(
 			if (event.type === 'session.transport.started') {
 				ctx.sessionId = event.sessionId
 				ctx.hasEverConnected = true
-				ctx.startTimeoutScheduled = false
-				clearReconnectScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'ready',
@@ -352,9 +331,6 @@ export let sessionTransition = function sessionTransition(
 			}
 
 			if (event.type === 'session.timer.retry_backoff_elapsed') {
-				ctx.retryScheduled = false
-				ctx.startTimeoutScheduled = true
-
 				return {
 					state: 'connecting',
 					effects: [
@@ -368,7 +344,7 @@ export let sessionTransition = function sessionTransition(
 				event.type === 'session.transport.failure' &&
 				isTerminalSessionStatus(event.status)
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'expired',
@@ -385,7 +361,7 @@ export let sessionTransition = function sessionTransition(
 			}
 
 			if (event.type === 'session.close' || event.type === 'session.abort') {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'closing',
@@ -406,7 +382,7 @@ export let sessionTransition = function sessionTransition(
 				event.type === 'session.transport.stopped' ||
 				event.type === 'session.transport.disconnected'
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'closed',
@@ -427,7 +403,7 @@ export let sessionTransition = function sessionTransition(
 				event.type === 'session.transport.failure' &&
 				isTerminalSessionStatus(event.status)
 			) {
-				clearAllScheduling(ctx)
+				ctx.recoveryScheduled = false
 
 				return {
 					state: 'expired',

@@ -122,7 +122,9 @@ The transport does not replay RPCs, balance nodes, or refresh credentials. YDB D
 
 Errors preserve their gRPC `code`, `details`, `metadata`, and available `cause`. A received non-OK gRPC status produces `RpcError`. `TransportError` extends `RpcError` for HTTP and HTTP/2 failures without a terminal gRPC status; its code does not prove that the server rejected the request before executing it. `ProtocolError` extends `RpcError` for local codec, framing, or protocol validation failures. `MessageSizeError` extends `ProtocolError` and also exposes `direction` and `limit`. Retry policies can distinguish these failures without matching error messages.
 
-For a matching `google.rpc.Status` in `grpc-status-details-bin`, `RpcError.statusDetails` contains the decoded `Any` messages. A valid `google.rpc.RetryInfo` also sets `retryDelayMs` and `retryAt`. Compare `retryAt` with `performance.now()` in the same process. The delay starts at status receipt, before callbacks run or buffered responses drain. The longest valid delay wins, rounded up to milliseconds. The caller still decides whether replay is safe.
+`RpcError.details` is the peer's text. A valid `google.rpc.RetryInfo` sets `error.retryAt`. Compare it with `performance.now()` in the same process. The delay starts at status receipt, before callbacks run or buffered responses drain. The longest valid delay wins, rounded up to milliseconds. The caller still decides whether replay is safe.
+
+Use `error.unpackDetails(schema)` to iterate over the matching protobuf messages in `grpc-status-details-bin`. For example, `error.unpackDetails(RetryInfoSchema)` gives the original retry recommendations. Malformed entries are skipped independently.
 
 ## Development
 

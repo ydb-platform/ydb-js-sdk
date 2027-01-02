@@ -1,7 +1,7 @@
 import { create } from '@bufbuild/protobuf'
 import { PileState_State } from '@ydbjs/api/bridge'
 import { ListEndpointsResultSchema } from '@ydbjs/api/discovery'
-import { Status } from '@ydbjs/grpc'
+import { MessageSizeError, Status } from '@ydbjs/grpc'
 import { expect, test, vi } from 'vitest'
 import { setImmediate } from 'node:timers/promises'
 
@@ -514,6 +514,27 @@ test('reaps a retired connection idle past the grace window', async (tc) => {
 })
 
 // ── discovery recovery + throwing hooks ───────────────────────────────────────
+
+test('a rejected discovery response keeps its snapshot until the next regular refresh', async (tc) => {
+	vi.useFakeTimers()
+	tc.onTestFinished(() => {
+		vi.useRealTimers()
+	})
+	let discovery = makeFakeDiscovery()
+	discovery.push(discoveryResult([endpoint(1)]))
+	discovery.fail(new MessageSizeError('response', 1))
+	discovery.push(discoveryResult([endpoint(2)]))
+	using h = makeEndpointPool({ discovery, discoveryIntervalMs: 1000 })
+	await h.pool.ready(tc.signal)
+	h.pool.forceRediscovery()
+	await settle()
+	await vi.advanceTimersByTimeAsync(999)
+	expect(discovery.callCount()).toBe(2)
+	expect(h.pool.acquire().endpoint.nodeId).toBe(1n)
+	await vi.advanceTimersByTimeAsync(1)
+	expect(discovery.callCount()).toBe(3)
+	expect(h.pool.acquire().endpoint.nodeId).toBe(2n)
+})
 
 test('a forced refresh cannot bypass or restart a pending discovery retry', async (tc) => {
 	vi.useFakeTimers()

@@ -682,9 +682,11 @@ export let endpointsTransition = function endpointsTransition(
 			attempt: ctx.attempts,
 			retryable: event.retryable,
 		})
-		// Background failures keep serving the last snapshot.
-		if (state === 'discovering' && !event.retryable)
-			return terminate(ctx, event.error, runtime, event.error)
+		if (!event.retryable) {
+			if (state === 'discovering') return terminate(ctx, event.error, runtime, event.error)
+			// A later scheduled refresh can still replace the current snapshot.
+			return
+		}
 		ctx.retryAt = event.retryAt
 		return {
 			effects: [{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' }],

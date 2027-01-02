@@ -1,6 +1,8 @@
-import type { Any } from '@bufbuild/protobuf/wkt'
+import type { DescMessage, MessageShape } from '@bufbuild/protobuf'
+import { type Any, anyUnpack } from '@bufbuild/protobuf/wkt'
 
-import { readStatusDetails } from './status-details.js'
+import { RetryInfoSchema } from './gen/google/rpc/error_details_pb.js'
+import { longestRetryDelay, readStatusDetails } from './status-details.js'
 import type { Metadata, RpcStatus } from './types.js'
 
 export enum Status {
@@ -27,8 +29,8 @@ export class RpcError extends Error implements RpcStatus {
 	readonly code: number
 	readonly details: string
 	readonly metadata: Metadata
-	readonly statusDetails?: readonly Any[]
-	readonly retryDelayMs?: number
+	readonly #messages?: readonly Any[]
+
 	/** Earliest retry on the performance.now() clock. */
 	readonly retryAt?: number
 
@@ -40,15 +42,32 @@ export class RpcError extends Error implements RpcStatus {
 		this.metadata = metadata
 
 		let bytes = metadata['grpc-status-details-bin']
-		if (!(bytes instanceof Uint8Array)) return
+		if (!(bytes instanceof Uint8Array)) {
+			return
+		}
 
 		let receivedAt = performance.now()
-		let status = readStatusDetails(code, bytes)
-		if (!status) return
-		this.statusDetails = status.details
-		if (status.delay !== undefined) {
-			this.retryDelayMs = status.delay
-			this.retryAt = receivedAt + status.delay
+		this.#messages = readStatusDetails(code, bytes)
+
+		let retryDelayMs = longestRetryDelay(this.unpackDetails(RetryInfoSchema))
+		if (retryDelayMs !== undefined) {
+			this.retryAt = receivedAt + retryDelayMs
+		}
+	}
+
+	*unpackDetails<T extends DescMessage>(schema: T): IterableIterator<MessageShape<T>> {
+		for (let detail of this.#messages ?? []) {
+			let message
+			try {
+				message = anyUnpack(detail, schema)
+			} catch {
+				// A malformed Any must not hide valid messages in the same status.
+				continue
+			}
+
+			if (message) {
+				yield message
+			}
 		}
 	}
 }

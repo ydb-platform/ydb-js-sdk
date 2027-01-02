@@ -227,7 +227,5 @@ test('standalone Login passes the server retry delay to the retry policy', async
 		details: 'busy',
 		metadata: { 'grpc-status-details-bin': Buffer.from(bytes) },
 	})
-	expect(completed.payloads).toMatchObject([
-		{ outcome: 'non_retryable', issueCode: 2006, retryDelayMs: 2_147_484_000 },
-	])
+	expect(completed.payloads).toMatchObject([{ outcome: 'non_retryable', issueCode: 2006 }])
 })

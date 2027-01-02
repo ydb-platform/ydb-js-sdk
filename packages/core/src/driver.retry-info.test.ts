@@ -69,7 +69,6 @@ test.for([
 		)
 		expect(onTrailer).toHaveBeenCalledExactlyOnceWith(error.metadata)
 		expect(transientIssueCode(error)).toBe(code)
-		expect(error.retryDelayMs).toBe(delay)
 		expect(error.retryAt).toBe(delay === undefined ? undefined : 100 + delay)
 	}
 )

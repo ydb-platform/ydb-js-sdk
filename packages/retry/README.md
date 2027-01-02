@@ -99,7 +99,7 @@ Strategy helpers are available through the root `strategies` namespace or the `/
 
 The default policy does not retry `ProtocolError`, including `MessageSizeError`, because replay does not repair an invalid message or its size limit.
 The default policy retries server gRPC `ABORTED` and temporary `RESOURCE_EXHAUSTED` failures. Explicit gRPC message size rejections are terminal.
-For gRPC `RESOURCE_EXHAUSTED` with a valid `RetryInfo`, the next attempt waits for both the strategy delay from the start of the attempt and the minimum delay from the rejection. Transaction cleanup counts toward both. The hint cannot authorize a retry or extend the caller's budget. A minimum delay above the Node.js timer limit (2,147,483,647 ms) is terminal.
+For gRPC `RESOURCE_EXHAUSTED` with a valid `RetryInfo`, the next attempt waits for both the strategy delay from the start of the attempt and the minimum delay from the rejection. Transaction cleanup counts toward both. The hint cannot authorize a retry or extend the caller's budget. If the remaining wait exceeds the Node.js timer limit (2,147,483,647 ms), the retry loop stops.
 
 For a custom reconnect loop, `RetryTimer.waitUntil(retryAt, signal)` from `@ydbjs/retry` waits until an absolute `performance.now()` deadline. `new RetryTimer(retryAt, callback, { ref: false })` schedules a callback without keeping Node.js alive. Dispose the timer to cancel it. A timer that wakes early waits for the remaining time. `RetryTimer.supportsDelay(ms)` checks whether a finite delay fits a single Node.js timeout.
 
@@ -179,7 +179,7 @@ Every code path that uses `retry()` — driver discovery, query execution, trans
 | ----------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tracing:ydb:retry.run`       | tracing | `{ idempotent: boolean, outcome?: RetryOutcome }` — whole retry loop. `outcome` is set on the ctx before resolve / throw.                                                                                                   |
 | `tracing:ydb:retry.attempt`   | tracing | `{ attempt: number, idempotent: boolean, backoffMs: number }` — a single attempt (including the first); `backoffMs` is the scheduled wait after subtracting the duration of the preceding attempt (`0` for `attempt === 1`) |
-| `ydb:retry.attempt.completed` | publish | `{ attempt: number, idempotent: boolean, outcome: RetryOutcome, issueCode?: number, retryDelayMs?: number }` — emitted once per attempt. A recognized server hint supplies the optional fields.                             |
+| `ydb:retry.attempt.completed` | publish | `{ attempt: number, idempotent: boolean, outcome: RetryOutcome, issueCode?: number }` — emitted once per attempt. A recognized YDB issue supplies the optional code.                                                        |
 | `ydb:retry.exhausted`         | publish | `{ attempts: number, totalDuration: number, lastError: unknown }` — ms. See below.                                                                                                                                          |
 
 ```ts
