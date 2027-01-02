@@ -168,6 +168,7 @@ let onWriterOutput = function onWriterOutput(sim: Sim, output: WriterOutput): vo
 let applyWriterEffect = function applyWriterEffect(sim: Sim, effect: WriterEffect): void {
 	switch (effect.type) {
 		case 'writer.effect.transport.connect':
+			sim.writerEvents.push({ type: 'writer.stream.opening' })
 			sim.streamOpen = true
 			sim.initPending = true
 			sim.pendingAcks = []

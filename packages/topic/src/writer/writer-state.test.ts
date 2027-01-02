@@ -177,13 +177,16 @@ test('classifies an unknown error as fatal', () => {
 
 // ── idle ────────────────────────────────────────────────────────────────────────
 
-test('connects with getLastSeqNo on start', () => {
+test('requests getLastSeqNo on start and arms the watchdog when the stream opens', () => {
 	let d = drive('idle', { type: 'writer.start' }, ctxWith())
 
 	expect(d.state).toBe('connecting')
-	let connect = d.effects.find((e) => e.type === 'writer.effect.transport.connect')
-	expect(connect).toEqual({ type: 'writer.effect.transport.connect', getLastSeqNo: true })
-	expect(effectTypes(d.effects)).toContain('writer.effect.timer.schedule')
+	expect(d.effects).toEqual([{ type: 'writer.effect.transport.connect', getLastSeqNo: true }])
+
+	let opening = drive(d.state, { type: 'writer.stream.opening' }, d.ctx)
+	expect(opening.effects).toEqual([
+		{ type: 'writer.effect.timer.schedule', which: 'start_timeout' },
+	])
 })
 
 test('buffers a write received before connecting', () => {

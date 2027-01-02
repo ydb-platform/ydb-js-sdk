@@ -120,6 +120,7 @@ export type WriterEvent =
 	// internal self-dispatch — fsm has no `always`/`after`, so the send loop is an explicit event
 	| { type: 'writer.pump' }
 	// transport → writer (ingested from the transport FSM output)
+	| { type: 'writer.stream.opening' }
 	| {
 			type: 'writer.stream.init_response'
 			sessionId: string
@@ -260,15 +261,12 @@ let removeAcknowledged = function removeAcknowledged(
 	return completed
 }
 
-// One stream attempt: open the transport and arm its watchdog. Shared by every
-// (re)connect site so the pair can never drift apart.
 let connectEffects = function connectEffects(ctx: WriterCtx): WriterEffect[] {
 	return [
 		// Re-request last_seq_no only until it was recovered once — a retry that
 		// races the very first connect must not resume at seqNo 0 and silently
 		// collide with already-persisted messages.
 		{ type: 'writer.effect.transport.connect', getLastSeqNo: !ctx.hasEverConnected },
-		{ type: 'writer.effect.timer.schedule', which: 'start_timeout' },
 	]
 }
 
@@ -774,6 +772,10 @@ export let writerTransition = function writerTransition(
 		case 'connecting':
 		case 'reconnecting':
 			switch (event.type) {
+				case 'writer.stream.opening':
+					return {
+						effects: [{ type: 'writer.effect.timer.schedule', which: 'start_timeout' }],
+					}
 				case 'writer.stream.init_response':
 					return toReady(ctx, event, runtime)
 				case 'writer.timer.start_timeout':

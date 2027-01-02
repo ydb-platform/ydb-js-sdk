@@ -223,10 +223,12 @@ export function createWriterRuntime(
 			return result
 		},
 		effects: {
-			'writer.effect.transport.connect': (fullCtx, effect) => {
+			'writer.effect.transport.connect': (fullCtx, effect, runtime) => {
 				dbg.log('connect (getLastSeqNo=%s)', effect.getLastSeqNo)
-				policy?.beforeConnect?.()
-				fullCtx.transport.connect(effect.getLastSeqNo)
+				fullCtx.transport.connect(effect.getLastSeqNo, () => {
+					policy?.beforeConnect?.()
+					runtime.dispatch({ type: 'writer.stream.opening' })
+				})
 			},
 
 			'writer.effect.send.write_request': (fullCtx, effect) => {

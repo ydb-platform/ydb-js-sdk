@@ -16,44 +16,64 @@ type RetryFactory = (signal: AbortSignal) => RetryConfig
 
 function retryPolicy(config: RetryConfig): WriterPolicy {
 	let policy = { ...defaultRetryConfig, ...config }
-	let context: RetryContext = { attempt: 0, error: null }
+	let attempt = 0
 	let started = 0
 	let budget = Infinity
+	let next: RetryContext | undefined = { attempt, error: null }
 
-	function backoffMs() {
-		return typeof policy.strategy === 'function'
-			? policy.strategy(context, policy)
-			: (policy.strategy ?? 0)
+	function retryDelay(error: unknown): number | undefined {
+		next = undefined
+		let allowed =
+			typeof policy.retry === 'function'
+				? policy.retry(error, policy.idempotent ?? false)
+				: policy.retry
+		if (!allowed) {
+			return undefined
+		}
+
+		let context = { attempt, error }
+		let delay =
+			typeof policy.strategy === 'function'
+				? policy.strategy(context, policy)
+				: (policy.strategy ?? 0)
+		if (!RetryTimer.supportsDelay(delay)) {
+			return undefined
+		}
+
+		next = context
+
+		return delay
 	}
 
 	return {
 		beforeConnect() {
 			config.signal?.throwIfAborted()
-			budget =
-				typeof policy.budget === 'function'
-					? policy.budget(context, policy)
-					: (policy.budget ?? Infinity)
-			if (context.attempt >= budget) {
-				throw context.error ?? new Error('Writer retry budget exhausted')
-			}
-			if (context.attempt) {
-				policy.onRetry?.(context)
+			if (!next) {
+				throw new Error('Writer initialization timed out')
 			}
 
-			context = { attempt: context.attempt + 1, error: null }
+			budget =
+				typeof policy.budget === 'function'
+					? policy.budget(next, policy)
+					: (policy.budget ?? Infinity)
+			if (attempt >= budget) {
+				throw next.error ?? new Error('Writer retry budget exhausted')
+			}
+			if (attempt) {
+				policy.onRetry?.(next)
+			}
+
+			attempt++
 			started = performance.now()
 		},
 		onStartTimeout() {
-			context.error = new Error('Writer initialization timed out')
-			let delay = backoffMs()
+			// A late server response can still replace this provisional decision.
+			let delay = retryDelay(new Error('Writer initialization timed out'))
 
-			return delay > 0 && RetryTimer.supportsDelay(delay)
-				? performance.now() + delay
-				: undefined
+			return delay !== undefined && delay > 0 ? performance.now() + delay : undefined
 		},
 		retryAt(error) {
-			context.error = error
-			if (config.signal?.aborted || context.attempt >= budget) {
+			if (config.signal?.aborted || attempt >= budget) {
 				return undefined
 			}
 
@@ -73,20 +93,9 @@ function retryPolicy(config: RetryConfig): WriterPolicy {
 				return undefined
 			}
 
-			let retry =
-				typeof policy.retry === 'function'
-					? policy.retry(error, policy.idempotent ?? false)
-					: policy.retry
-			if (!retry) {
-				return undefined
-			}
+			let delay = retryDelay(error)
 
-			let delay = backoffMs()
-			if (!RetryTimer.supportsDelay(delay)) {
-				return undefined
-			}
-
-			return started + delay
+			return delay === undefined ? undefined : started + delay
 		},
 	}
 }

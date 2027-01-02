@@ -157,7 +157,7 @@ Always handle the promise returned by `reader.commit()`. Commit the processed ba
 - `maxInflightCount?`: `number` — max messages in‑flight (default 1000)
 - `flushIntervalMs?`: `number` — periodic flush tick (default 10ms)
 - `updateTokenIntervalMs?`: `number` — auth token refresh interval (default 60000)
-- `retryConfig?(signal)`: tune connection retry strategy. The budget counts each opened stream, including streams whose initialization times out.
+- `retryConfig?(signal)`: tune connection retry strategy. The budget counts each opened stream, including streams whose initialization times out. Waiting for the driver to become ready does not consume a stream attempt.
 - `onAck?(seqNo, status)`: callback on message acknowledgment
 
 `write()` rejects metadata larger than 4096 combined UTF-8 key and value bytes before copying it or changing sequence numbers. Acknowledgments and reconnect recovery release the reserved payload and metadata bytes.

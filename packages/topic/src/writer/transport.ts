@@ -84,9 +84,9 @@ export class WriterTransport {
 		return this.#events
 	}
 
-	connect(getLastSeqNo: boolean): void {
+	connect(getLastSeqNo: boolean, beforeOpen?: () => void): void {
 		if (!this.#events.isClosed) {
-			this.#openStream(getLastSeqNo)
+			this.#openStream(getLastSeqNo, beforeOpen)
 		}
 	}
 
@@ -146,7 +146,7 @@ export class WriterTransport {
 		this.#events.destroy()
 	}
 
-	#openStream(getLastSeqNo: boolean): void {
+	#openStream(getLastSeqNo: boolean, beforeOpen?: () => void): void {
 		this.#closeStream()
 
 		let ac = new AbortController()
@@ -186,6 +186,21 @@ export class WriterTransport {
 					return
 				}
 
+				beforeOpen?.()
+			} catch (error) {
+				// Driver readiness and policy failures cannot be recovered by replacing a stream.
+				if (!ac.signal.aborted) {
+					this.#events.fail(error)
+				}
+
+				return
+			}
+
+			if (ac.signal.aborted) {
+				return
+			}
+
+			try {
 				let stream = this.#driver
 					.createClient(TopicServiceDefinition)
 					.streamWrite(input, { signal: ac.signal })

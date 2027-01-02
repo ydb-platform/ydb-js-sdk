@@ -1,10 +1,15 @@
+import { withResolvers } from '@ydbjs/abortable'
 import { ClientError, Status } from 'nice-grpc'
 import { expect, test, vi } from 'vitest'
 
 import { overloadedError } from '../../../tests/rpc/grpc-status.ts'
 import { TopicWriter, topic } from './index.ts'
 import { makeFakeTopicDriver as readerPeer } from './reader/reader.fixtures.ts'
-import { makeFakeTopicDriver as writerPeer } from './writer/writer.fixtures.ts'
+import {
+	initResponse,
+	writeResponse,
+	makeFakeTopicDriver as writerPeer,
+} from './writer/writer.fixtures.ts'
 
 // Hold the transport open past the init watchdog and control the order of its reply and timers.
 for (let kind of ['reader', 'writer']) {
@@ -83,6 +88,93 @@ test.for([
 		expect(retries).toEqual(retryAt === undefined ? [] : [retryAt])
 		let failure = await writer.close().catch((cause: unknown) => cause)
 		expect(failure).toBe(error)
+	}
+)
+
+test('factory writer starts its first stream budget and init timeout after discovery', async (tc) => {
+	vi.useFakeTimers()
+	tc.onTestFinished(() => {
+		vi.clearAllTimers()
+		vi.useRealTimers()
+	})
+
+	let peer = writerPeer()
+	let ready = withResolvers<void>()
+	vi.spyOn(peer.driver, 'ready').mockReturnValue(ready.promise)
+	let writer = topic(peer.driver).createWriter({
+		topic: '/t',
+		retryConfig: () => ({ retry: true, budget: 1, strategy: 1000 }),
+	})
+	tc.onTestFinished(() => writer.destroy())
+
+	writer.write(Uint8Array.of(1))
+	let failed = vi.fn()
+	let pending = writer.flush().catch(failed)
+	await vi.advanceTimersByTimeAsync(35_000)
+	expect(failed).not.toHaveBeenCalled()
+	ready.resolve()
+
+	let stream = await peer.waitForNextStream()
+	await stream.waitForInit()
+	await vi.advanceTimersByTimeAsync(29_999)
+	stream.respond(initResponse(0n))
+	await stream.waitForWrite()
+	stream.respond(writeResponse([{ seqNo: 1n }]))
+	expect(await pending).toBe(1n)
+})
+
+test('factory writer reports failed discovery without retrying an unopened stream', async (tc) => {
+	let peer = writerPeer()
+	let failure = new Error('Discovery failed')
+	let ready = vi.spyOn(peer.driver, 'ready').mockRejectedValue(failure)
+	let writer = topic(peer.driver).createWriter({
+		topic: '/t',
+		retryConfig: () => ({ retry: true, budget: 2, strategy: 0 }),
+	})
+	tc.onTestFinished(() => writer.destroy())
+
+	writer.write(Uint8Array.of(1))
+	await expect(writer.flush()).rejects.toBe(failure)
+	expect(ready).toHaveBeenCalledOnce()
+})
+
+test.for([
+	{ retry: false, strategy: 5, lateRejection: true },
+	{ retry: false, strategy: 5 },
+	{ retry: () => false, strategy: 1000 },
+	{ retry: true, strategy: 3_000_000_000 },
+])(
+	'factory writer respects its retry policy at init timeout (%o)',
+	async ({ lateRejection, retry, strategy }, tc) => {
+		vi.useFakeTimers()
+		tc.onTestFinished(() => {
+			vi.clearAllTimers()
+			vi.useRealTimers()
+		})
+
+		let peer = writerPeer()
+		let onRetry = vi.fn()
+		let writer = topic(peer.driver).createWriter({
+			topic: '/t',
+			retryConfig: () => ({ retry, strategy, budget: 2, onRetry }),
+		})
+		tc.onTestFinished(() => writer.destroy())
+
+		writer.write(Uint8Array.of(1))
+		let pending = writer.flush().catch((error: unknown) => error)
+		let first = await peer.waitForNextStream()
+		await first.waitForInit()
+		await vi.advanceTimersByTimeAsync(30_017)
+		let failure = lateRejection
+			? await overloadedError(800)
+			: new Error('Writer initialization timed out')
+		if (lateRejection) {
+			first.fail(failure)
+		}
+
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(onRetry).not.toHaveBeenCalled()
+		expect(await Promise.race([pending, peer.waitForNextStream()])).toEqual(failure)
 	}
 )
 
