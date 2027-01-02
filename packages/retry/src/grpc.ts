@@ -1,43 +1,74 @@
 import { fromBinary } from '@bufbuild/protobuf'
-import { anyUnpack } from '@bufbuild/protobuf/wkt'
+import { type Any, type Duration, anyUnpack } from '@bufbuild/protobuf/wkt'
 import { IssueMessageSchema, RetryInfoSchema, RpcStatusSchema } from '@ydbjs/api/operation'
 import { ClientError, type ClientMiddleware, Status } from 'nice-grpc'
 
 export type RpcRetryInfo = Readonly<{
 	issueCode: number
 	retryDelayMs: number
-	/** Earliest retry on the performance.now() clock, including time spent unwinding the attempt. */
+	/** Earliest retry on the performance.now() clock. */
 	retryAt: number
 }>
 
-// The driver and the caller may resolve different copies of @ydbjs/retry.
-let key = Symbol.for('@ydbjs/retry/rpc-info')
+// A driver and its caller may resolve different copies of @ydbjs/retry.
+let retryInfoKey = Symbol.for('@ydbjs/retry/rpc-info')
 
 export function getRpcRetryInfo(error: unknown): RpcRetryInfo | undefined {
 	if (!(error instanceof ClientError)) return undefined
-	return (error as ClientError & { [key: symbol]: RpcRetryInfo | undefined })[key]
+	return Reflect.get(error, retryInfoKey) as RpcRetryInfo | undefined
 }
 
-function decode(bytes: Uint8Array, receivedAt: number): RpcRetryInfo | undefined {
-	let status = fromBinary(RpcStatusSchema, bytes)
-	if (status.code !== Status.RESOURCE_EXHAUSTED) return undefined
+// ydb-platform/ydb#64025 identifies temporary refusals by YDB issue code.
+let KIKIMR_TEMPORARILY_UNAVAILABLE = 2005
+let KIKIMR_OVERLOADED = 2006
 
-	let issueCode: number | undefined
-	let retryDelayMs: number | undefined
-	for (let detail of status.details) {
-		let code = anyUnpack(detail, IssueMessageSchema)?.issueCode
-		// ydb-platform/ydb#64025: temporarily unavailable or overloaded.
-		if (code === 2005 || code === 2006) issueCode ??= code
-		let delay = anyUnpack(detail, RetryInfoSchema)?.retryDelay
-		if (!delay) continue
-		let { seconds, nanos } = delay
-		if (seconds < 0n || seconds > 315_576_000_000n || nanos < 0 || nanos >= 1_000_000_000)
-			continue
-		let ms = Number(seconds) * 1000 + Math.ceil(nanos / 1_000_000)
-		retryDelayMs = Math.max(retryDelayMs ?? 0, ms)
+function transientIssueCode(details: Any[]): number | undefined {
+	for (let detail of details) {
+		let issue = anyUnpack(detail, IssueMessageSchema)
+		if (!issue) continue
+		let code = issue.issueCode
+		if (code === KIKIMR_TEMPORARILY_UNAVAILABLE || code === KIKIMR_OVERLOADED) return code
 	}
-	if (issueCode === undefined || retryDelayMs === undefined) return undefined
-	return Object.freeze({ issueCode, retryDelayMs, retryAt: receivedAt + retryDelayMs })
+	return undefined
+}
+
+// google.protobuf.Duration permits up to 10,000 years and a fractional second.
+let MAX_DURATION_SECONDS = 315_576_000_000n
+
+function minimumDelayMs({ seconds, nanos }: Duration): number | undefined {
+	if (seconds < 0n || seconds > MAX_DURATION_SECONDS) return undefined
+	if (nanos < 0 || nanos >= 1_000_000_000) return undefined
+
+	// durationMs() rounds to nearest, which can undercut a minimum by a fraction of a millisecond.
+	return Number(seconds) * 1000 + Math.ceil(nanos / 1_000_000)
+}
+
+function longestRetryDelay(details: Any[]): number | undefined {
+	let longest: number | undefined
+	for (let detail of details) {
+		let duration = anyUnpack(detail, RetryInfoSchema)?.retryDelay
+		if (!duration) continue
+		let delay = minimumDelayMs(duration)
+		if (delay !== undefined) longest = Math.max(longest ?? 0, delay)
+	}
+	return longest
+}
+
+function readRetryInfo(bytes: Uint8Array, receivedAt: number): RpcRetryInfo | undefined {
+	try {
+		let status = fromBinary(RpcStatusSchema, bytes)
+		if (status.code !== Status.RESOURCE_EXHAUSTED) return undefined
+
+		let issueCode = transientIssueCode(status.details)
+		if (issueCode === undefined) return undefined
+		let retryDelayMs = longestRetryDelay(status.details)
+		if (retryDelayMs === undefined) return undefined
+
+		return Object.freeze({ issueCode, retryDelayMs, retryAt: receivedAt + retryDelayMs })
+	} catch {
+		// A malformed optional trailer must not replace the transport error.
+		return undefined
+	}
 }
 
 export let rpcRetryInfoMiddleware: ClientMiddleware = async function* (call, options) {
@@ -47,20 +78,13 @@ export let rpcRetryInfoMiddleware: ClientMiddleware = async function* (call, opt
 			...options,
 			onTrailer(trailer) {
 				let bytes = trailer.get('grpc-status-details-bin')
-				if (bytes) {
-					try {
-						info = decode(bytes, performance.now())
-					} catch {
-						// Invalid optional details must not replace the RPC error.
-					}
-				}
+				if (bytes) info = readRetryInfo(bytes, performance.now())
 				options.onTrailer?.(trailer)
 			},
 		})
 	} catch (error) {
 		if (info && error instanceof ClientError && error.code === Status.RESOURCE_EXHAUSTED) {
-			// A second middleware installation must preserve the first deadline.
-			Reflect.defineProperty(error, key, { value: info })
+			Reflect.defineProperty(error, retryInfoKey, { value: info })
 		}
 		throw error
 	}

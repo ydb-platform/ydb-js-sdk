@@ -1,5 +1,4 @@
 import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
-import { setTimeout } from 'timers/promises'
 
 import { abortable, linkSignals } from '@ydbjs/abortable'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
@@ -11,6 +10,7 @@ import type { RetryConfig } from './config.js'
 import type { RetryContext } from './context.js'
 import { getRpcRetryInfo } from './grpc.js'
 import { type RetryStrategy, backoff, fixed } from './strategy.js'
+import { RetryTimer } from './timer.js'
 
 /**
  * Per-attempt outcome:
@@ -34,6 +34,7 @@ type RetryAttemptCtx = { attempt: number; idempotent: boolean; backoffMs: number
 let retryRunCh = tracingChannel<RetryRunCtx, RetryRunCtx>('tracing:ydb:retry.run')
 let retryAttemptCh = tracingChannel<RetryAttemptCtx, RetryAttemptCtx>('tracing:ydb:retry.attempt')
 
+export { RetryTimer }
 export * from './config.js'
 export * from './context.js'
 export * as strategies from './strategy.js'
@@ -43,7 +44,6 @@ const BACKOFF_OVERLOAD_MAX_MS = 60_000
 const BACKOFF_DEFAULT_BASE_MS = 10
 const BACKOFF_DEFAULT_MAX_MS = 30_000
 
-let maxTimerMs = 2_147_483_647
 let dbg = loggers.retry
 
 export async function retry<R>(
@@ -67,11 +67,11 @@ async function runLoop<R>(
 	let ctx: RetryContext = { attempt: 0, error: null }
 	let started = performance.now()
 
-	let budget: number
 	// Backoff waited before the NEXT attempt — surfaced on the
 	// retry.attempt ctx so the consumer can stamp `ydb.retry.backoff` on
 	// the corresponding span. `0` for the first attempt.
 	let pendingBackoffMs = 0
+	let budget: number
 	while (
 		ctx.attempt <
 		(budget = typeof config.budget === 'number' ? config.budget : config.budget!(ctx, config))
@@ -79,7 +79,7 @@ async function runLoop<R>(
 		let ac = new AbortController()
 		using linkedSignal = linkSignals(cfg.signal, ac.signal)
 
-		let start = performance.now()
+		let attemptStartedAt = performance.now()
 		let signal = linkedSignal.signal
 		let attemptNumber = ctx.attempt + 1
 
@@ -102,86 +102,26 @@ async function runLoop<R>(
 			runCtx.outcome = 'success'
 			return result
 		} catch (caught) {
-			let error = signal.aborted ? signal.reason : caught
-			ctx.error = error
-			ctx.attempt += 1
+			ctx.error = signal.aborted ? signal.reason : caught
+			ctx.attempt = attemptNumber
 
-			if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
-				dbg.log('attempt %d: abort error, not retryable', ctx.attempt)
-				dc('ydb:retry.attempt.completed').publish({
-					attempt: attemptNumber,
-					idempotent,
-					outcome: 'non_retryable' satisfies RetryOutcome,
-				})
-				runCtx.outcome = 'non_retryable'
-				throw error
-			}
+			let retryAt = finishFailedAttempt(signal, attemptStartedAt)
+			if (retryAt === undefined) break
 
-			if (error instanceof Error && error.name === 'TimeoutError') {
-				dbg.log('attempt %d: timeout error, not retryable', ctx.attempt)
-				dc('ydb:retry.attempt.completed').publish({
-					attempt: attemptNumber,
-					idempotent,
-					outcome: 'non_retryable' satisfies RetryOutcome,
-				})
-				runCtx.outcome = 'non_retryable'
-				throw error
+			pendingBackoffMs = Math.max(0, Math.ceil(retryAt - performance.now()))
+			if (pendingBackoffMs > 0) {
+				dbg.log(
+					'attempt %d: waiting %d ms before next retry',
+					attemptNumber,
+					pendingBackoffMs
+				)
+				// oxlint-disable-next-line no-await-in-loop
+				await RetryTimer.waitUntil(retryAt, signal)
 			}
-
-			let info = getRpcRetryInfo(error)
-			let remaining = 0
-			let outcome: RetryOutcome = 'non_retryable'
-			try {
-				let allowed =
-					typeof config.retry === 'function'
-						? config.retry(error, idempotent)
-						: config.retry
-				if (allowed && ctx.attempt >= budget) {
-					outcome = 'exhausted'
-				} else if (allowed) {
-					let delay =
-						typeof config.strategy === 'number'
-							? config.strategy
-							: (config.strategy?.(ctx, config) ?? 0)
-					// The RPC can fail well before transaction cleanup hands the error to retry().
-					let retryAt = Math.max(start + delay, info?.retryAt ?? 0)
-					remaining = Math.max(0, Math.ceil(retryAt - performance.now()))
-					// Node turns a timeout that overflows into a one-millisecond wait.
-					if (!info || (Number.isFinite(delay) && remaining <= maxTimerMs))
-						outcome = 'retried'
-				}
-			} finally {
-				if (outcome !== 'retried') runCtx.outcome = outcome
-				dc('ydb:retry.attempt.completed').publish({
-					attempt: attemptNumber,
-					idempotent,
-					outcome,
-					...(info && { issueCode: info.issueCode, retryDelayMs: info.retryDelayMs }),
-				})
-			}
-			if (outcome !== 'retried') {
-				dbg.log('attempt %d: not retrying, error: %O', ctx.attempt, error)
-				break
-			}
-
-			pendingBackoffMs = remaining
-			if (remaining) {
-				dbg.log('attempt %d: waiting %d ms before next retry', ctx.attempt, remaining)
-				try {
-					// oxlint-disable no-await-in-loop
-					await setTimeout(remaining, void 0, { signal })
-				} catch (waitError) {
-					runCtx.outcome = 'non_retryable'
-					signal.throwIfAborted()
-					throw waitError
-				}
-			}
-
 			signal.throwIfAborted()
-			if (config.onRetry) {
-				config.onRetry(ctx)
-			}
+			config.onRetry?.(ctx)
 		} finally {
+			if (signal.aborted) runCtx.outcome ??= 'non_retryable'
 			ac.abort('Retry cancelled')
 		}
 	}
@@ -195,13 +135,61 @@ async function runLoop<R>(
 	})
 
 	throw ctx.error
+
+	function finishFailedAttempt(signal: AbortSignal, startedAt: number): number | undefined {
+		let error = ctx.error
+		let attempt = ctx.attempt
+		let info = getRpcRetryInfo(error)
+		let outcome: RetryOutcome = 'non_retryable'
+
+		try {
+			signal.throwIfAborted()
+			if (
+				error instanceof Error &&
+				(error.name === 'AbortError' || error.name === 'TimeoutError')
+			) {
+				throw error
+			}
+
+			let allowed =
+				typeof config.retry === 'function' ? config.retry(error, idempotent) : config.retry
+			if (!allowed) return undefined
+
+			if (attempt >= budget) {
+				outcome = 'exhausted'
+				return undefined
+			}
+
+			let delay =
+				typeof config.strategy === 'number'
+					? config.strategy
+					: (config.strategy?.(ctx, config) ?? 0)
+			if (!Number.isFinite(delay)) return undefined
+
+			// The RPC can fail well before transaction cleanup hands the error to retry().
+			let retryAt = Math.max(startedAt + delay, info?.retryAt ?? 0)
+			if (!RetryTimer.supportsDelay(retryAt - performance.now())) return undefined
+
+			outcome = 'retried'
+			return retryAt
+		} finally {
+			// Policy callbacks can throw. The failed attempt still owns one completion event.
+			if (outcome !== 'retried') runCtx.outcome = outcome
+			dc('ydb:retry.attempt.completed').publish({
+				attempt,
+				idempotent,
+				outcome,
+				...(info && { issueCode: info.issueCode, retryDelayMs: info.retryDelayMs }),
+			})
+		}
+	}
 }
 
 export function isRetryableError(error: unknown, idempotent = false): boolean {
 	if (error instanceof ClientError) {
 		if (error.code === Status.RESOURCE_EXHAUSTED) {
 			let info = getRpcRetryInfo(error)
-			if (info) return info.retryDelayMs <= maxTimerMs
+			if (info) return RetryTimer.supportsDelay(info.retryDelayMs)
 
 			// grpc-js and YDB's gRPC C-core use the overload status for size limits too.
 			return !(

@@ -1,3 +1,5 @@
+import { create, toBinary } from '@bufbuild/protobuf'
+import { RpcStatusSchema } from '@ydbjs/api/operation'
 import { DiscoveryServiceDefinition } from '@ydbjs/api/discovery'
 import { getRpcRetryInfo } from '@ydbjs/retry/grpc'
 import { ClientError, ServerError, Status, createServer } from 'nice-grpc'
@@ -15,13 +17,21 @@ test.for([
 		code: 2006,
 	},
 	{ name: 'legacy response', bytes: undefined },
+	{ name: 'different gRPC code', bytes: statusDetails(2006), status: Status.UNAVAILABLE },
+	{
+		name: 'different trailer status',
+		bytes: Uint8Array.of(
+			...statusDetails(2006),
+			...toBinary(RpcStatusSchema, create(RpcStatusSchema, { code: Status.UNAVAILABLE }))
+		),
+	},
 	{ name: 'unknown issue', bytes: statusDetails(9999) },
 	{ name: 'truncated status', bytes: statusDetails(2005).subarray(0, -1) },
 	{ name: 'negative delay', bytes: statusDetails(2006, -1n) },
 	{ name: 'invalid nanos', bytes: statusDetails(2005, 1n, 1_000_000_000) },
 ])(
 	'preserves the RPC error and reports retry information for $name',
-	async ({ bytes, code }, tc) => {
+	async ({ bytes, code, status = Status.RESOURCE_EXHAUSTED }, tc) => {
 		let server = createServer()
 		tc.onTestFinished(() => server.forceShutdown())
 		server.add(
@@ -29,7 +39,7 @@ test.for([
 			{
 				async whoAmI(_request, context) {
 					if (bytes) context.trailer.set('grpc-status-details-bin', bytes)
-					throw new ServerError(Status.RESOURCE_EXHAUSTED, 'busy')
+					throw new ServerError(status, 'busy')
 				},
 			}
 		)
@@ -43,7 +53,7 @@ test.for([
 			.whoAmI({}, { onTrailer, signal: tc.signal })
 			.catch((cause: unknown) => cause)
 		expect(error).toBeInstanceOf(ClientError)
-		expect(error).toMatchObject({ code: Status.RESOURCE_EXHAUSTED, details: 'busy' })
+		expect(error).toMatchObject({ code: status, details: 'busy' })
 		expect(onTrailer).toHaveBeenCalledOnce()
 		expect(onTrailer.mock.calls[0]![0].get('grpc-status-details-bin')).toEqual(
 			bytes ? Buffer.from(bytes) : undefined
