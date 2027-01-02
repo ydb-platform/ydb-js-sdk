@@ -445,9 +445,11 @@ export class Driver implements Disposable {
 		}
 
 		let chain = composeClientMiddleware(debug, stamp)
+
 		for (let mw of getRegisteredClientMiddlewares()) {
 			chain = composeClientMiddleware(chain, mw)
 		}
+
 		return composeClientMiddleware(
 			chain,
 			withTokenTimeout(
@@ -468,6 +470,7 @@ export class Driver implements Disposable {
 				return yield* call.next(call.request, options)
 			} catch (error) {
 				let hint = getRpcRetryInfo(error)
+
 				if (hint) {
 					retryAt = Math.max(retryAt, hint.retryAt)
 				}
@@ -601,6 +604,7 @@ export class Driver implements Disposable {
 			{ database: this.database },
 			{ signal }
 		)
+
 		assert.ok(response.operation, new DriverResponseError('Missing operation data.'))
 
 		if (response.operation.status !== StatusIds_StatusCode.SUCCESS) {

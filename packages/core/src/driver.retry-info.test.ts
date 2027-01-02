@@ -59,34 +59,44 @@ test.for([
 	async ({ bytes, code, status = Status.RESOURCE_EXHAUSTED }, tc) => {
 		let server = createServer()
 		tc.onTestFinished(() => server.forceShutdown())
+
 		server.add(
 			{ whoAmI: DiscoveryServiceDefinition.whoAmI },
 			{
 				async whoAmI(_request, context) {
-					if (bytes) context.trailer.set('grpc-status-details-bin', bytes)
+					if (bytes) {
+						context.trailer.set('grpc-status-details-bin', bytes)
+					}
+
 					throw new ServerError(status, 'busy')
 				},
 			}
 		)
+
 		let port = await server.listen('127.0.0.1:0')
 		using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 			'ydb.sdk.enable_discovery': false,
 		})
 		let client = driver.createClient(DiscoveryServiceDefinition)
+
 		using clock = vi.spyOn(performance, 'now').mockReturnValue(100)
 		let onTrailer = vi.fn((_trailer: Metadata) => {
 			clock.mockReturnValue(900)
 		})
+
 		let error = await client
 			.whoAmI({}, { onTrailer, signal: tc.signal })
 			.catch((cause: unknown) => cause)
+
 		expect(error).toBeInstanceOf(ClientError)
 		expect(error).toMatchObject({ code: status, details: 'busy' })
 		expect(onTrailer).toHaveBeenCalledOnce()
 		expect(onTrailer.mock.calls[0]![0].get('grpc-status-details-bin')).toEqual(
 			bytes ? Buffer.from(bytes) : undefined
 		)
+
 		let info = getRpcRetryInfo(error)
+
 		expect(info?.issueCode).toBe(code)
 		expect(info?.retryAt).toBe(code ? 1101 : undefined)
 	}
@@ -109,17 +119,21 @@ test('a background discovery timeout cannot discard a longer server minimum', as
 
 	let requests: number[] = []
 	let refreshed = withResolvers<void>()
+
 	let server = createServer()
 	tc.onTestFinished(() => server.forceShutdown())
+
 	server.add(
 		{ listEndpoints: DiscoveryServiceDefinition.listEndpoints },
 		{
 			async listEndpoints(_request, context) {
 				requests.push(performance.now())
+
 				if (requests.length === 2) {
 					context.trailer.set('grpc-status-details-bin', statusDetails(2006))
 					throw new ServerError(Status.RESOURCE_EXHAUSTED, 'busy')
 				}
+
 				if (requests.length === 3) {
 					refreshed.resolve()
 				}
@@ -127,6 +141,7 @@ test('a background discovery timeout cannot discard a longer server minimum', as
 				let result = create(ListEndpointsResultSchema, {
 					endpoints: [{ nodeId: 1, address: '127.0.0.1', port }],
 				})
+
 				return {
 					operation: {
 						ready: true,
@@ -137,12 +152,15 @@ test('a background discovery timeout cannot discard a longer server minimum', as
 			},
 		}
 	)
+
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.discovery_interval_ms': 400,
 		'ydb.sdk.discovery_timeout_ms': 300,
 	})
+
 	await driver.ready(tc.signal)
 	await abortable(tc.signal, refreshed.promise)
+
 	expect(requests[2]! - requests[1]!).toBeGreaterThanOrEqual(1000)
 })

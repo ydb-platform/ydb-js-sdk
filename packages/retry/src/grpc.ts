@@ -36,6 +36,7 @@ let YDB_OVERLOADED = 2006
 function transientIssueCode(details: Any[]): number | undefined {
 	for (let detail of details) {
 		let code = unpack(detail, IssueMessageSchema)?.issueCode
+
 		if (code === YDB_TEMPORARILY_UNAVAILABLE || code === YDB_OVERLOADED) {
 			return code
 		}
@@ -52,11 +53,13 @@ function longestRetryDelay(details: Any[]): number | undefined {
 
 	for (let detail of details) {
 		let retryDelay = unpack(detail, RetryInfoSchema)?.retryDelay
+
 		if (!retryDelay) {
 			continue
 		}
 
 		let { seconds, nanos } = retryDelay
+
 		if (seconds < 0n || seconds > MAX_DURATION_SECONDS || nanos < 0 || nanos >= 1_000_000_000) {
 			continue
 		}
@@ -71,6 +74,7 @@ function longestRetryDelay(details: Any[]): number | undefined {
 
 function readRetryInfo(bytes: Uint8Array, receivedAt: number): RpcRetryInfo | undefined {
 	let status
+
 	try {
 		status = fromBinary(RpcStatusSchema, bytes)
 	} catch {
@@ -84,6 +88,7 @@ function readRetryInfo(bytes: Uint8Array, receivedAt: number): RpcRetryInfo | un
 
 	let issueCode = transientIssueCode(status.details)
 	let retryDelayMs = longestRetryDelay(status.details)
+
 	if (issueCode === undefined || retryDelayMs === undefined) {
 		return undefined
 	}
@@ -93,11 +98,13 @@ function readRetryInfo(bytes: Uint8Array, receivedAt: number): RpcRetryInfo | un
 
 export let rpcRetryInfoMiddleware: ClientMiddleware = async function* (call, options) {
 	let info: RpcRetryInfo | undefined
+
 	try {
 		return yield* call.next(call.request, {
 			...options,
 			onTrailer(trailer) {
 				let bytes = trailer.get('grpc-status-details-bin')
+
 				if (bytes) {
 					info = readRetryInfo(bytes, performance.now())
 				}

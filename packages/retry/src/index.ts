@@ -54,6 +54,7 @@ export async function retry<R>(
 	// runLoop mutates `runCtx.outcome` before settling so the asyncEnd
 	// subscriber reads the final outcome off the same ctx object.
 	let runCtx: RetryRunCtx = { idempotent }
+
 	return retryRunCh.tracePromise(() => runLoop(cfg, fn, runCtx), runCtx)
 }
 
@@ -72,6 +73,7 @@ async function runLoop<R>(
 	// the corresponding span. `0` for the first attempt.
 	let pendingBackoffMs = 0
 	let budget: number
+
 	while (
 		ctx.attempt <
 		(budget = typeof config.budget === 'number' ? config.budget : config.budget!(ctx, config))
@@ -87,6 +89,7 @@ async function runLoop<R>(
 			signal.throwIfAborted()
 
 			dbg.log('attempt %d: calling retry function', attemptNumber)
+
 			// oxlint-disable-next-line no-await-in-loop
 			let result = await retryAttemptCh.tracePromise(
 				() => abortable(signal, Promise.resolve(fn(signal))),
@@ -99,27 +102,33 @@ async function runLoop<R>(
 				idempotent,
 				outcome: 'success' satisfies RetryOutcome,
 			})
+
 			runCtx.outcome = 'success'
+
 			return result
 		} catch (caught) {
 			ctx.error = signal.aborted ? signal.reason : caught
 			ctx.attempt = attemptNumber
 
 			let retryAt = finishFailedAttempt(signal, attemptStartedAt)
+
 			if (retryAt === undefined) {
 				break
 			}
 
 			pendingBackoffMs = Math.max(0, Math.ceil(retryAt - performance.now()))
+
 			if (pendingBackoffMs > 0) {
 				dbg.log(
 					'attempt %d: waiting %d ms before next retry',
 					attemptNumber,
 					pendingBackoffMs
 				)
+
 				// oxlint-disable-next-line no-await-in-loop
 				await RetryTimer.waitUntil(retryAt, signal)
 			}
+
 			signal.throwIfAborted()
 			config.onRetry?.(ctx)
 		} finally {
@@ -149,6 +158,7 @@ async function runLoop<R>(
 
 		try {
 			signal.throwIfAborted()
+
 			if (
 				error instanceof Error &&
 				(error.name === 'AbortError' || error.name === 'TimeoutError')
@@ -158,12 +168,14 @@ async function runLoop<R>(
 
 			let allowed =
 				typeof config.retry === 'function' ? config.retry(error, idempotent) : config.retry
+
 			if (!allowed) {
 				return undefined
 			}
 
 			if (attempt >= budget) {
 				outcome = 'exhausted'
+
 				return undefined
 			}
 
@@ -171,17 +183,20 @@ async function runLoop<R>(
 				typeof config.strategy === 'number'
 					? config.strategy
 					: (config.strategy?.(ctx, config) ?? 0)
+
 			if (!Number.isFinite(delay)) {
 				return undefined
 			}
 
 			// The RPC can fail well before transaction cleanup hands the error to retry().
 			let retryAt = Math.max(startedAt + delay, info?.retryAt ?? 0)
+
 			if (!RetryTimer.supportsDelay(retryAt - performance.now())) {
 				return undefined
 			}
 
 			outcome = 'retried'
+
 			return retryAt
 		} finally {
 			// Policy callbacks can throw. The failed attempt still owns one completion event.
@@ -203,6 +218,7 @@ export function isRetryableError(error: unknown, idempotent = false): boolean {
 	if (error instanceof ClientError) {
 		if (error.code === Status.RESOURCE_EXHAUSTED) {
 			let info = getRpcRetryInfo(error)
+
 			if (info) {
 				return RetryTimer.supportsDelay(info.retryAt - performance.now())
 			}
