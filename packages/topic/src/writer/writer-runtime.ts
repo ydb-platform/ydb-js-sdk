@@ -138,6 +138,7 @@ let finalize = function finalize(ctx: FullCtx, reason: unknown): void {
 // (sockets, timers, token refresh) fires from the effect handlers wired here.
 export interface WriterPolicy {
 	beforeConnect?: () => void
+	onStartTimeout?: () => number | undefined
 	softBufferLimit?: boolean
 	allowManualSwitch?: boolean
 	retryAt?: (error: unknown) => number | undefined
@@ -189,8 +190,17 @@ export function createWriterRuntime(
 		}
 	)
 
-	if (policy?.retryAt) ctx.retryAt = policy.retryAt
-	if (policy?.allowManualSwitch) ctx.allowManualSwitch = true
+	if (policy?.retryAt) {
+		ctx.retryAt = policy.retryAt
+	}
+
+	if (policy?.onStartTimeout) {
+		ctx.onStartTimeout = policy.onStartTimeout
+	}
+
+	if (policy?.allowManualSwitch) {
+		ctx.allowManualSwitch = true
+	}
 
 	let machine = createMachineRuntime<
 		WriterState,

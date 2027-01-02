@@ -10,8 +10,6 @@ import {
 	type SessionEvent,
 	type SessionOutput,
 	type SessionState,
-	clearAllScheduling,
-	clearReconnectScheduling,
 	createSessionCtx,
 	isSessionLiveState,
 	isSessionTerminalState,
@@ -61,8 +59,6 @@ test('creates empty initial session context', () => {
 		sessionId: null,
 		hasEverConnected: false,
 		recoveryScheduled: false,
-		retryScheduled: false,
-		startTimeoutScheduled: false,
 	})
 })
 
@@ -89,44 +85,6 @@ test('recognizes terminal session states', () => {
 	expect(isSessionTerminalState('reconnecting')).toBe(false)
 })
 
-test('clears reconnect scheduling flags', () => {
-	let context: SessionCtx = {
-		...createSessionCtx(),
-		recoveryScheduled: true,
-		retryScheduled: true,
-		startTimeoutScheduled: true,
-	}
-
-	clearReconnectScheduling(context)
-
-	expect(context).toEqual({
-		sessionId: null,
-		hasEverConnected: false,
-		recoveryScheduled: false,
-		retryScheduled: false,
-		startTimeoutScheduled: true,
-	})
-})
-
-test('clears all scheduling flags', () => {
-	let context: SessionCtx = {
-		...createSessionCtx(),
-		recoveryScheduled: true,
-		retryScheduled: true,
-		startTimeoutScheduled: true,
-	}
-
-	clearAllScheduling(context)
-
-	expect(context).toEqual({
-		sessionId: null,
-		hasEverConnected: false,
-		recoveryScheduled: false,
-		retryScheduled: false,
-		startTimeoutScheduled: false,
-	})
-})
-
 test('converts protocol failure to ydb error', () => {
 	let error = toSessionFailureReason(StatusIds_StatusCode.BAD_SESSION, [])
 
@@ -138,7 +96,6 @@ test('moves from idle to connecting on session start', () => {
 	let result = transition('idle', { type: 'session.start' })
 
 	expect(result.state).toBe('connecting')
-	expect(result.context.startTimeoutScheduled).toBe(true)
 	expect(result.effects).toEqual([
 		{ type: 'session.effect.transport.connect' },
 		{ type: 'session.effect.timer.schedule_start_timeout' },
@@ -162,7 +119,6 @@ test('moves from connecting to ready on first session start', () => {
 		'connecting',
 		{ type: 'session.transport.started', sessionId: 42n },
 		{
-			startTimeoutScheduled: true,
 			hasEverConnected: false,
 		}
 	)
@@ -170,8 +126,6 @@ test('moves from connecting to ready on first session start', () => {
 	expect(result.state).toBe('ready')
 	expect(result.context.sessionId).toBe(42n)
 	expect(result.context.hasEverConnected).toBe(true)
-	expect(result.context.startTimeoutScheduled).toBe(false)
-	expect(result.context.retryScheduled).toBe(false)
 	expect(result.context.recoveryScheduled).toBe(false)
 	expect(result.effects).toEqual([
 		{ type: 'session.effect.timer.clear_start_timeout' },
@@ -185,17 +139,14 @@ test('moves from connecting to ready after reconnect', () => {
 		'connecting',
 		{ type: 'session.transport.started', sessionId: 42n },
 		{
-			startTimeoutScheduled: true,
 			hasEverConnected: true,
-			retryScheduled: true,
+			recoveryScheduled: true,
 		}
 	)
 
 	expect(result.state).toBe('ready')
 	expect(result.context.sessionId).toBe(42n)
 	expect(result.context.hasEverConnected).toBe(true)
-	expect(result.context.startTimeoutScheduled).toBe(false)
-	expect(result.context.retryScheduled).toBe(false)
 	expect(result.context.recoveryScheduled).toBe(false)
 	expect(result.effects).toEqual([
 		{ type: 'session.effect.timer.clear_start_timeout' },
@@ -205,17 +156,9 @@ test('moves from connecting to ready after reconnect', () => {
 })
 
 test('moves from connecting to reconnecting on start timeout', () => {
-	let result = transition(
-		'connecting',
-		{ type: 'session.timer.start_timeout' },
-		{
-			startTimeoutScheduled: true,
-		}
-	)
+	let result = transition('connecting', { type: 'session.timer.start_timeout' })
 
 	expect(result.state).toBe('reconnecting')
-	expect(result.context.startTimeoutScheduled).toBe(false)
-	expect(result.context.retryScheduled).toBe(true)
 	expect(result.context.recoveryScheduled).toBe(true)
 	expect(result.effects).toEqual([
 		{ type: 'session.effect.timer.clear_start_timeout' },
@@ -228,7 +171,6 @@ test('moves from ready to reconnecting on disconnect', () => {
 	let result = transition('ready', { type: 'session.transport.disconnected' })
 
 	expect(result.state).toBe('reconnecting')
-	expect(result.context.retryScheduled).toBe(true)
 	expect(result.context.recoveryScheduled).toBe(true)
 	expect(result.effects).toEqual([
 		{ type: 'session.effect.timer.schedule_retry_backoff' },
@@ -236,20 +178,45 @@ test('moves from ready to reconnecting on disconnect', () => {
 	])
 })
 
+test('a late rejection only reschedules the pending retry', () => {
+	let pending = transition('connecting', { type: 'session.timer.start_timeout' })
+	let result = transition(
+		pending.state,
+		{ type: 'session.transport.disconnected', retryAt: 750 },
+		pending.context
+	)
+	expect(result.state).toBe('reconnecting')
+	expect(result.effects).toEqual([
+		{ type: 'session.effect.timer.schedule_retry_backoff', retryAt: 750 },
+	])
+})
+
+test('a stale recovery timer cannot expire a reconnected session', () => {
+	let ready = transition(
+		'reconnecting',
+		{ type: 'session.transport.started', sessionId: 42n },
+		{ recoveryScheduled: true }
+	)
+	let result = transition(
+		ready.state,
+		{ type: 'session.timer.recovery_window_expired' },
+		ready.context
+	)
+	expect(result.state).toBe('ready')
+	expect(result.effects).toEqual([])
+})
+
 test('moves from reconnecting to connecting on retry backoff elapsed', () => {
 	let result = transition(
 		'reconnecting',
 		{ type: 'session.timer.retry_backoff_elapsed' },
 		{
-			retryScheduled: true,
 			recoveryScheduled: true,
 		}
 	)
 
 	expect(result.state).toBe('connecting')
-	expect(result.context.retryScheduled).toBe(false)
 	expect(result.context.recoveryScheduled).toBe(true)
-	expect(result.context.startTimeoutScheduled).toBe(true)
 	expect(result.effects).toEqual([
 		{ type: 'session.effect.transport.connect' },
 		{ type: 'session.effect.timer.schedule_start_timeout' },
@@ -262,14 +229,12 @@ test('moves from reconnecting to ready after reconnect', () => {
 		{ type: 'session.transport.started', sessionId: 99n },
 		{
 			hasEverConnected: true,
-			retryScheduled: true,
 			recoveryScheduled: true,
 		}
 	)
 
 	expect(result.state).toBe('ready')
 	expect(result.context.sessionId).toBe(99n)
-	expect(result.context.retryScheduled).toBe(false)
 	expect(result.context.recoveryScheduled).toBe(false)
 	expect(result.effects).toEqual([
 		{ type: 'session.effect.timer.clear_start_timeout' },
@@ -283,16 +248,12 @@ test('expires session when recovery window elapses', () => {
 		'reconnecting',
 		{ type: 'session.timer.recovery_window_expired' },
 		{
-			retryScheduled: true,
 			recoveryScheduled: true,
-			startTimeoutScheduled: true,
 		}
 	)
 
 	expect(result.state).toBe('expired')
-	expect(result.context.retryScheduled).toBe(false)
 	expect(result.context.recoveryScheduled).toBe(false)
-	expect(result.context.startTimeoutScheduled).toBe(false)
 	expect(result.effects).toEqual([
 		{ type: 'session.effect.timer.clear_start_timeout' },
 		{ type: 'session.effect.timer.clear_retry_backoff' },
@@ -309,15 +270,11 @@ test('moves from ready to closing on close request', () => {
 		'ready',
 		{ type: 'session.close' },
 		{
-			startTimeoutScheduled: true,
-			retryScheduled: true,
 			recoveryScheduled: true,
 		}
 	)
 
 	expect(result.state).toBe('closing')
-	expect(result.context.startTimeoutScheduled).toBe(false)
-	expect(result.context.retryScheduled).toBe(false)
 	expect(result.context.recoveryScheduled).toBe(false)
 	expect(result.effects).toEqual([
 		{ type: 'session.effect.transport.stop' },
@@ -332,15 +289,11 @@ test('moves from closing to closed on transport stopped', () => {
 		'closing',
 		{ type: 'session.transport.stopped', sessionId: 7n },
 		{
-			startTimeoutScheduled: true,
-			retryScheduled: true,
 			recoveryScheduled: true,
 		}
 	)
 
 	expect(result.state).toBe('closed')
-	expect(result.context.startTimeoutScheduled).toBe(false)
-	expect(result.context.retryScheduled).toBe(false)
 	expect(result.context.recoveryScheduled).toBe(false)
 	expect(result.effects).toEqual([
 		{

@@ -63,6 +63,7 @@ export type WriterCtx = {
 	hasEverConnected: boolean
 	initialSeqNo?: bigint
 	allowManualSwitch?: boolean
+	onStartTimeout?: () => number | undefined
 	retryAt?: (error: unknown) => number | undefined
 
 	// seqNo bookkeeping
@@ -777,7 +778,7 @@ export let writerTransition = function writerTransition(
 					return toReady(ctx, event, runtime)
 				case 'writer.timer.start_timeout':
 					if (state === 'connecting') {
-						return toReconnecting(ctx, undefined, runtime)
+						return toReconnecting(ctx, undefined, runtime, ctx.onStartTimeout?.())
 					}
 
 					return ignored(state, event)

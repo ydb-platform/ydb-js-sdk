@@ -84,7 +84,9 @@ A batch is full when it fills the available `maxInflightCount` slots, reaches th
 | `ready`                          | `writer.stream.token_response`  | No protocol-state change.                                                                                                                                           |
 | Any state                        | Other events                    | Ignore; terminal states accept no further work.                                                                                                                     |
 
-Both runtimes choose one reconnect deadline per attempt. The default backoff uses equal jitter. The factory writer measures a custom strategy from the start of the attempt. A server minimum runs from receipt of the rejection. A late rejection can move a pending retry later without redrawing jitter or restarting the recovery window.
+The default backoff uses equal jitter. A server minimum runs from receipt of the rejection. A late rejection can postpone a retry without redrawing jitter or restarting the recovery window.
+
+The factory writer counts each stream against the retry budget when it opens. After an initialization timeout the stream can still respond during backoff. If a rejection arrives, the writer applies the custom strategy to the actual failure, measured from the start of that same attempt. The server minimum still applies.
 
 The reader and `TopicWriter` class share the base topic retry policy. The factory writer can substitute a `retryConfig(signal)` policy; the takeover check still runs before its retry callback. A clean stream end and a server gRPC deadline reconnect. `SCHEME_ERROR` retries only with `retryOnSchemeError`. Producer/seqNo deduplication and consumer offsets make replay safe for conditionally retryable YDB statuses. A deterministic gRPC frame-size rejection is terminal. User cancellation stays separate: the transport checks its aborted signal before reporting a disconnection.
 

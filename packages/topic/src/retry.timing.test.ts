@@ -87,6 +87,66 @@ test.for([
 )
 
 test.for([
+	{ budget: 2, lateRejection: true },
+	{ budget: 2, lateRejection: false },
+	{ budget: 3, lateRejection: true },
+	{ budget: 3, lateRejection: false },
+])(
+	'factory writer counts streams on init timeout (budget $budget, late rejection $lateRejection)',
+	async ({ budget, lateRejection }, tc) => {
+		vi.useFakeTimers()
+		tc.onTestFinished(() => {
+			vi.clearAllTimers()
+			vi.useRealTimers()
+		})
+
+		let peer = writerPeer()
+		let retries: number[][] = []
+		let writer = topic(peer.driver).createWriter({
+			topic: '/t',
+			retryConfig: () => ({
+				retry: true,
+				budget,
+				strategy: 1000,
+				onRetry: ({ attempt }) => retries.push([attempt, performance.now()]),
+			}),
+		})
+		tc.onTestFinished(() => writer.destroy())
+
+		writer.write(Uint8Array.of(1))
+		let pending = writer.flush().catch((error: unknown) => error)
+		let first = await peer.waitForNextStream()
+		await first.waitForInit()
+		first.fail(new ClientError('/topic', Status.UNAVAILABLE, 'network'))
+		await vi.advanceTimersByTimeAsync(1000)
+
+		let second = await peer.waitForNextStream()
+		await second.waitForInit()
+		await vi.advanceTimersByTimeAsync(30_300)
+		expect(second.wasAborted()).toBe(false)
+
+		let rejection = lateRejection ? await overloadedError(800) : undefined
+		if (rejection) {
+			second.fail(rejection)
+		}
+
+		await vi.advanceTimersByTimeAsync(800)
+		let expected = [[1, 1000]]
+		let failure = rejection ?? new Error('Writer initialization timed out')
+		if (budget === 3) {
+			expected.push([2, lateRejection ? 32_100 : 32_000])
+			let third = await peer.waitForNextStream()
+			await third.waitForInit()
+			failure = new Error('third stream failed')
+			third.fail(failure)
+		}
+
+		expect(retries).toEqual(expected)
+		expect(await Promise.race([pending, peer.waitForNextStream()])).toEqual(failure)
+	}
+)
+
+test.for([
 	{ delay: 0, hint: false },
 	{ delay: 3_000_000_000, hint: true },
 ])(

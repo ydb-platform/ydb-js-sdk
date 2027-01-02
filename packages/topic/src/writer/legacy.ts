@@ -19,44 +19,73 @@ function retryPolicy(config: RetryConfig): WriterPolicy {
 	let context: RetryContext = { attempt: 0, error: null }
 	let started = 0
 	let budget = Infinity
+
+	function backoffMs() {
+		return typeof policy.strategy === 'function'
+			? policy.strategy(context, policy)
+			: (policy.strategy ?? 0)
+	}
+
 	return {
 		beforeConnect() {
 			config.signal?.throwIfAborted()
-			if (context.attempt) policy.onRetry?.(context)
 			budget =
 				typeof policy.budget === 'function'
 					? policy.budget(context, policy)
 					: (policy.budget ?? Infinity)
-			if (context.attempt >= budget)
+			if (context.attempt >= budget) {
 				throw context.error ?? new Error('Writer retry budget exhausted')
+			}
+			if (context.attempt) {
+				policy.onRetry?.(context)
+			}
+
+			context = { attempt: context.attempt + 1, error: null }
 			started = performance.now()
+		},
+		onStartTimeout() {
+			context.error = new Error('Writer initialization timed out')
+			let delay = backoffMs()
+
+			return delay > 0 && RetryTimer.supportsDelay(delay)
+				? performance.now() + delay
+				: undefined
 		},
 		retryAt(error) {
 			context.error = error
-			context.attempt++
-			if (config.signal?.aborted || context.attempt >= budget) return undefined
+			if (config.signal?.aborted || context.attempt >= budget) {
+				return undefined
+			}
+
 			if (
 				error instanceof Error &&
 				(error.name === 'AbortError' || error.name === 'TimeoutError')
-			)
+			) {
 				return undefined
+			}
+
 			// Retained writes would replay the same rejected frames.
 			if (
 				error instanceof ClientError &&
 				error.code === Status.RESOURCE_EXHAUSTED &&
 				!isRetryableError(error)
-			)
+			) {
 				return undefined
+			}
+
 			let retry =
 				typeof policy.retry === 'function'
 					? policy.retry(error, policy.idempotent ?? false)
 					: policy.retry
-			if (!retry) return undefined
-			let delay =
-				typeof policy.strategy === 'function'
-					? policy.strategy(context, policy)
-					: (policy.strategy ?? 0)
-			if (!RetryTimer.supportsDelay(delay)) return undefined
+			if (!retry) {
+				return undefined
+			}
+
+			let delay = backoffMs()
+			if (!RetryTimer.supportsDelay(delay)) {
+				return undefined
+			}
+
 			return started + delay
 		},
 	}
