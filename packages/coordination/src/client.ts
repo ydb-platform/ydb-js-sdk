@@ -1,8 +1,10 @@
+import { aborted } from 'node:util'
 import { linkSignals } from '@ydbjs/abortable'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
+import { RetryTimer } from '@ydbjs/retry'
 
-import { createDeferred } from './runtime/session-registry.js'
+import { RecoveryWindowExpiredError } from './runtime/session-state.js'
 
 import {
 	type CoordinationNodeConfig,
@@ -111,23 +113,16 @@ let shouldOpenNextSession = async function shouldOpenNextSession(
 	session: CoordinationSession,
 	externalSignal?: AbortSignal
 ): Promise<boolean> {
-	let deferred = createDeferred<void>()
-
 	using combined = linkSignals(session.signal, externalSignal)
-	// linkSignals aborts `combined` synchronously when an input is already
-	// aborted, without ever firing a future 'abort' event — attaching only a
-	// listener here would wait forever if the session already expired (or the
-	// caller already cancelled) before this function runs.
-	if (combined.signal.aborted) {
-		deferred.resolve()
-	} else {
-		combined.signal.addEventListener('abort', () => deferred.resolve(), { once: true })
-	}
-	await deferred.promise
+	await aborted(combined.signal, session)
+	if (externalSignal?.aborted || session.status !== 'expired') return false
 
-	if (externalSignal?.aborted) {
-		return false
+	let reason = session.signal.reason
+	if (!(reason instanceof RecoveryWindowExpiredError)) return true
+	try {
+		await RetryTimer.waitUntil(reason.retryAt, externalSignal)
+	} catch (error) {
+		if (!externalSignal?.aborted) throw error
 	}
-
-	return session.status === 'expired'
+	return !externalSignal?.aborted
 }

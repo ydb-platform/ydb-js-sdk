@@ -42,6 +42,10 @@ function errorDetails(error: unknown): string {
 	return error instanceof Error ? error.message : String(error)
 }
 
+function rpcErrorFromStatus({ code, details, metadata }: RpcStatus): RpcError {
+	return new RpcError(code, details, metadata)
+}
+
 function errorStatus(error: unknown, code = Status.UNKNOWN): RpcStatus {
 	return error instanceof RpcError ? error : { code, details: errorDetails(error), metadata: {} }
 }
@@ -226,12 +230,18 @@ export class Client implements Transport, Disposable {
 	#authority: URL
 	#socketPath: string | undefined
 	#options: ClientOptions
+	#errorFromStatus: (status: RpcStatus) => RpcError
 	#current: Session | undefined
 	#sessions = new Set<Session>()
 	#responseConsumers = new Set<(error: unknown) => void>()
 	#closed = false
 
-	constructor(authority: string | URL, options: ClientOptions = {}) {
+	constructor(
+		authority: string | URL,
+		options: ClientOptions = {},
+		errorFromStatus: (status: RpcStatus) => RpcError = rpcErrorFromStatus
+	) {
+		this.#errorFromStatus = errorFromStatus
 		let url = new URL(authority)
 		if (url.username || url.password) {
 			throw new TypeError('Transport authority cannot contain credentials')
@@ -486,7 +496,7 @@ export class Client implements Transport, Disposable {
 		let responseSettled = false
 		let hasResponseError = false
 		let responseError: unknown
-		let serverStatus: RpcStatus | undefined
+		let serverResult: Status.OK | RpcError | undefined
 		let encoding = 'identity'
 		let receivedMessages = 0
 		let onDeadline = () => fail(deadline!.signal.reason)
@@ -527,7 +537,7 @@ export class Client implements Transport, Disposable {
 		let onAbort = () =>
 			fail(options.signal!.reason, errorStatus(options.signal!.reason, Status.CANCELLED))
 		let failBeforeServerStatus = (error: unknown) => {
-			if (!serverStatus) {
+			if (serverResult === undefined) {
 				// A peer's deadline reset can be observed before the local timer callback runs.
 				if (
 					error instanceof RpcError &&
@@ -543,7 +553,8 @@ export class Client implements Transport, Disposable {
 		let acceptServerStatus = (headers: IncomingHttpHeaders, rawHeaders?: string[]) => {
 			let status = statusFromHeaders(headers, rawHeaders)
 			if (status) {
-				serverStatus = status
+				// Buffered responses may delay consumption of the failure past its retry deadline.
+				serverResult = status.code === Status.OK ? Status.OK : this.#errorFromStatus(status)
 				requestController.abort()
 				stopDeadline()
 				// Buffered responses remain cancellable after the session releases this RPC.
@@ -607,7 +618,7 @@ export class Client implements Transport, Disposable {
 					if (responseSettled) {
 						return
 					}
-					if (headers[':status'] !== 200 && !serverStatus) {
+					if (headers[':status'] !== 200 && serverResult === undefined) {
 						throw httpError(Number(headers[':status']))
 					}
 					let contentType = headers['content-type']
@@ -657,7 +668,7 @@ export class Client implements Transport, Disposable {
 				// Normal EOF can precede consumption of complete buffered gRPC frames.
 				if (
 					!responseSettled &&
-					!serverStatus &&
+					serverResult === undefined &&
 					(stream!.rstCode !== constants.NGHTTP2_NO_ERROR || !stream!.readableEnded)
 				) {
 					failBeforeServerStatus(streamError(stream!.rstCode, session!.http2))
@@ -669,7 +680,7 @@ export class Client implements Transport, Disposable {
 				if (!error || frames!.destroyed) {
 					return
 				}
-				if (!serverStatus) {
+				if (serverResult === undefined) {
 					frames!.destroy(error)
 					return
 				}
@@ -730,17 +741,14 @@ export class Client implements Transport, Disposable {
 				}
 			}
 			responseController.signal.throwIfAborted()
-			if (!serverStatus) {
+			if (serverResult === undefined) {
 				throw new ProtocolError(Status.UNKNOWN, 'RPC ended without grpc-status')
 			}
-			if (serverStatus.code !== Status.OK) {
-				throw new RpcError(serverStatus.code, serverStatus.details, serverStatus.metadata)
-			}
+			if (serverResult !== Status.OK) throw serverResult
 			if (!method.responseStream && receivedMessages !== 1) {
 				throw new ProtocolError(Status.INTERNAL, 'Received no response for a unary RPC')
 			}
 			responseSettled = true
-			notifyStatus(serverStatus)
 		} catch (error) {
 			fail(error)
 			throw hasResponseError ? responseError : error

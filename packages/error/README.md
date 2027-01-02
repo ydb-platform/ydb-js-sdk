@@ -22,6 +22,10 @@ npm install @ydbjs/error@alpha
 
 `TransactionCompletionError` from `@ydbjs/error` means the database commit succeeded but a completion hook failed. Its `committed` field is `true`, and `cause` contains the original hook error. Replaying the transaction would repeat work already committed.
 
+### Server-directed retries
+
+The driver and static login client use `createRpcError` for gRPC service failures. After `isServiceError(error)`, a temporary YDB rejection with a valid retry hint exposes `error.issueCode`, `error.retryDelayMs` and `error.retryAt`. Compare `retryAt` with `performance.now()` in the same process. It is the earliest retry time, measured from the arrival of the status. The original code, details and metadata remain available.
+
 ### Handling YDB Errors
 
 ```ts

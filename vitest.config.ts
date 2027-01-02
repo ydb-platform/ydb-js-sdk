@@ -37,6 +37,7 @@ export default defineConfig({
 					include: [
 						'packages/*/src/**/*.test.ts',
 						'third-parties/*/src/**/*.test.ts',
+						'tests/rpc/**/*.test.ts',
 						'tests/slo/lib/**/*.test.ts',
 					],
 					environment: 'node',

@@ -7,6 +7,7 @@ import { AuthServiceDefinition, LoginResponseSchema, LoginResultSchema } from '@
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { RpcError, Server, Status } from '@ydbjs/grpc'
 
+import { statusDetails } from '../../../tests/rpc/grpc-status.ts'
 import { MetadataCredentialsProvider } from './metadata.js'
 import { StaticCredentialsProvider } from './static.js'
 
@@ -140,19 +141,12 @@ test('publishes ydb:auth.token.expired once per incident across concurrent metad
 
 // ── static ──────────────────────────────────────────────────────────────────
 
-// Fake gRPC auth server, not real YDB: real login always returns a JWT
-// (see static.ts), so the non-JWT fallback-expiry branch below is only
-// reachable by controlling the login response ourselves. Same server also
-// simulates the UNAUTHENTICATED failure to keep both diagnostics scenarios
-// (opaque token, login failure) on one fast, deterministic fixture.
-async function startAuthServer(opts: { fail?: boolean } = {}) {
+async function startAuthServer(error?: RpcError) {
 	let server = new Server()
 
 	server.add(AuthServiceDefinition, {
 		async login() {
-			if (opts.fail) {
-				throw new RpcError(Status.UNAUTHENTICATED, 'login boom')
-			}
+			if (error) throw error
 			// Plain string — not a JWT — forces the StaticCredentialsProvider
 			// fallback branch (5-minute synthetic exp).
 			let result = create(LoginResultSchema, { token: 'opaque-token' })
@@ -204,7 +198,7 @@ test('publishes ydb:auth.token.refreshed with expiresAt for static provider', as
 })
 
 test('publishes ydb:auth.provider.failed when static login fails', async (tc) => {
-	await using server = await startAuthServer({ fail: true })
+	await using server = await startAuthServer(new RpcError(Status.UNAUTHENTICATED, 'login boom'))
 	using failed = collect('ydb:auth.provider.failed')
 
 	let provider = new StaticCredentialsProvider({ username: 'u', password: 'p' }, server.endpoint)
@@ -215,4 +209,25 @@ test('publishes ydb:auth.provider.failed when static login fails', async (tc) =>
 	let p = failed.payloads[0] as any
 	expect(p.provider).toBe('static')
 	expect(p.error).toBeInstanceOf(Error)
+})
+
+test('standalone Login passes the server retry delay to the retry policy', async (tc) => {
+	// An overflowing Node timer would otherwise turn this into a 1 ms retry.
+	let bytes = statusDetails(2006, 2_147_484n)
+	await using server = await startAuthServer(
+		new RpcError(Status.RESOURCE_EXHAUSTED, 'busy', { 'grpc-status-details-bin': bytes })
+	)
+	using completed = collect('ydb:retry.attempt.completed')
+	let provider = new StaticCredentialsProvider({ username: 'u', password: 'p' }, server.endpoint)
+
+	let error = await provider.getToken(true, tc.signal).catch((cause: unknown) => cause)
+	expect(error).toBeInstanceOf(RpcError)
+	expect(error).toMatchObject({
+		code: Status.RESOURCE_EXHAUSTED,
+		details: 'busy',
+		metadata: { 'grpc-status-details-bin': Buffer.from(bytes) },
+	})
+	expect(completed.payloads).toMatchObject([
+		{ outcome: 'non_retryable', issueCode: 2006, retryDelayMs: 2_147_484_000 },
+	])
 })

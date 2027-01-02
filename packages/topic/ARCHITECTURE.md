@@ -73,7 +73,7 @@ A batch is full when it fills the available `maxInflightCount` slots, reaches th
 | `connecting`                     | `writer.timer.start_timeout`    | Enter reconnect backoff.                                                                                                                                            |
 | `reconnecting`                   | `writer.timer.retry_backoff`    | Increment attempts, reconnect and arm the start watchdog.                                                                                                           |
 | `connecting` / `ready`           | Retryable disconnect            | Enter reconnect backoff; retain accepted messages.                                                                                                                  |
-| `reconnecting`                   | Retryable disconnect            | Retain the error while the existing backoff remains armed.                                                                                                          |
+| `reconnecting`                   | Retryable disconnect            | Retain the error. A late rejection can postpone the pending retry.                                                                                                  |
 | Any connected/reconnecting state | Fatal disconnect                | Emit error then closed, releasing all resources.                                                                                                                    |
 | `connecting` / `reconnecting`    | `writer.timer.recovery_window`  | Fail unless the graceful-close deadline has taken over.                                                                                                             |
 | `ready`                          | `writer.pump`                   | Plan and send an eligible batch; continue while more batches are sendable.                                                                                          |
@@ -81,6 +81,8 @@ A batch is full when it fills the available `maxInflightCount` slots, reaches th
 | `ready`                          | `writer.timer.update_token`     | Request a token refresh on the current stream.                                                                                                                      |
 | `ready`                          | `writer.stream.token_response`  | No protocol-state change.                                                                                                                                           |
 | Any state                        | Other events                    | Ignore; terminal states accept no further work.                                                                                                                     |
+
+Reader and writer draw jitter once per reconnect attempt. A late rejection can postpone the pending timer until the server’s minimum delay has elapsed, without restarting the recovery window.
 
 Reader and writer share the base topic retry policy. A clean stream end and a server gRPC deadline reconnect. `SCHEME_ERROR` retries only with `retryOnSchemeError`. Producer/seqNo deduplication and consumer offsets make replay safe for conditionally retryable YDB statuses. A deterministic gRPC frame-size rejection is terminal. User cancellation stays separate: the transport checks its aborted signal before reporting a disconnection.
 

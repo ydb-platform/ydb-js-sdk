@@ -6,7 +6,7 @@ import { Client, type ClientOptions, type ServiceClient, createServiceClient } f
 import { AuthServiceDefinition, LoginResultSchema } from '@ydbjs/api/auth'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 import { loggers } from '@ydbjs/debug'
-import { YDBError } from '@ydbjs/error'
+import { YDBError, createRpcError } from '@ydbjs/error'
 import { type RetryContext, defaultRetryConfig, retry } from '@ydbjs/retry'
 import { abortable } from '@ydbjs/abortable'
 
@@ -87,10 +87,14 @@ export class StaticCredentialsProvider extends CredentialsProvider {
 			}
 		}
 
-		let client = new Client(cs, {
-			...transportOptions,
-			...(secureOptions ? { tls: { ...transportOptions?.tls, ...secureOptions } } : {}),
-		})
+		let client = new Client(
+			cs,
+			{
+				...transportOptions,
+				...(secureOptions ? { tls: { ...transportOptions?.tls, ...secureOptions } } : {}),
+			},
+			createRpcError
+		)
 		this.#client = createServiceClient(AuthServiceDefinition, client)
 	}
 

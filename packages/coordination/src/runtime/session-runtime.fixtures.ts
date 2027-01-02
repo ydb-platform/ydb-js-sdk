@@ -1,5 +1,6 @@
 import type { SessionResponse } from '@ydbjs/api/coordination'
 import type { Driver } from '@ydbjs/core'
+import { AsyncQueue } from '@ydbjs/fsm/queue'
 
 import { createDeferred } from './session-registry.ts'
 import type { SessionRuntime, SessionStatus } from './session-runtime.ts'
@@ -11,7 +12,7 @@ export type FakeStreamHandle = {
 	/** Push a server response message into the open stream. */
 	respond(response: SessionResponse): void
 	/** End the stream as if the transport was lost. */
-	disconnect(): void
+	disconnect(error?: Error): void
 }
 
 export type FakeDriverHandle = {
@@ -25,27 +26,7 @@ export type FakeDriverHandle = {
 }
 
 export let makeFakeDriver = function makeFakeDriver(): FakeDriverHandle {
-	// Supports either ordering: the test can wait before or after session() is called.
-	let pendingHandles: FakeStreamHandle[] = []
-	let pendingWaiters: Array<(handle: FakeStreamHandle) => void> = []
-
-	let waitForNextStream = function waitForNextStream(): Promise<FakeStreamHandle> {
-		if (pendingHandles.length > 0) {
-			return Promise.resolve(pendingHandles.shift()!)
-		}
-		let deferred = createDeferred<FakeStreamHandle>()
-		pendingWaiters.push(deferred.resolve)
-		return deferred.promise
-	}
-
-	let deliverHandle = function deliverHandle(handle: FakeStreamHandle): void {
-		if (pendingWaiters.length > 0) {
-			pendingWaiters.shift()!(handle)
-		} else {
-			pendingHandles.push(handle)
-		}
-	}
-
+	let streams = new AsyncQueue<FakeStreamHandle>()
 	let driver = {
 		createClient(): unknown {
 			return {
@@ -53,77 +34,32 @@ export let makeFakeDriver = function makeFakeDriver(): FakeDriverHandle {
 					_input: unknown,
 					opts?: { signal?: AbortSignal }
 				): AsyncIterable<SessionResponse> {
+					let responses = new AsyncQueue<SessionResponse>()
 					let signal = opts?.signal
-					// Readers waiting for the next stream item.
-					let readers: Array<(result: IteratorResult<SessionResponse>) => void> = []
-					let queue: SessionResponse[] = []
-					let done = false
-
-					let finish = function finish(): void {
-						done = true
-						for (let reader of readers.splice(0)) {
-							reader({ value: undefined as unknown as SessionResponse, done: true })
-						}
-					}
-
-					// When the stream's abort signal fires, end all pending readers so that
-					// closeStream / ingest[Symbol.asyncDispose]() can complete without deadlocking.
-					if (signal) {
-						if (signal.aborted) {
-							done = true
-						} else {
-							signal.addEventListener('abort', finish, { once: true })
-						}
-					}
-
-					let handle: FakeStreamHandle = {
+					if (signal?.aborted) responses.close()
+					else signal?.addEventListener('abort', () => responses.close(), { once: true })
+					streams.push({
 						respond(response) {
-							if (done) {
-								return
-							}
-							if (readers.length > 0) {
-								readers.shift()!({ value: response, done: false })
-							} else {
-								queue.push(response)
-							}
+							if (!responses.isClosed) responses.push(response)
 						},
-						disconnect() {
-							finish()
+						disconnect(error) {
+							if (error) responses.fail(error)
+							else responses.close()
 						},
-					}
-
-					deliverHandle(handle)
-
-					return {
-						[Symbol.asyncIterator]() {
-							return {
-								next(): Promise<IteratorResult<SessionResponse>> {
-									if (queue.length > 0) {
-										return Promise.resolve({
-											value: queue.shift()!,
-											done: false,
-										})
-									}
-									if (done) {
-										return Promise.resolve({
-											value: undefined as unknown as SessionResponse,
-											done: true,
-										})
-									}
-									let { promise, resolve } =
-										createDeferred<IteratorResult<SessionResponse>>()
-									readers.push(resolve)
-									return promise
-								},
-							}
-						},
-					}
+					})
+					return responses
 				},
 			}
 		},
 	} as unknown as Driver
-
-	return { driver, waitForNextStream }
+	return {
+		driver,
+		async waitForNextStream() {
+			let next = await streams.take()
+			if (next.done) throw new Error('Stream queue closed')
+			return next.value
+		},
+	}
 }
 
 // ── protocol response helpers ──────────────────────────────────────────────────

@@ -349,6 +349,11 @@ When the client stops retrying, YDB may still hold the session's locks.
 | `startTimeout`   | `number` (ms) | `3_000`  | Timeout for each session handshake                            |
 | `retryBackoff`   | `number` (ms) | `30`     | Base delay between reconnect attempts                         |
 
+`retryBackoff` must be finite and fit a Node.js timer. Invalid delays fail before the session opens.
+When YDB supplies a minimum retry delay, a reconnect waits for both that delay and the pending backoff.
+If the recovery window expires first, `openSession()` waits for the remaining delay before opening the replacement.
+An explicit gRPC message size rejection closes the session without reopening it. The original error is available in `session.signal.reason`.
+
 ---
 
 ## Error classes
