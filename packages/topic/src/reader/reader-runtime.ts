@@ -5,6 +5,8 @@ import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 import { type MachineRuntime, createMachineRuntime } from '@ydbjs/fsm'
 
+import { createRetryDelay } from '../retry.js'
+
 import { maxSendBytes } from './transport-options.js'
 import { parseReadSettings } from './read-settings.js'
 import { PRIORITY_CONTROL, ReaderTransport, type TransportOutput } from './transport.js'
@@ -40,8 +42,6 @@ let COMMIT_STATUS_INTERVAL_MS = 1000
 let MAX_COMMIT_REQUEST_BYTES = 64 * 1024
 // Single source of truth — the facade imports it for its diagnostics config snapshot.
 export const DEFAULT_MAX_BUFFER_BYTES = 8n * 1024n * 1024n
-let BACKOFF_BASE_MS = 50
-let BACKOFF_MAX_MS = 30_000
 
 // I/O handles and config — visible to effect handlers only, never to the transition.
 type ReaderEnv = {
@@ -87,18 +87,10 @@ let timerEvent = function timerEvent(ref: TimerRef): ReaderEvent {
 	}
 }
 
-// Equal-jitter exponential backoff: half fixed, half random in [d/2, d].
-let backoffDelay = function backoffDelay(attempts: number): number {
-	let capped = Math.min(BACKOFF_BASE_MS * 2 ** attempts, BACKOFF_MAX_MS)
-	return Math.round(capped / 2 + Math.random() * (capped / 2))
-}
-
-let delayFor = function delayFor(ctx: FullCtx, which: TimerName): number {
+let delayFor = function delayFor(ctx: FullCtx, which: Exclude<TimerName, 'retry_backoff'>): number {
 	switch (which) {
 		case 'start_timeout':
 			return DEFAULT_START_TIMEOUT_MS
-		case 'retry_backoff':
-			return backoffDelay(ctx.attempts)
 		case 'recovery_window':
 			return ctx.recoveryWindowMs
 		case 'update_token':
@@ -250,6 +242,7 @@ export function createReaderRuntime(driver: Driver, options: TopicReaderOptions)
 		}
 	)
 
+	let retryDelay = createRetryDelay()
 	let machine = createMachineRuntime<
 		ReaderState,
 		ReaderCtx,
@@ -434,10 +427,14 @@ export function createReaderRuntime(driver: Driver, options: TopicReaderOptions)
 				if (effect.which === 'recovery_window' && fullCtx.timers.has(key)) {
 					return
 				}
+				let delay =
+					effect.which === 'retry_backoff'
+						? retryDelay(fullCtx.attempts, fullCtx.timers.has('retry_backoff'), effect)
+						: delayFor(fullCtx, effect.which)
+				if (delay === undefined) return
 				clearTimerByKey(fullCtx, key)
 
 				let repeating = effect.which === 'update_token'
-				let delay = delayFor(fullCtx, effect.which)
 				let event = timerEvent(effect)
 
 				let handle = repeating

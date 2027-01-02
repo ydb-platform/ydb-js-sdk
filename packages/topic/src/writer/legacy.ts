@@ -1,5 +1,12 @@
 import type { Driver } from '@ydbjs/core'
-import { type RetryConfig, type RetryContext, defaultRetryConfig } from '@ydbjs/retry'
+import {
+	type RetryConfig,
+	type RetryContext,
+	defaultRetryConfig,
+	isRetryableError,
+} from '@ydbjs/retry'
+import { getRpcRetryInfo } from '@ydbjs/retry/grpc'
+import { ClientError, Status } from 'nice-grpc'
 
 import { WriterWithStats } from './writer-progress.js'
 import type { TopicWriterOptions } from './types.js'
@@ -24,13 +31,20 @@ function retryPolicy(config: RetryConfig): WriterPolicy {
 				throw context.error ?? new Error('Writer retry budget exhausted')
 			started = performance.now()
 		},
-		retryDelay(error) {
+		retryAt(error) {
 			context.error = error
 			context.attempt++
 			if (config.signal?.aborted || context.attempt >= budget) return undefined
 			if (
 				error instanceof Error &&
 				(error.name === 'AbortError' || error.name === 'TimeoutError')
+			)
+				return undefined
+			// Retained writes would replay the same rejected frames.
+			if (
+				error instanceof ClientError &&
+				error.code === Status.RESOURCE_EXHAUSTED &&
+				!isRetryableError(error)
 			)
 				return undefined
 			let retry =
@@ -42,7 +56,13 @@ function retryPolicy(config: RetryConfig): WriterPolicy {
 				typeof policy.strategy === 'function'
 					? policy.strategy(context, policy)
 					: (policy.strategy ?? 0)
-			return Math.max(0, delay - (performance.now() - started))
+			let retryAt = started + delay
+			if (
+				getRpcRetryInfo(error) &&
+				(!Number.isFinite(delay) || retryAt - performance.now() > 2_147_483_647)
+			)
+				return undefined
+			return retryAt
 		},
 	}
 }

@@ -9,7 +9,7 @@ import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import type { TransitionResult, TransitionRuntime } from '@ydbjs/fsm'
 
-import { isRetryableTopicError } from '../retry.js'
+import { type RetryTimer, isRetryableTopicError, retryTimer } from '../retry.js'
 
 import type { AckStatus, WriteAck } from './types.js'
 
@@ -63,8 +63,7 @@ export type WriterCtx = {
 	hasEverConnected: boolean
 	initialSeqNo?: bigint
 	allowManualSwitch?: boolean
-	retryDelay?: (error: unknown) => number | undefined
-	retryDelayMs?: number
+	retryAt?: (error: unknown) => number | undefined
 
 	// seqNo bookkeeping
 	lastSeqNo: bigint
@@ -108,7 +107,7 @@ export type GlobalTimerName =
 	| 'graceful_timeout'
 	| 'flush_tick'
 
-export type TimerRef = { which: GlobalTimerName }
+export type TimerRef = { which: Exclude<GlobalTimerName, 'retry_backoff'> } | RetryTimer
 
 export type WriterEvent =
 	// user (dispatched by the facade)
@@ -185,18 +184,6 @@ export function isProducerTakeover(error: unknown): boolean {
 			)
 		)
 	})
-}
-
-function isRetryableWriterError(error: unknown, ctx: WriterCtx): boolean {
-	if (isProducerTakeover(error)) return false
-
-	if (ctx.retryDelay) {
-		let delay = ctx.retryDelay(error)
-		if (delay === undefined) return false
-		ctx.retryDelayMs = delay
-		return true
-	}
-	return isRetryableTopicError(error, ctx.retryOnSchemeError)
 }
 
 export let createWriterCtx = function createWriterCtx(
@@ -627,14 +614,32 @@ let toReady = function toReady(
 	}
 }
 
+function disconnect(ctx: WriterCtx, error: unknown, runtime: WriterRuntime) {
+	if (isProducerTakeover(error)) return terminate(ctx, 'errored', error, runtime)
+	if (ctx.retryAt) {
+		let policyAt = ctx.retryAt(error)
+		if (policyAt === undefined) return terminate(ctx, 'errored', error, runtime)
+		return toReconnecting(ctx, error, runtime, policyAt)
+	}
+	if (!isRetryableTopicError(error, ctx.retryOnSchemeError))
+		return terminate(ctx, 'errored', error, runtime)
+	return toReconnecting(ctx, error, runtime)
+}
+
 let toReconnecting = function toReconnecting(
 	ctx: WriterCtx,
 	error: unknown,
-	runtime: WriterRuntime
+	runtime: WriterRuntime,
+	policyAt?: number
 ): TransitionResult<WriterState, WriterEffect> {
 	if (error !== undefined) {
 		ctx.lastError = error
 	}
+	let retry: WriterEffect = {
+		type: 'writer.effect.timer.schedule',
+		...retryTimer(error, policyAt),
+	}
+	if (runtime.state === 'reconnecting') return { effects: [retry] }
 	// Reconnecting must not restart the batching delay for already accepted messages.
 	ctx.batchDue = ctx.messages.length > 0
 
@@ -648,7 +653,7 @@ let toReconnecting = function toReconnecting(
 		{ type: 'writer.effect.timer.clear', which: 'start_timeout' },
 		{ type: 'writer.effect.timer.clear', which: 'flush_tick' },
 		{ type: 'writer.effect.timer.clear', which: 'update_token' },
-		{ type: 'writer.effect.timer.schedule', which: 'retry_backoff' },
+		retry,
 	]
 	// Arm the terminal deadline only when recovery is bounded. Unbounded (Infinity)
 	// means reconnect forever — the transition owns that policy so the emitted effects
@@ -784,18 +789,7 @@ export let writerTransition = function writerTransition(
 					ctx.attempts += 1
 					return { state: 'connecting', effects: connectEffects(ctx) }
 				case 'writer.stream.disconnected':
-					if (!isRetryableWriterError(event.error, ctx)) {
-						return terminate(ctx, 'errored', event.error, runtime)
-					}
-
-					if (state === 'connecting') {
-						return toReconnecting(ctx, event.error, runtime)
-					}
-
-					if (event.error !== undefined) {
-						ctx.lastError = event.error
-					}
-					return
+					return disconnect(ctx, event.error, runtime)
 				case 'writer.timer.recovery_window':
 					if (ctx.closeRequested) {
 						return ignored(state, event)
@@ -845,11 +839,7 @@ export let writerTransition = function writerTransition(
 				case 'writer.stream.token_response':
 					return
 				case 'writer.stream.disconnected':
-					if (!isRetryableWriterError(event.error, ctx)) {
-						return terminate(ctx, 'errored', event.error, runtime)
-					}
-
-					return toReconnecting(ctx, event.error, runtime)
+					return disconnect(ctx, event.error, runtime)
 				default:
 					return ignored(state, event)
 			}

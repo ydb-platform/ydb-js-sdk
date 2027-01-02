@@ -2,7 +2,7 @@ import type { Timestamp } from '@bufbuild/protobuf/wkt'
 import { loggers } from '@ydbjs/debug'
 import type { TransitionResult, TransitionRuntime } from '@ydbjs/fsm'
 
-import { isRetryableTopicError } from '../retry.js'
+import { type RetryTimer, isRetryableTopicError, retryTimer } from '../retry.js'
 
 import { TopicPartitionSession } from '../partition-session.js'
 
@@ -171,7 +171,8 @@ export type TimerName = GlobalTimerName | PartitionTimerName
 
 // Timer control payload — partitionKey is required exactly when the name is partition_*.
 export type TimerRef =
-	| { which: GlobalTimerName }
+	| { which: Exclude<GlobalTimerName, 'retry_backoff'> }
+	| RetryTimer
 	| { which: PartitionTimerName; partitionKey: string }
 
 // Typed server-stream events, classified from the protobuf in mapTransportOutput.
@@ -1242,7 +1243,7 @@ let toReconnecting = function toReconnecting(
 	let effects: ReaderEffect[] = [
 		{ type: 'reader.effect.timer.clear', which: 'start_timeout' },
 		{ type: 'reader.effect.timer.clear', which: 'update_token' },
-		{ type: 'reader.effect.timer.schedule', which: 'retry_backoff' },
+		{ type: 'reader.effect.timer.schedule', ...retryTimer(error) },
 	]
 	for (let key of ctx.partitions.keys()) {
 		effects.push({

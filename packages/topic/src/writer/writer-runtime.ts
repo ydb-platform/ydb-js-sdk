@@ -8,6 +8,8 @@ import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 import { type MachineRuntime, createMachineRuntime } from '@ydbjs/fsm'
 
+import { createRetryDelay } from '../retry.js'
+
 import { type InitParams, type TransportOutput, WriterTransport } from './transport.js'
 import type { TopicWriterOptions } from './types.js'
 import {
@@ -33,8 +35,6 @@ export const DEFAULT_FLUSH_INTERVAL_MS = 1000
 export const DEFAULT_UPDATE_TOKEN_INTERVAL_MS = 60_000
 export const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 30_000
 export const DEFAULT_RECOVERY_WINDOW_MS = Infinity
-let BACKOFF_BASE_MS = 50
-let BACKOFF_MAX_MS = 30_000
 
 // I/O handles and config — visible to effect handlers only, never to the transition.
 type WriterEnv = {
@@ -75,18 +75,13 @@ let timerEvent = function timerEvent(which: GlobalTimerName): WriterEvent {
 	}
 }
 
-// Equal-jitter exponential backoff: half fixed, half random in [d/2, d].
-let backoffDelay = function backoffDelay(attempts: number): number {
-	let capped = Math.min(BACKOFF_BASE_MS * 2 ** attempts, BACKOFF_MAX_MS)
-	return Math.round(capped / 2 + Math.random() * (capped / 2))
-}
-
-let delayFor = function delayFor(ctx: FullCtx, which: GlobalTimerName): number {
+let delayFor = function delayFor(
+	ctx: FullCtx,
+	which: Exclude<GlobalTimerName, 'retry_backoff'>
+): number {
 	switch (which) {
 		case 'start_timeout':
 			return DEFAULT_START_TIMEOUT_MS
-		case 'retry_backoff':
-			return ctx.retryDelayMs ?? backoffDelay(ctx.attempts)
 		case 'recovery_window':
 			return ctx.recoveryWindowMs
 		case 'flush_tick':
@@ -156,7 +151,7 @@ export interface WriterPolicy {
 	beforeConnect?: () => void
 	softBufferLimit?: boolean
 	allowManualSwitch?: boolean
-	retryDelay?: (error: unknown) => number | undefined
+	retryAt?: (error: unknown) => number | undefined
 }
 
 export function createWriterRuntime(
@@ -205,9 +200,10 @@ export function createWriterRuntime(
 		}
 	)
 
-	if (policy?.retryDelay) ctx.retryDelay = policy.retryDelay
+	if (policy?.retryAt) ctx.retryAt = policy.retryAt
 	if (policy?.allowManualSwitch) ctx.allowManualSwitch = true
 
+	let retryDelay = createRetryDelay()
 	let machine = createMachineRuntime<
 		WriterState,
 		WriterCtx,
@@ -265,10 +261,14 @@ export function createWriterRuntime(
 					return
 				}
 
+				let delay =
+					effect.which === 'retry_backoff'
+						? retryDelay(fullCtx.attempts, fullCtx.timers.has('retry_backoff'), effect)
+						: delayFor(fullCtx, effect.which)
+				if (delay === undefined) return
 				clearTimerByKey(fullCtx, which)
 
 				let repeating = which === 'update_token' || which === 'flush_tick'
-				let delay = delayFor(fullCtx, which)
 				let event = timerEvent(which)
 
 				let handle = repeating
