@@ -7,6 +7,7 @@ import { ServerError, Status, createServer } from 'nice-grpc'
 import { AuthServiceDefinition, LoginResponseSchema, LoginResultSchema } from '@ydbjs/api/auth'
 import { StatusIds_StatusCode } from '@ydbjs/api/operation'
 
+import { statusDetails } from '../../../tests/rpc/grpc-status.ts'
 import { MetadataCredentialsProvider } from './metadata.js'
 import { StaticCredentialsProvider } from './static.js'
 
@@ -140,13 +141,18 @@ test('publishes ydb:auth.token.expired once per incident across concurrent metad
 
 // ── static ──────────────────────────────────────────────────────────────────
 
-async function startAuthServer(opts: { fail?: boolean } = {}) {
+async function startAuthServer(opts: { fail?: boolean; overload?: Uint8Array } = {}) {
 	let server = createServer()
 
 	server.add(
 		{ login: AuthServiceDefinition.login },
 		{
-			async login() {
+			async login(_request, context) {
+				if (opts.overload) {
+					context.trailer.set('grpc-status-details-bin', opts.overload)
+					throw new ServerError(Status.RESOURCE_EXHAUSTED, 'busy')
+				}
+
 				if (opts.fail) {
 					throw new ServerError(Status.UNAUTHENTICATED, 'login boom')
 				}
@@ -213,4 +219,17 @@ test('publishes ydb:auth.provider.failed when static login fails', async (tc) =>
 	let p = failed.payloads[0] as any
 	expect(p.provider).toBe('static')
 	expect(p.error).toBeInstanceOf(Error)
+})
+
+test('standalone Login passes the server retry delay to the retry policy', async (tc) => {
+	// An overflowing Node timer would otherwise turn this into a 1 ms retry.
+	await using server = await startAuthServer({ overload: statusDetails(2006, 2_147_484n) })
+	using completed = collect('ydb:retry.attempt.completed')
+	let provider = new StaticCredentialsProvider({ username: 'u', password: 'p' }, server.endpoint)
+
+	await expect(provider.getToken(true, tc.signal)).rejects.toMatchObject({
+		code: Status.RESOURCE_EXHAUSTED,
+		details: 'busy',
+	})
+	expect(completed.payloads).toMatchObject([{ outcome: 'non_retryable', issueCode: 2006 }])
 })
