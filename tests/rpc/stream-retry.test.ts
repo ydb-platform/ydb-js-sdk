@@ -87,6 +87,7 @@ test.for([
 				async *session(requests, context) {
 					if (attempts.length === 2) {
 						yield* reject(requests, context)
+
 						return
 					}
 
@@ -96,6 +97,7 @@ test.for([
 		)
 
 		let port = await server.listen('127.0.0.1:0')
+
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
 		tc.onTestFinished(() => {
 			vi.useRealTimers()
@@ -111,9 +113,11 @@ test.for([
 				{ recoveryWindow: 200, retryBackoff: 30 },
 				tc.signal
 			)
+
 			let iterator = sessions[Symbol.asyncIterator]()
 			await iterator.next()
 			replacement = iterator.next().then((result) => result.value?.destroy())
+
 			await abortable(tc.signal, firstEnded.promise)
 			await vi.advanceTimersByTimeAsync(rejectAt)
 		} else {
@@ -122,6 +126,7 @@ test.for([
 		}
 
 		await abortable(tc.signal, rejected.promise)
+
 		expect(performance.now()).toBe(rejectAt)
 
 		let retryAt = rejectAt + 1000

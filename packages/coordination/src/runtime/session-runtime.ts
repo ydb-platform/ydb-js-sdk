@@ -59,8 +59,11 @@ type FullCtx = SessionCtx & SessionEnv
 let clearTimer = function clearTimer(
 	timer: ReturnType<typeof setTimeout> | RetryTimer | null
 ): null {
-	if (timer instanceof RetryTimer) timer[Symbol.dispose]()
-	else if (timer) clearTimeout(timer)
+	if (timer instanceof RetryTimer) {
+		timer[Symbol.dispose]()
+	} else if (timer) {
+		clearTimeout(timer)
+	}
 
 	return null
 }
@@ -78,6 +81,7 @@ let mapTransportOutput = function mapTransportOutput(output: TransportOutput): S
 			return { type: 'session.transport.started', sessionId: output.sessionId }
 		case 'transport.stream.disconnected': {
 			let error = output.reason
+
 			if (
 				error instanceof ClientError &&
 				error.code === Status.RESOURCE_EXHAUSTED &&
@@ -121,6 +125,7 @@ export function createRuntime(
 	outerSignal?: AbortSignal
 ): SessionRuntime {
 	let retryBackoff = options.retryBackoff ?? 30
+
 	if (!RetryTimer.supportsDelay(retryBackoff)) {
 		throw new RangeError('retryBackoff must be a finite delay within the Node.js timer limit')
 	}
@@ -221,6 +226,7 @@ export function createRuntime(
 				let retryAt = Math.max(now + ctx.retryBackoff, server.retryAt ?? 0)
 
 				dbg.log('disconnected from %s, retrying in %dms', ctx.path, retryAt - now)
+
 				ctx.timerRetryBackoff = new RetryTimer(
 					retryAt,
 					() => {
@@ -237,13 +243,16 @@ export function createRuntime(
 					ctx.recoveryWindow,
 					ctx.path
 				)
+
 				ctx.timerRecoveryWindow = setTimeout(() => {
 					ctx.timerRecoveryWindow = null
+
 					let serverAt = ctx.transport.retry.retryAt
 					let reopenAt =
 						serverAt === undefined
 							? 0
 							: Math.max(serverAt, ctx.timerRetryBackoff?.retryAt ?? 0)
+
 					runtime.dispatch({
 						type: 'session.timer.recovery_window_expired',
 						retryAt: reopenAt,

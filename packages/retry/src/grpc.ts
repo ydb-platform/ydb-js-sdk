@@ -110,6 +110,7 @@ export class RpcRetryState {
 
 	record(error: unknown) {
 		let info = getRpcRetryInfo(error)
+
 		if (info) {
 			this.#retryAt = Math.max(this.#retryAt ?? 0, info.retryAt)
 		}
@@ -136,6 +137,7 @@ export let rpcRetryInfoMiddleware: ClientMiddleware = async function* (
 	} catch (error) {
 		if (info && error instanceof ClientError && error.code === Status.RESOURCE_EXHAUSTED) {
 			Reflect.defineProperty(error, retryInfoKey, { value: info })
+
 			if (!options.signal?.aborted) {
 				options[retryStateKey]?.record(error)
 			}

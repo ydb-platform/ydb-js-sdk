@@ -23,10 +23,12 @@ function retryPolicy(config: RetryConfig): WriterPolicy {
 
 	function retryDelay(error: unknown): number | undefined {
 		next = undefined
+
 		let allowed =
 			typeof policy.retry === 'function'
 				? policy.retry(error, policy.idempotent ?? false)
 				: policy.retry
+
 		if (!allowed) {
 			return undefined
 		}
@@ -36,6 +38,7 @@ function retryPolicy(config: RetryConfig): WriterPolicy {
 			typeof policy.strategy === 'function'
 				? policy.strategy(context, policy)
 				: (policy.strategy ?? 0)
+
 		if (!RetryTimer.supportsDelay(delay)) {
 			return undefined
 		}
@@ -48,6 +51,7 @@ function retryPolicy(config: RetryConfig): WriterPolicy {
 	return {
 		beforeConnect() {
 			config.signal?.throwIfAborted()
+
 			if (!next) {
 				throw new Error('Writer initialization timed out')
 			}
@@ -56,9 +60,11 @@ function retryPolicy(config: RetryConfig): WriterPolicy {
 				typeof policy.budget === 'function'
 					? policy.budget(next, policy)
 					: (policy.budget ?? Infinity)
+
 			if (attempt >= budget) {
 				throw next.error ?? new Error('Writer retry budget exhausted')
 			}
+
 			if (attempt) {
 				policy.onRetry?.(next)
 			}

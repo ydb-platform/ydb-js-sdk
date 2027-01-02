@@ -218,7 +218,9 @@ export class ReaderTransport {
 
 	#disconnect(error?: unknown): void {
 		this.retry.record(error)
+
 		this.#closeStream()
+
 		this.#events.push({
 			type: 'transport.stream.disconnected',
 			...(error !== undefined && { error }),

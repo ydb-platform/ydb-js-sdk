@@ -614,14 +614,24 @@ let toReady = function toReady(
 }
 
 function disconnect(ctx: WriterCtx, error: unknown, runtime: WriterRuntime) {
-	if (isProducerTakeover(error)) return terminate(ctx, 'errored', error, runtime)
+	if (isProducerTakeover(error)) {
+		return terminate(ctx, 'errored', error, runtime)
+	}
+
 	if (ctx.retryAt) {
 		let policyAt = ctx.retryAt(error)
-		if (policyAt === undefined) return terminate(ctx, 'errored', error, runtime)
+
+		if (policyAt === undefined) {
+			return terminate(ctx, 'errored', error, runtime)
+		}
+
 		return toReconnecting(ctx, error, runtime, policyAt)
 	}
-	if (!isRetryableTopicError(error, ctx.retryOnSchemeError))
+
+	if (!isRetryableTopicError(error, ctx.retryOnSchemeError)) {
 		return terminate(ctx, 'errored', error, runtime)
+	}
+
 	return toReconnecting(ctx, error, runtime)
 }
 
@@ -634,12 +644,17 @@ let toReconnecting = function toReconnecting(
 	if (error !== undefined) {
 		ctx.lastError = error
 	}
+
 	let retry: WriterEffect = {
 		type: 'writer.effect.timer.schedule',
 		which: 'retry_backoff',
 		...(policyAt !== undefined && { policyAt }),
 	}
-	if (runtime.state === 'reconnecting') return { effects: [retry] }
+
+	if (runtime.state === 'reconnecting') {
+		return { effects: [retry] }
+	}
+
 	// Reconnecting must not restart the batching delay for already accepted messages.
 	ctx.batchDue = ctx.messages.length > 0
 
@@ -791,6 +806,7 @@ export let writerTransition = function writerTransition(
 					}
 
 					ctx.attempts += 1
+
 					return { state: 'connecting', effects: connectEffects(ctx) }
 				case 'writer.stream.disconnected':
 					return disconnect(ctx, event.error, runtime)

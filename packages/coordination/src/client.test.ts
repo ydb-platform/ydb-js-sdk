@@ -10,6 +10,7 @@ test('reopens an expired session after the caller releases the yielded handle', 
 		vi.clearAllTimers()
 		vi.useRealTimers()
 	})
+
 	let { driver, waitForNextStream } = makeFakeDriver()
 	let client = new CoordinationClient(driver)
 	let first = waitForNextStream()
@@ -22,11 +23,13 @@ test('reopens an expired session after the caller releases the yielded handle', 
 			tc.signal
 		)) {
 			seen.push(session.sessionId!)
+
 			if (seen.length === 1) {
 				let stream = await first
 				stream.disconnect()
 				continue
 			}
+
 			session.destroy()
 			break
 		}
@@ -35,15 +38,19 @@ test('reopens an expired session after the caller releases the yielded handle', 
 	let stream = await first
 	stream.respond(sessionStartedResponse(1n))
 	await setImmediate()
+
 	expect(seen).toEqual([1n])
 
 	// The pending next() must survive GC without an application reference to the session.
 	globalThis.gc?.()
 	await setImmediate()
 	globalThis.gc?.()
+
 	void waitForNextStream().then((next) => next.respond(sessionStartedResponse(2n)))
 	await vi.advanceTimersByTimeAsync(20)
+
 	expect(seen).toEqual([1n, 2n])
+
 	await iterating
 })
 

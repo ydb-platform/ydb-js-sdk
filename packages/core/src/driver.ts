@@ -445,9 +445,11 @@ export class Driver implements Disposable {
 		// dispatch needs its own trailer even if an outer middleware calls next twice.
 		let chain = composeClientMiddleware(rpcRetryInfoMiddleware, debug)
 		chain = composeClientMiddleware(chain, stamp)
+
 		for (let mw of getRegisteredClientMiddlewares()) {
 			chain = composeClientMiddleware(chain, mw)
 		}
+
 		return composeClientMiddleware(
 			chain,
 			withTokenTimeout(

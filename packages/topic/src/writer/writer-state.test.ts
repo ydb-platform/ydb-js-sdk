@@ -184,6 +184,7 @@ test('requests getLastSeqNo on start and arms the watchdog when the stream opens
 	expect(d.effects).toEqual([{ type: 'writer.effect.transport.connect', getLastSeqNo: true }])
 
 	let opening = drive(d.state, { type: 'writer.stream.opening' }, d.ctx)
+
 	expect(opening.effects).toEqual([
 		{ type: 'writer.effect.timer.schedule', which: 'start_timeout' },
 	])

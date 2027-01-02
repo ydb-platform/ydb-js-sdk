@@ -185,6 +185,7 @@ test('a late rejection leaves both pending timers in place', () => {
 		{ type: 'session.transport.disconnected' },
 		pending.context
 	)
+
 	expect(result.state).toBe('reconnecting')
 	expect(result.effects).toEqual([])
 })
@@ -200,6 +201,7 @@ test('a stale recovery timer cannot expire a reconnected session', () => {
 		{ type: 'session.timer.recovery_window_expired' },
 		ready.context
 	)
+
 	expect(result.state).toBe('ready')
 	expect(result.effects).toEqual([])
 })

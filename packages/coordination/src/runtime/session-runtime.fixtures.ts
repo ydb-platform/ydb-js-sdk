@@ -36,27 +36,43 @@ export let makeFakeDriver = function makeFakeDriver(): FakeDriverHandle {
 				): AsyncIterable<SessionResponse> {
 					let responses = new AsyncQueue<SessionResponse>()
 					let signal = opts?.signal
-					if (signal?.aborted) responses.close()
-					else signal?.addEventListener('abort', () => responses.close(), { once: true })
+
+					if (signal?.aborted) {
+						responses.close()
+					} else {
+						signal?.addEventListener('abort', () => responses.close(), { once: true })
+					}
+
 					streams.push({
 						respond(response) {
-							if (!responses.isClosed) responses.push(response)
+							if (!responses.isClosed) {
+								responses.push(response)
+							}
 						},
 						disconnect(error) {
-							if (error) responses.fail(error)
-							else responses.close()
+							if (error) {
+								responses.fail(error)
+							} else {
+								responses.close()
+							}
 						},
 					})
+
 					return responses
 				},
 			}
 		},
 	} as unknown as Driver
+
 	return {
 		driver,
 		async waitForNextStream() {
 			let next = await streams.take()
-			if (next.done) throw new Error('Stream queue closed')
+
+			if (next.done) {
+				throw new Error('Stream queue closed')
+			}
+
 			return next.value
 		},
 	}

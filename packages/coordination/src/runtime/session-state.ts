@@ -175,14 +175,18 @@ export let sessionTransition = function sessionTransition(
 		}
 
 		let effects: SessionEffect[] = []
+
 		if (state === 'connecting') {
 			effects.push({ type: 'session.effect.timer.clear_start_timeout' })
 		}
+
 		effects.push({ type: 'session.effect.timer.schedule_retry_backoff' })
+
 		if (!ctx.recoveryScheduled) {
 			ctx.recoveryScheduled = true
 			effects.push({ type: 'session.effect.timer.schedule_recovery_window' })
 		}
+
 		return { state: 'reconnecting', effects }
 	}
 
@@ -614,7 +618,10 @@ export let transportTransition = function transportTransition(
 		(event.type === 'transport.stop' || event.type === 'transport.close')
 	) {
 		// Without a ready stream there is no peer to acknowledge sessionStop.
-		if (event.type === 'transport.stop') runtime.emit({ type: 'transport.stream.disconnected' })
+		if (event.type === 'transport.stop') {
+			runtime.emit({ type: 'transport.stream.disconnected' })
+		}
+
 		return {
 			state: 'closed',
 			effects: [{ type: 'transport.effect.finalize', reason: new SessionClosedError() }],

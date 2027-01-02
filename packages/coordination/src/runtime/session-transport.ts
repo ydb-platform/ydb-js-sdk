@@ -308,6 +308,7 @@ export class SessionTransport implements Disposable {
 				// oxlint-disable-next-line no-await-in-loop
 				await abortable(combined.signal, this.#readyDeferred.promise)
 				combined.signal.throwIfAborted()
+
 				return
 			} catch {
 				// A terminal disconnect can abort the wait after the reconnect marker rejects it.
@@ -360,7 +361,10 @@ export class SessionTransport implements Disposable {
 		})
 
 		let grpcStream = this.#client!.session(input, this.retry.options(ac.signal))
-		if (ac.signal.aborted) return
+
+		if (ac.signal.aborted) {
+			return
+		}
 
 		dbg.log(
 			'connecting to %s (sessionId=%s, recoveryWindow=%dms)',

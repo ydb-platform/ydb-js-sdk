@@ -127,7 +127,10 @@ let mapTransportOutput = function mapTransportOutput(output: TransportOutput): W
 }
 
 let finalize = function finalize(ctx: FullCtx, reason: unknown): void {
-	for (let key of ctx.timers.keys()) clearTimer(ctx.timers, key)
+	for (let key of ctx.timers.keys()) {
+		clearTimer(ctx.timers, key)
+	}
+
 	releaseState(ctx)
 	ctx.transport.destroy(reason)
 }
@@ -217,14 +220,17 @@ export function createWriterRuntime(
 		// putting side effects in the transition itself.
 		transition: (fullCtx, event, runtime) => {
 			let result = writerTransition(fullCtx, event, runtime)
+
 			if (evdbg.enabled) {
 				evdbg.log('%s: %s → %s', event.type, runtime.state, result?.state ?? runtime.state)
 			}
+
 			return result
 		},
 		effects: {
 			'writer.effect.transport.connect': (fullCtx, effect, runtime) => {
 				dbg.log('connect (getLastSeqNo=%s)', effect.getLastSeqNo)
+
 				fullCtx.transport.connect(effect.getLastSeqNo, () => {
 					policy?.beforeConnect?.()
 					runtime.dispatch({ type: 'writer.stream.opening' })
@@ -265,8 +271,10 @@ export function createWriterRuntime(
 					scheduleReconnect(fullCtx, effect, () =>
 						runtime.dispatch({ type: 'writer.timer.retry_backoff' })
 					)
+
 					return
 				}
+
 				let delay = delayFor(fullCtx, effect.which)
 				clearTimer(fullCtx.timers, which)
 

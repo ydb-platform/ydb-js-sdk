@@ -31,6 +31,7 @@ let BACKOFF_MAX_MS = 30_000
 // Equal-jitter exponential backoff: half fixed, half random in [d/2, d].
 let backoffDelay = function backoffDelay(attempts: number): number {
 	let capped = Math.min(BACKOFF_BASE_MS * 2 ** attempts, BACKOFF_MAX_MS)
+
 	return Math.round(capped / 2 + Math.random() * (capped / 2))
 }
 
@@ -40,6 +41,7 @@ export type TopicTimers = Map<string, ReturnType<typeof setTimeout> | RetryTimer
 
 export function clearTimer(timers: TopicTimers, key: string): void {
 	let timer = timers.get(key)
+
 	if (!timer) {
 		return
 	}
@@ -60,16 +62,19 @@ export function scheduleReconnect(
 ): void {
 	let current = ctx.timers.get(backoff.which)
 	let pending = current instanceof RetryTimer ? current.retryAt : undefined
+
 	// A custom policy replaces the watchdog grace period once the actual failure arrives.
 	// Otherwise keep the original jitter draw.
 	let policyAt = backoff.policyAt ?? pending ?? performance.now() + backoffDelay(ctx.attempts)
 	let server = ctx.transport.retry
 	let retryAt = Math.max(policyAt, server.retryAt ?? 0)
+
 	if (retryAt === pending) {
 		return
 	}
 
 	clearTimer(ctx.timers, backoff.which)
+
 	let retry = new RetryTimer(
 		retryAt,
 		() => {
@@ -78,5 +83,6 @@ export function scheduleReconnect(
 		},
 		{ ref: false, server }
 	)
+
 	ctx.timers.set(backoff.which, retry)
 }

@@ -47,8 +47,10 @@ export class RetryTimer implements Disposable {
 		let check = () => {
 			// A trailer can arrive after this timeout was armed.
 			let remaining = Math.max(retryAt, server?.retryAt ?? 0) - performance.now()
+
 			if (remaining > 0) {
 				this.#handle = schedule(remaining)
+
 				return
 			}
 
