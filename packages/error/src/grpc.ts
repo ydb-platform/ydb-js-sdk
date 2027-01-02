@@ -25,8 +25,8 @@ export function isServiceError(error: unknown): error is ServiceError {
 }
 
 // YDB reports these reasons for transient resource exhaustion (ydb-platform/ydb#64025).
-let KIKIMR_TEMPORARILY_UNAVAILABLE = 2005
-let KIKIMR_OVERLOADED = 2006
+let YDB_TEMPORARILY_UNAVAILABLE = 2005
+let YDB_OVERLOADED = 2006
 
 export function transientIssueCode(error: ServiceError): number | undefined {
 	if (!error.unpackDetails) {
@@ -35,7 +35,7 @@ export function transientIssueCode(error: ServiceError): number | undefined {
 
 	for (let issue of error.unpackDetails(IssueMessageSchema)) {
 		let code = issue.issueCode
-		if (code === KIKIMR_TEMPORARILY_UNAVAILABLE || code === KIKIMR_OVERLOADED) {
+		if (code === YDB_TEMPORARILY_UNAVAILABLE || code === YDB_OVERLOADED) {
 			return code
 		}
 	}

@@ -128,6 +128,8 @@ Use `error.unpackDetails(schema)` to iterate over the matching protobuf messages
 
 ## Development
 
+Run `npm run generate --workspace=@ydbjs/grpc` from the repository root to regenerate `google.rpc.Status` and `google.rpc.RetryInfo` from the revision pinned in `buf.gen.yaml`.
+
 From the repository root, build the independent Go peer once and run the transport tests from TypeScript:
 
 ```sh
