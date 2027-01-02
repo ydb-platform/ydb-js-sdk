@@ -24,6 +24,13 @@ test('ClientError with RESOURCE_EXHAUSTED is retryable', () => {
 })
 
 test.for([
+	'request message exceeds 1 bytes',
+	'response message exceeds 1 bytes',
+	'grpc: received message larger than max (200 vs. 100)',
+	'grpc: trying to send message larger than max (200 vs. 100)',
+	'trying to send message larger than max (200 vs. 100)',
+	'grpc: message after decompression larger than max (200 vs. 100)',
+	'grpc: received message after decompression larger than max 100',
 	'Attempted to send message with a size larger than 1024',
 	'Received message that decompresses to a size larger than 1024',
 	'Received message larger than max (1200 vs 1024)',

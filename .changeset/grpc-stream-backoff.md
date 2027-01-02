@@ -1,4 +1,5 @@
 ---
+'@ydbjs/retry': patch
 '@ydbjs/topic': patch
 '@ydbjs/coordination': patch
 ---
