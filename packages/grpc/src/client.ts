@@ -70,9 +70,14 @@ function statusFromHeaders(
 	} catch {
 		// Preserve malformed escapes instead of hiding the server's status.
 	}
+
 	let code = Number(value)
 	let metadata = responseMetadata(headers, rawHeaders)
-	if (code !== Status.OK) return new RpcError(code, details, metadata)
+
+	if (code !== Status.OK) {
+		return new RpcError(code, details, metadata)
+	}
+
 	return { code, details, metadata }
 }
 
@@ -543,17 +548,21 @@ export class Client implements Transport, Disposable {
 				fail(error)
 			}
 		}
+
 		let acceptServerStatus = (status: RpcStatus | undefined) => {
 			if (status) {
 				serverStatus = status
 				requestController.abort()
 				stopDeadline()
+
 				// Buffered responses remain cancellable after the session releases this RPC.
 				this.#releaseSessionCall(session, failBeforeServerStatus)
+
 				options.onTrailer?.(status.metadata)
 				notifyStatus(status)
 			}
 		}
+
 		this.#responseConsumers.add(fail)
 		options.signal?.addEventListener('abort', onAbort, { once: true })
 		try {
@@ -600,17 +609,23 @@ export class Client implements Transport, Disposable {
 				if (responseSettled) {
 					return
 				}
+
 				try {
 					// A trailers-only response starts the retry delay before observers run.
 					let status = statusFromHeaders(headers, rawHeaders)
+
 					options.onHeader?.(responseMetadata(headers, rawHeaders))
+
 					if (responseSettled) {
 						return
 					}
+
 					acceptServerStatus(status)
+
 					if (responseSettled) {
 						return
 					}
+
 					if (headers[':status'] !== 200 && !serverStatus) {
 						throw httpError(Number(headers[':status']))
 					}
@@ -733,14 +748,21 @@ export class Client implements Transport, Disposable {
 					response = undefined
 				}
 			}
+
 			responseController.signal.throwIfAborted()
+
 			if (!serverStatus) {
 				throw new ProtocolError(Status.UNKNOWN, 'RPC ended without grpc-status')
 			}
-			if (serverStatus instanceof RpcError) throw serverStatus
+
+			if (serverStatus instanceof RpcError) {
+				throw serverStatus
+			}
+
 			if (!method.responseStream && receivedMessages !== 1) {
 				throw new ProtocolError(Status.INTERNAL, 'Received no response for a unary RPC')
 			}
+
 			responseSettled = true
 			notifyStatus(serverStatus)
 		} catch (error) {

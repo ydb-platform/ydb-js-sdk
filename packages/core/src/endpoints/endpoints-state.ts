@@ -287,13 +287,20 @@ function updateHealth(
 	effects: EndpointsEffect[] = []
 ): Result {
 	rebuild(ctx, runtime)
+
 	let active = 0
 	let pessimized = 0
+
 	for (let entry of ctx.byNodeId.values()) {
-		if (entry.subState === 'active') active++
-		else if (entry.subState === 'pessimized') pessimized++
+		if (entry.subState === 'active') {
+			active++
+		} else if (entry.subState === 'pessimized') {
+			pessimized++
+		}
 	}
+
 	let total = active + pessimized
+
 	if (total > 0 && pessimized / total < ctx.config.degradedThreshold) {
 		return { state: 'ready', effects }
 	}
@@ -308,6 +315,7 @@ function updateHealth(
 			effects.push(startRound(ctx))
 		}
 	}
+
 	return { state: 'degraded', effects }
 }
 
@@ -351,6 +359,7 @@ export type RoundDiff = {
 function startRound(ctx: EndpointsCtx): EndpointsEffect {
 	ctx.retryAt = undefined
 	ctx.roundInFlight = { shutdown: new Set(), lostLastNode: false }
+
 	return { type: 'endpoints.effect.run_discovery_round' }
 }
 
@@ -660,13 +669,19 @@ export let endpointsTransition = function endpointsTransition(
 		state !== 'idle'
 	) {
 		let endpoints = roundEndpoints(ctx, event.endpoints)
-		if (endpoints.length === 0) return rejectEmptyRound(ctx, runtime)
+
+		if (endpoints.length === 0) {
+			return rejectEmptyRound(ctx, runtime)
+		}
+
 		let effects = applyRound(ctx, endpoints, event.selfLocation, event.pileStates, runtime)
 		effects.push({ type: 'endpoints.effect.timer.schedule', which: 'discovery_interval' })
+
 		if (state === 'discovering') {
 			effects.push({ type: 'endpoints.effect.timer.schedule', which: 'idle_sweep' })
 			runtime.emit({ type: 'endpoints.ready' })
 		}
+
 		return { state: 'ready', effects }
 	}
 
@@ -676,8 +691,10 @@ export let endpointsTransition = function endpointsTransition(
 		state !== 'idle'
 	) {
 		let lostLastNode = ctx.roundInFlight?.lostLastNode
+
 		ctx.attempts += 1
 		ctx.roundInFlight = undefined
+
 		runtime.emit({
 			type: 'endpoints.discovery_failed',
 			error: event.error,
@@ -697,6 +714,7 @@ export let endpointsTransition = function endpointsTransition(
 		}
 
 		ctx.retryAt = event.retryAt
+
 		return {
 			effects: [{ type: 'endpoints.effect.timer.schedule', which: 'discovery_backoff' }],
 		}
@@ -732,12 +750,17 @@ export let endpointsTransition = function endpointsTransition(
 				case 'endpoints.discovery.force':
 				case 'endpoints.timer.discovery_interval':
 				case 'endpoints.timer.discovery_backoff':
-					if (ctx.roundInFlight) return ignored()
+					if (ctx.roundInFlight) {
+						return ignored()
+					}
+
 					if (
 						ctx.retryAt !== undefined &&
 						event.type !== 'endpoints.timer.discovery_backoff'
-					)
+					) {
 						return ignored()
+					}
+
 					return {
 						effects: [
 							{ type: 'endpoints.effect.timer.clear', which: 'discovery_backoff' },

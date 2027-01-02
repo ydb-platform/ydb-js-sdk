@@ -690,11 +690,15 @@ test.for(['first', 'last'])(
 		)
 		let malformed = { ...valid, value: Uint8Array.of(10, 1) }
 		let details = position === 'first' ? [malformed, valid] : [valid, malformed]
+
 		let code = Status.RESOURCE_EXHAUSTED
 		let status = toBinary(StatusSchema, create(StatusSchema, { code, details }))
+
 		using clock = vi.spyOn(performance, 'now').mockReturnValue(100)
 		void clock
+
 		let error = new RpcError(code, 'busy', { 'grpc-status-details-bin': status })
+
 		expect(error.retryAt).toBe(1100)
 		expect([...error.unpackDetails(RetryInfoSchema)]).toHaveLength(1)
 	}
@@ -704,6 +708,7 @@ test('a standard retry delay starts at status receipt while responses are buffer
 	let hint = anyPack(RetryInfoSchema, create(RetryInfoSchema, { retryDelay: { seconds: 1n } }))
 	let code = Status.RESOURCE_EXHAUSTED
 	let status = toBinary(StatusSchema, create(StatusSchema, { code, details: [hint] }))
+
 	await using peer = await rawServer((stream) => {
 		stream.resume()
 		reply(
@@ -720,13 +725,17 @@ test('a standard retry delay starts at status receipt while responses are buffer
 	let trailers = Promise.withResolvers<Metadata>()
 	using client = new Client(peer.authority)
 	using clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+
 	let responses = client.call(service.serverStream, '', {
 		signal: tc.signal,
 		onTrailer: trailers.resolve,
 	})
+
 	expect((await responses.next()).value).toBe('first')
+
 	await trailers.promise
 	clock.mockReturnValue(900)
+
 	expect((await responses.next()).value).toBe('second')
 	await expect(responses.next()).rejects.toMatchObject({
 		code,

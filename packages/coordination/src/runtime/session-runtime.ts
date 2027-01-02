@@ -60,8 +60,11 @@ type FullCtx = SessionCtx & SessionEnv
 let clearTimer = function clearTimer(
 	timer: ReturnType<typeof setTimeout> | RetryTimer | null
 ): null {
-	if (timer instanceof RetryTimer) timer[Symbol.dispose]()
-	else if (timer) clearTimeout(timer)
+	if (timer instanceof RetryTimer) {
+		timer[Symbol.dispose]()
+	} else if (timer) {
+		clearTimeout(timer)
+	}
 
 	return null
 }
@@ -79,12 +82,17 @@ let mapTransportOutput = function mapTransportOutput(output: TransportOutput): S
 			return { type: 'session.transport.started', sessionId: output.sessionId }
 		case 'transport.stream.disconnected': {
 			let error = output.reason
+
 			if (isServiceError(error) && error.code === Status.RESOURCE_EXHAUSTED) {
-				if (!isRetryableStreamError(error))
+				if (!isRetryableStreamError(error)) {
 					return { type: 'session.destroy', reason: error }
-				if (error.retryAt !== undefined)
+				}
+
+				if (error.retryAt !== undefined) {
 					return { type: 'session.transport.disconnected', retryAt: error.retryAt }
+				}
 			}
+
 			return { type: 'session.transport.disconnected' }
 		}
 		case 'transport.stream.stopped':
@@ -120,6 +128,7 @@ export function createRuntime(
 	outerSignal?: AbortSignal
 ): SessionRuntime {
 	let retryBackoff = options.retryBackoff ?? 30
+
 	if (!RetryTimer.supportsDelay(retryBackoff)) {
 		throw new RangeError('retryBackoff must be a finite delay within the Node.js timer limit')
 	}
@@ -131,6 +140,7 @@ export function createRuntime(
 	let description = options.description ?? ''
 	let startTimeout = options.startTimeout ?? 3_000
 	let recoveryWindow = options.recoveryWindow ?? 30_000
+
 	let reopenAt = 0
 	let finalStatus: 'closed' | 'expired' | undefined
 
@@ -224,13 +234,19 @@ export function createRuntime(
 				let now = performance.now()
 				let pending = ctx.timerRetryBackoff?.retryAt
 				let retryAt = Math.max(pending ?? now + ctx.retryBackoff, effect.retryAt ?? 0)
+
 				reopenAt = effect.retryAt === undefined ? 0 : retryAt
-				if (pending === retryAt) return
+
+				if (pending === retryAt) {
+					return
+				}
 
 				dbg.log('disconnected from %s, retrying in %dms', ctx.path, retryAt - now)
+
 				ctx.timerRetryBackoff?.[Symbol.dispose]()
 				ctx.timerRetryBackoff = new RetryTimer(retryAt, () => {
 					ctx.timerRetryBackoff = null
+
 					runtime.dispatch({ type: 'session.timer.retry_backoff_elapsed' })
 				})
 			},
@@ -241,8 +257,10 @@ export function createRuntime(
 					ctx.recoveryWindow,
 					ctx.path
 				)
+
 				ctx.timerRecoveryWindow = setTimeout(() => {
 					ctx.timerRecoveryWindow = null
+
 					runtime.dispatch({
 						type: 'session.timer.recovery_window_expired',
 						retryAt: reopenAt,

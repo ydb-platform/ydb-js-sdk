@@ -171,18 +171,27 @@ export let sessionTransition = function sessionTransition(
 		(isSessionLiveState(state) && event.type === 'session.transport.disconnected')
 	) {
 		let retryAt = event.type === 'session.transport.disconnected' ? event.retryAt : undefined
-		if (state === 'reconnecting' && retryAt === undefined) return
+
+		if (state === 'reconnecting' && retryAt === undefined) {
+			return
+		}
+
 		let effects: SessionEffect[] = []
-		if (state === 'connecting')
+
+		if (state === 'connecting') {
 			effects.push({ type: 'session.effect.timer.clear_start_timeout' })
+		}
+
 		effects.push({
 			type: 'session.effect.timer.schedule_retry_backoff',
 			...(retryAt !== undefined && { retryAt }),
 		})
+
 		if (!ctx.recoveryScheduled) {
 			ctx.recoveryScheduled = true
 			effects.push({ type: 'session.effect.timer.schedule_recovery_window' })
 		}
+
 		return { state: 'reconnecting', effects }
 	}
 

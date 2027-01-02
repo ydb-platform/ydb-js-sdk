@@ -7,6 +7,7 @@ import { StatusSchema } from './gen/google/rpc/status_pb.js'
 export function readStatusDetails(code: number, bytes: Uint8Array): Any[] {
 	try {
 		let status = fromBinary(StatusSchema, bytes)
+
 		if (status.code === code) {
 			return status.details
 		}
@@ -29,6 +30,7 @@ export function longestRetryDelay(hints: Iterable<RetryInfo>): number | undefine
 		}
 
 		let { seconds, nanos } = retryDelay
+
 		if (seconds < 0n || seconds > MAX_DURATION_SECONDS || nanos < 0 || nanos >= 1_000_000_000) {
 			continue
 		}

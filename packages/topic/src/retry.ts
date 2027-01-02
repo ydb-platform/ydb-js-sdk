@@ -30,6 +30,7 @@ let BACKOFF_MAX_MS = 30_000
 // Equal-jitter exponential backoff: half fixed, half random in [d/2, d].
 let backoffDelay = function backoffDelay(attempts: number): number {
 	let capped = Math.min(BACKOFF_BASE_MS * 2 ** attempts, BACKOFF_MAX_MS)
+
 	return Math.round(capped / 2 + Math.random() * (capped / 2))
 }
 
@@ -45,9 +46,17 @@ export type TopicTimers = Map<string, ReturnType<typeof setTimeout> | RetryTimer
 
 export function clearTimer(timers: TopicTimers, key: string): void {
 	let timer = timers.get(key)
-	if (!timer) return
-	if (timer instanceof RetryTimer) timer[Symbol.dispose]()
-	else clearTimeout(timer)
+
+	if (!timer) {
+		return
+	}
+
+	if (timer instanceof RetryTimer) {
+		timer[Symbol.dispose]()
+	} else {
+		clearTimeout(timer)
+	}
+
 	timers.delete(key)
 }
 
@@ -58,21 +67,28 @@ export function scheduleReconnect(
 ): void {
 	let current = ctx.timers.get(backoff.which)
 	let pending = current instanceof RetryTimer ? current.retryAt : undefined
+
 	// A late rejection must not redraw jitter or shorten the watchdog's backoff.
 	let retryAt = Math.max(
 		pending ?? performance.now() + backoffDelay(ctx.attempts),
 		backoff.retryAt ?? 0
 	)
-	if (pending === retryAt) return
+
+	if (pending === retryAt) {
+		return
+	}
 
 	clearTimer(ctx.timers, backoff.which)
+
 	let retry = new RetryTimer(
 		retryAt,
 		() => {
 			ctx.timers.delete(backoff.which)
+
 			reconnect()
 		},
 		{ ref: false }
 	)
+
 	ctx.timers.set(backoff.which, retry)
 }

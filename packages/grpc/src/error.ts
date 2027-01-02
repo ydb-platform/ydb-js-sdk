@@ -42,6 +42,7 @@ export class RpcError extends Error implements RpcStatus {
 		this.metadata = metadata
 
 		let bytes = metadata['grpc-status-details-bin']
+
 		if (!(bytes instanceof Uint8Array)) {
 			return
 		}
@@ -50,6 +51,7 @@ export class RpcError extends Error implements RpcStatus {
 		this.#messages = readStatusDetails(code, bytes)
 
 		let retryDelayMs = longestRetryDelay(this.unpackDetails(RetryInfoSchema))
+
 		if (retryDelayMs !== undefined) {
 			this.retryAt = receivedAt + retryDelayMs
 		}
@@ -58,6 +60,7 @@ export class RpcError extends Error implements RpcStatus {
 	*unpackDetails<T extends DescMessage>(schema: T): IterableIterator<MessageShape<T>> {
 		for (let detail of this.#messages ?? []) {
 			let message
+
 			try {
 				message = anyUnpack(detail, schema)
 			} catch {

@@ -118,16 +118,23 @@ test('discovery respects the server retry delay during bootstrap and background 
 	using server = new Server()
 	let requests: number[] = []
 	let refreshed = Promise.withResolvers<void>()
+
 	server.add(DiscoveryServiceDefinition, {
 		async listEndpoints(_, context) {
 			requests.push(performance.now())
+
 			if (requests.length === 1 || requests.length === 3) {
 				context.setTrailer({
 					'grpc-status-details-bin': statusDetails(2006, 0n, 400_000_000),
 				})
+
 				throw new RpcError(Status.RESOURCE_EXHAUSTED, 'busy')
 			}
-			if (requests.length === 4) refreshed.resolve()
+
+			if (requests.length === 4) {
+				refreshed.resolve()
+			}
+
 			return create(ListEndpointsResponseSchema, {
 				operation: {
 					ready: true,
@@ -142,13 +149,16 @@ test('discovery respects the server retry delay during bootstrap and background 
 			})
 		},
 	})
+
 	let port = await server.listen('127.0.0.1:0')
 	using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 		'ydb.sdk.discovery_interval_ms': 200,
 		'ydb.sdk.discovery_timeout_ms': 150,
 	})
+
 	await driver.ready(tc.signal)
 	await abortable(tc.signal, refreshed.promise)
+
 	expect(requests[1]! - requests[0]!).toBeGreaterThanOrEqual(400)
 	expect(requests[3]! - requests[2]!).toBeGreaterThanOrEqual(400)
 })

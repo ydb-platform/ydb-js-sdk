@@ -32,6 +32,7 @@ test.for(['request', 'response'] as const)('does not retry a local %s size limit
 test('retries transport overload but stops on local protocol failures', () => {
 	let reset = new TransportError(Status.RESOURCE_EXHAUSTED, 'HTTP/2 reset')
 	let malformed = new ProtocolError(Status.INTERNAL, 'Malformed grpc-status')
+
 	expect(isRetryableTopicError(reset)).toBe(true)
 	expect(isRetryableTopicError(malformed)).toBe(false)
 })

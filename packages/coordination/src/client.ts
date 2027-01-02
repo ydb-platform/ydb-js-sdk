@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+
 import { linkSignals } from '@ydbjs/abortable'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
@@ -114,15 +115,28 @@ let shouldOpenNextSession = async function shouldOpenNextSession(
 	externalSignal?: AbortSignal
 ): Promise<boolean> {
 	using combined = linkSignals(session.signal, externalSignal)
-	if (!combined.signal.aborted) await once(combined.signal, 'abort')
-	if (externalSignal?.aborted || session.status !== 'expired') return false
+
+	if (!combined.signal.aborted) {
+		await once(combined.signal, 'abort')
+	}
+
+	if (externalSignal?.aborted || session.status !== 'expired') {
+		return false
+	}
 
 	let reason = session.signal.reason
-	if (!(reason instanceof RecoveryWindowExpiredError)) return true
+
+	if (!(reason instanceof RecoveryWindowExpiredError)) {
+		return true
+	}
+
 	try {
 		await RetryTimer.waitUntil(reason.retryAt, externalSignal)
 	} catch (error) {
-		if (!externalSignal?.aborted) throw error
+		if (!externalSignal?.aborted) {
+			throw error
+		}
 	}
+
 	return !externalSignal?.aborted
 }

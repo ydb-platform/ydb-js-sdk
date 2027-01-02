@@ -286,6 +286,7 @@ export class SessionTransport implements Disposable {
 				// oxlint-disable-next-line no-await-in-loop
 				await abortable(combined.signal, this.#readyDeferred.promise)
 				combined.signal.throwIfAborted()
+
 				return
 			} catch {
 				// A terminal disconnect can abort the wait after the reconnect marker rejects it.

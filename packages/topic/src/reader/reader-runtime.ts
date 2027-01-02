@@ -112,7 +112,10 @@ let timerKey = function timerKey(ref: TimerRef): string {
 }
 
 let finalize = function finalize(ctx: FullCtx, reason: unknown): void {
-	for (let key of ctx.timers.keys()) clearTimer(ctx.timers, key)
+	for (let key of ctx.timers.keys()) {
+		clearTimer(ctx.timers, key)
+	}
+
 	releaseState(ctx)
 	delete ctx.onPartitionSessionStart
 	delete ctx.onPartitionSessionStop
@@ -411,16 +414,20 @@ export function createReaderRuntime(driver: Driver, options: TopicReaderOptions)
 
 			'reader.effect.timer.schedule': (fullCtx, effect, runtime) => {
 				let key = timerKey(effect)
+
 				// The recovery window is armed once per reconnect saga.
 				if (effect.which === 'recovery_window' && fullCtx.timers.has(key)) {
 					return
 				}
+
 				if (effect.which === 'retry_backoff') {
 					scheduleReconnect(fullCtx, effect, () =>
 						runtime.dispatch({ type: 'reader.timer.retry_backoff' })
 					)
+
 					return
 				}
+
 				clearTimer(fullCtx.timers, key)
 
 				let repeating = effect.which === 'update_token'

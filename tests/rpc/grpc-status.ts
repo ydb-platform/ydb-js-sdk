@@ -9,6 +9,7 @@ export function statusDetails(code: number, seconds = 1n, nanos = 0): Uint8Array
 		RetryInfoSchema,
 		create(RetryInfoSchema, { retryDelay: { seconds, nanos } })
 	)
+
 	return toBinary(
 		RpcStatusSchema,
 		create(RpcStatusSchema, {
@@ -24,5 +25,6 @@ export function overloadedError(delayMs: number) {
 		BigInt(Math.floor(delayMs / 1000)),
 		(delayMs % 1000) * 1_000_000
 	)
+
 	return new RpcError(Status.RESOURCE_EXHAUSTED, 'busy', { 'grpc-status-details-bin': bytes })
 }

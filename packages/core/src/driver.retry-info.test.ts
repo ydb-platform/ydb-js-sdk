@@ -41,28 +41,40 @@ test.for([
 	'preserves the RPC error and reports retry information for $name',
 	async ({ bytes, code, status = Status.RESOURCE_EXHAUSTED, delay }, tc) => {
 		using server = new Server()
+
 		server.add(DiscoveryServiceDefinition, {
 			async whoAmI(_request, context) {
-				if (bytes) context.setTrailer({ 'grpc-status-details-bin': bytes })
+				if (bytes) {
+					context.setTrailer({ 'grpc-status-details-bin': bytes })
+				}
+
 				throw new RpcError(status, 'busy')
 			},
 		})
+
 		let port = await server.listen()
 		using driver = new Driver(`grpc://127.0.0.1:${port}/local`, {
 			'ydb.sdk.enable_discovery': false,
 		})
 		let client = driver.createClient(DiscoveryServiceDefinition)
+
 		// A trailers-only response carries the status before either observer runs.
 		using clock = vi.spyOn(performance, 'now').mockReturnValue(100)
 		let onHeader = () => clock.mockReturnValue(500)
 		let onTrailer = vi.fn(() => {
 			clock.mockReturnValue(900)
 		})
+
 		let error = await client
 			.whoAmI({}, { onHeader, onTrailer, signal: tc.signal })
 			.catch((cause: unknown) => cause)
+
 		expect(error).toBeInstanceOf(RpcError)
-		if (!isServiceError(error)) throw error
+
+		if (!isServiceError(error)) {
+			throw error
+		}
+
 		expect(error).toMatchObject({ code: status, details: 'busy' })
 		expect(error.metadata['grpc-status-details-bin']).toEqual(
 			bytes ? Buffer.from(bytes) : undefined

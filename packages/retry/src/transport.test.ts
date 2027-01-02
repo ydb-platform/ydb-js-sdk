@@ -63,19 +63,25 @@ test.for(['request', 'response'] as const)(
 			direction === 'request' ? { maxReceiveBytes: 1 } : { maxSendBytes: 1 }
 		)
 		let executions = 0
+
 		server.add(service, {
 			unary() {
 				executions++
+
 				return 'response'
 			},
 		})
+
 		let port = await server.listen()
 		using client = new Client('http://127.0.0.1:' + port)
 		let attempts = 0
+
 		let result = retry({ signal: tc.signal, budget: 3, strategy: 0 }, (signal) => {
 			attempts++
+
 			return collect(client.call(service.unary, 'request', { signal }))
 		})
+
 		await expect(result).rejects.toMatchObject({
 			code: Status.RESOURCE_EXHAUSTED,
 			details: direction + ' message exceeds 1 bytes',

@@ -127,7 +127,10 @@ let mapTransportOutput = function mapTransportOutput(output: TransportOutput): W
 }
 
 let finalize = function finalize(ctx: FullCtx, reason: unknown): void {
-	for (let key of ctx.timers.keys()) clearTimer(ctx.timers, key)
+	for (let key of ctx.timers.keys()) {
+		clearTimer(ctx.timers, key)
+	}
+
 	releaseState(ctx)
 	ctx.transport.destroy(reason)
 }
@@ -226,6 +229,7 @@ export function createWriterRuntime(driver: Driver, options: TopicWriterOptions)
 
 			'writer.effect.timer.schedule': (fullCtx, effect, runtime) => {
 				let which = effect.which
+
 				// The recovery window is armed once per reconnect saga.
 				if (which === 'recovery_window' && fullCtx.timers.has('recovery_window')) {
 					return
@@ -235,8 +239,10 @@ export function createWriterRuntime(driver: Driver, options: TopicWriterOptions)
 					scheduleReconnect(fullCtx, effect, () =>
 						runtime.dispatch({ type: 'writer.timer.retry_backoff' })
 					)
+
 					return
 				}
+
 				clearTimer(fullCtx.timers, which)
 
 				let repeating = which === 'update_token' || which === 'flush_tick'

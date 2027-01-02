@@ -520,18 +520,24 @@ test('a rejected discovery response keeps its snapshot until the next regular re
 	tc.onTestFinished(() => {
 		vi.useRealTimers()
 	})
+
 	let discovery = makeFakeDiscovery()
 	discovery.push(discoveryResult([endpoint(1)]))
 	discovery.fail(new MessageSizeError('response', 1))
 	discovery.push(discoveryResult([endpoint(2)]))
+
 	using h = makeEndpointPool({ discovery, discoveryIntervalMs: 1000 })
 	await h.pool.ready(tc.signal)
+
 	h.pool.forceRediscovery()
 	await settle()
 	await vi.advanceTimersByTimeAsync(999)
+
 	expect(discovery.callCount()).toBe(2)
 	expect(h.pool.acquire().endpoint.nodeId).toBe(1n)
+
 	await vi.advanceTimersByTimeAsync(1)
+
 	expect(discovery.callCount()).toBe(3)
 	expect(h.pool.acquire().endpoint.nodeId).toBe(2n)
 })
@@ -543,8 +549,10 @@ test.for(['ready', 'degraded'])(
 		tc.onTestFinished(() => {
 			vi.useRealTimers()
 		})
+
 		using h = setup([endpoint(1)], { discoveryIntervalMs: 60_000 })
 		await h.pool.ready(tc.signal)
+
 		h.discovery.fail(new MessageSizeError('response', 1))
 		h.discovery.push(discoveryResult([endpoint(2)]))
 
@@ -553,13 +561,16 @@ test.for(['ready', 'degraded'])(
 		} else {
 			h.pool.forceRediscovery()
 		}
+
 		await settle()
 		await vi.advanceTimersByTimeAsync(100)
+
 		expect(h.discovery.callCount()).toBe(2)
 
 		h.pool.reportNodeShutdown(1n)
 		await settle()
 		await vi.advanceTimersByTimeAsync(100)
+
 		expect(h.pool.acquire().endpoint.nodeId).toBe(2n)
 	}
 )
@@ -571,23 +582,31 @@ test.for([false, true])(
 		tc.onTestFinished(() => {
 			vi.useRealTimers()
 		})
+
 		using h = setup([endpoint(1)], { discoveryIntervalMs: 60_000 })
 		await h.pool.ready(tc.signal)
+
 		h.discovery.fail(new MessageSizeError('response', 1))
+
 		if (rejectedAgain) {
 			h.discovery.fail(new MessageSizeError('response', 1))
 		}
+
 		h.discovery.push(discoveryResult([endpoint(2)]))
 
 		h.pool.forceRediscovery()
 		h.pool.reportNodeShutdown(1n)
 		await settle()
+
 		expect(h.discovery.callCount()).toBe(2)
 
 		await vi.advanceTimersByTimeAsync(100)
+
 		expect(h.discovery.callCount()).toBe(3)
+
 		h.pool.reportNodeShutdown(1n)
 		await vi.advanceTimersByTimeAsync(1000)
+
 		expect(h.discovery.callCount()).toBe(3)
 		expect(h.pool.snapshot.prefer.map((ep) => ep.nodeId)).toEqual(rejectedAgain ? [] : [2n])
 	}
@@ -598,28 +617,39 @@ test('a forced refresh cannot bypass or restart a pending discovery retry', asyn
 	tc.onTestFinished(() => {
 		vi.useRealTimers()
 	})
+
 	let discovery = makeFakeDiscovery()
 	discovery.push(discoveryResult([endpoint(1)]))
 	discovery.fail(overloadedError(1000))
 	discovery.push(discoveryResult([endpoint(2)]))
 	discovery.hang()
+
 	using h = makeEndpointPool({ discovery, discoveryIntervalMs: 100 })
 	await h.pool.ready(tc.signal)
+
 	h.pool.forceRediscovery()
 	await settle()
+
 	await vi.advanceTimersByTimeAsync(999)
 	h.pool.forceRediscovery()
 	await settle()
+
 	expect(h.pool.acquire().endpoint.nodeId).toBe(1n)
 	expect(discovery.callCount()).toBe(2)
+
 	await vi.advanceTimersByTimeAsync(1)
+
 	expect(discovery.callCount()).toBe(3)
 	expect(h.pool.acquire().endpoint.nodeId).toBe(2n)
+
 	h.pool.forceRediscovery()
 	await settle()
+
 	expect(discovery.callCount()).toBe(4)
+
 	h.pool.close()
 	await settle()
+
 	expect(discovery.lastSignal()?.aborted).toBe(true)
 	expect(vi.getTimerCount()).toBe(0)
 })
@@ -629,18 +659,24 @@ test('cancelling one ready waiter leaves the shared delay until pool close', asy
 	tc.onTestFinished(() => {
 		vi.useRealTimers()
 	})
+
 	let discovery = makeFakeDiscovery()
 	discovery.fail(overloadedError(1000))
+
 	using h = makeEndpointPool({ discovery })
 	let caller = new AbortController()
 	let first = h.pool.ready(caller.signal)
 	let second = h.pool.ready(tc.signal)
+
 	await vi.advanceTimersByTimeAsync(500)
 	caller.abort()
+
 	await expect(first).rejects.toBe(caller.signal.reason)
 	expect(discovery.callCount()).toBe(1)
 	expect(vi.getTimerCount()).toBe(1)
+
 	h.pool.close()
+
 	await expect(second).rejects.toThrow(/closed/i)
 	expect(vi.getTimerCount()).toBe(0)
 })

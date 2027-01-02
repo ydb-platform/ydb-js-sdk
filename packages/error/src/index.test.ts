@@ -11,6 +11,7 @@ test('recognizes errors from transports without typed details', () => {
 		details: 'busy',
 		metadata: {},
 	})
+
 	if (!isServiceError(error)) {
 		throw error
 	}

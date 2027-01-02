@@ -606,8 +606,13 @@ let toReconnecting = function toReconnecting(
 	if (error !== undefined) {
 		ctx.lastError = error
 	}
+
 	let retry: WriterEffect = { type: 'writer.effect.timer.schedule', ...retryTimer(error) }
-	if (runtime.state === 'reconnecting') return { effects: [retry] }
+
+	if (runtime.state === 'reconnecting') {
+		return { effects: [retry] }
+	}
+
 	// Reconnecting must not restart the batching delay for already accepted messages.
 	ctx.batchDue = ctx.messages.length > 0
 
@@ -616,6 +621,7 @@ let toReconnecting = function toReconnecting(
 		attempt: ctx.attempts,
 		...(error !== undefined && { error }),
 	})
+
 	// The disconnected transport already released its stream; connect reopens it.
 	let effects: WriterEffect[] = [
 		{ type: 'writer.effect.timer.clear', which: 'start_timeout' },
@@ -623,6 +629,7 @@ let toReconnecting = function toReconnecting(
 		{ type: 'writer.effect.timer.clear', which: 'update_token' },
 		retry,
 	]
+
 	// Arm the terminal deadline only when recovery is bounded. Unbounded (Infinity)
 	// means reconnect forever — the transition owns that policy so the emitted effects
 	// reflect it (model-testable), instead of the runtime silently dropping the timer.
@@ -755,6 +762,7 @@ export let writerTransition = function writerTransition(
 					}
 
 					ctx.attempts += 1
+
 					return { state: 'connecting', effects: connectEffects(ctx) }
 				case 'writer.stream.disconnected':
 					if (!isRetryableWriterError(event.error, ctx.retryOnSchemeError)) {

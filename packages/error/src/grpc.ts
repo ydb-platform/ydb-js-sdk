@@ -35,6 +35,7 @@ export function transientIssueCode(error: ServiceError): number | undefined {
 
 	for (let issue of error.unpackDetails(IssueMessageSchema)) {
 		let code = issue.issueCode
+
 		if (code === YDB_TEMPORARILY_UNAVAILABLE || code === YDB_OVERLOADED) {
 			return code
 		}

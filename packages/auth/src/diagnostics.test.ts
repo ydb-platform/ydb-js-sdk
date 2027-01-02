@@ -146,10 +146,14 @@ async function startAuthServer(error?: RpcError) {
 
 	server.add(AuthServiceDefinition, {
 		async login() {
-			if (error) throw error
+			if (error) {
+				throw error
+			}
+
 			// Plain string — not a JWT — forces the StaticCredentialsProvider
 			// fallback branch (5-minute synthetic exp).
 			let result = create(LoginResultSchema, { token: 'opaque-token' })
+
 			return create(LoginResponseSchema, {
 				operation: {
 					status: StatusIds_StatusCode.SUCCESS,
@@ -161,6 +165,7 @@ async function startAuthServer(error?: RpcError) {
 	})
 
 	let port = await server.listen('127.0.0.1:0')
+
 	return {
 		endpoint: `grpc://127.0.0.1:${port}`,
 		async [Symbol.asyncDispose]() {
@@ -217,10 +222,12 @@ test('standalone Login passes the server retry delay to the retry policy', async
 	await using server = await startAuthServer(
 		new RpcError(Status.RESOURCE_EXHAUSTED, 'busy', { 'grpc-status-details-bin': bytes })
 	)
+
 	using completed = collect('ydb:retry.attempt.completed')
 	let provider = new StaticCredentialsProvider({ username: 'u', password: 'p' }, server.endpoint)
 
 	let error = await provider.getToken(true, tc.signal).catch((cause: unknown) => cause)
+
 	expect(error).toBeInstanceOf(RpcError)
 	expect(error).toMatchObject({
 		code: Status.RESOURCE_EXHAUSTED,
