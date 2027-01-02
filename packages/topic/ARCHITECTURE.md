@@ -41,6 +41,7 @@ stateDiagram-v2
     connecting --> ready: stream.init_response
     connecting --> reconnecting: start_timeout / retryable disconnect
     reconnecting --> connecting: retry_backoff
+    reconnecting --> reconnecting: late RetryInfo extends pending backoff
     reconnecting --> ready: late init_response
     ready --> reconnecting: retryable disconnect
     connecting --> errored: fatal error / recovery deadline
@@ -75,7 +76,7 @@ A batch is full when it fills the available `maxInflightCount` slots, reaches th
 | `connecting`                     | `writer.timer.start_timeout`    | Enter reconnect backoff.                                                                                                                                            |
 | `reconnecting`                   | `writer.timer.retry_backoff`    | Increment attempts, reconnect and arm the start watchdog.                                                                                                           |
 | `connecting` / `ready`           | Retryable disconnect            | Enter reconnect backoff; retain accepted messages.                                                                                                                  |
-| `reconnecting`                   | Retryable disconnect            | Retain the error while the existing backoff remains armed.                                                                                                          |
+| `reconnecting`                   | Retryable disconnect            | Retain the error. A late retry hint can postpone the pending attempt without restarting the recovery window.                                                        |
 | Any connected/reconnecting state | Fatal disconnect                | Emit error then closed, releasing all resources.                                                                                                                    |
 | `connecting` / `reconnecting`    | `writer.timer.recovery_window`  | Fail unless the graceful-close deadline has taken over.                                                                                                             |
 | `ready`                          | `writer.pump`                   | Plan and send an eligible batch; continue while more batches are sendable.                                                                                          |

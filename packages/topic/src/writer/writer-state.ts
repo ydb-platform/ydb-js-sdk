@@ -794,6 +794,14 @@ export let writerTransition = function writerTransition(
 
 					if (event.error !== undefined) {
 						ctx.lastError = event.error
+						// The start watchdog can beat the server's rejection.
+						let retry = retryTimer(event.error)
+						if (retry.minimumDelayMs !== undefined) {
+							return {
+								state,
+								effects: [{ type: 'writer.effect.timer.schedule', ...retry }],
+							}
+						}
 					}
 					return
 				case 'writer.timer.recovery_window':

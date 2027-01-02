@@ -1,6 +1,9 @@
 import { subscribe, tracingChannel, unsubscribe } from 'node:diagnostics_channel'
 
 import { expect, test, vi } from 'vitest'
+import { attachRpcRetryInfo } from '@ydbjs/error'
+import { ClientError, Status } from 'nice-grpc'
+import { statusDetails } from '../../../../tests/grpc-status.ts'
 import { createTopicWriter } from './writer.ts'
 import { WriterTransport } from './transport.ts'
 import { RAW_CODEC } from '../codec.ts'
@@ -35,6 +38,42 @@ test('cleans up the stream and timers when a runtime effect throws', async () =>
 		vi.useRealTimers()
 	}
 })
+
+test.for([
+	{ hintMs: 800, recoveryWindowMs: 2000, waitMs: 800, expires: false },
+	{ hintMs: 1, recoveryWindowMs: 2000, waitMs: 40, expires: false },
+	{ hintMs: 800, recoveryWindowMs: 300, waitMs: 290, expires: true },
+])(
+	'applies a late $hintMs ms retry hint within the original $recoveryWindowMs ms recovery window',
+	async ({ hintMs, recoveryWindowMs, waitMs, expires }, tc) => {
+		vi.useFakeTimers()
+		let random = vi.spyOn(Math, 'random').mockReturnValue(0.999)
+		let connect = vi.spyOn(WriterTransport.prototype, 'connect')
+		tc.onTestFinished(() => {
+			connect.mockRestore()
+			random.mockRestore()
+			vi.clearAllTimers()
+			vi.useRealTimers()
+		})
+		let { driver, waitForNextStream } = makeFakeTopicDriver()
+		using writer = createTopicWriter(driver, { topic: '/t', producer: 'p', recoveryWindowMs })
+		let stream = await waitForNextStream()
+		await stream.waitForInit()
+
+		// The 30 s watchdog has fired. The original 50 ms backoff has 40 ms left.
+		await vi.advanceTimersByTimeAsync(30_010)
+		let error = new ClientError('/topic', Status.RESOURCE_EXHAUSTED, 'busy')
+		attachRpcRetryInfo(error, statusDetails(2006, 0n, hintMs * 1_000_000))
+		stream.fail(error)
+		await settle()
+		await vi.advanceTimersByTimeAsync(waitMs - 1)
+		expect(connect).toHaveBeenCalledTimes(1)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(connect).toHaveBeenCalledTimes(expires ? 1 : 2)
+		let failure = await writer.close().catch((reason: unknown) => reason)
+		expect(failure).toBe(expires ? error : undefined)
+	}
+)
 
 test('cancels a stale reconnect backoff when a late init arrives during close', async () => {
 	// The server init must land between the connection watchdog and its retry timer.

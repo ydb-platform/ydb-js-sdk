@@ -208,6 +208,7 @@ export function createWriterRuntime(
 	if (policy?.retryDelay) ctx.retryDelay = policy.retryDelay
 	if (policy?.allowManualSwitch) ctx.allowManualSwitch = true
 
+	let retryAt = 0
 	let machine = createMachineRuntime<
 		WriterState,
 		WriterCtx,
@@ -265,10 +266,20 @@ export function createWriterRuntime(
 					return
 				}
 
+				// A late hint may postpone the pending retry. Keep its original jitter
+				// and leave the recovery deadline untouched.
+				let pending = which === 'retry_backoff' && fullCtx.timers.has(which)
+				let base = pending ? (fullCtx.retryDelayMs ?? 0) : delayFor(fullCtx, which)
+				let delay = Math.max(base, effect.minimumDelayMs ?? 0)
+				if (which === 'retry_backoff') {
+					let next = performance.now() + delay
+					if (pending && next <= retryAt) return
+					retryAt = next
+				}
+
 				clearTimerByKey(fullCtx, which)
 
 				let repeating = which === 'update_token' || which === 'flush_tick'
-				let delay = Math.max(delayFor(fullCtx, which), effect.minimumDelayMs ?? 0)
 				let event = timerEvent(which)
 
 				let handle = repeating
