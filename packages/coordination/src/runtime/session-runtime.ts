@@ -2,6 +2,8 @@ import { abortable } from '@ydbjs/abortable'
 import { CoordinationServiceDefinition } from '@ydbjs/api/coordination'
 import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
+import { RetryTimer, isRetryableError } from '@ydbjs/retry'
+import { ClientError, Status } from 'nice-grpc'
 
 import { SessionClosedError } from '../errors.js'
 import { type Deferred, createDeferred } from './session-registry.js'
@@ -48,14 +50,18 @@ type SessionEnv = {
 	closedDeferred: Deferred<void>
 
 	timerStartTimeout: ReturnType<typeof setTimeout> | null
-	timerRetryBackoff: ReturnType<typeof setTimeout> | null
+	timerRetryBackoff: RetryTimer | null
 	timerRecoveryWindow: ReturnType<typeof setTimeout> | null
 }
 
 type FullCtx = SessionCtx & SessionEnv
 
-let clearTimer = function clearTimer(timer: ReturnType<typeof setTimeout> | null): null {
-	if (timer) {
+let clearTimer = function clearTimer(
+	timer: ReturnType<typeof setTimeout> | RetryTimer | null
+): null {
+	if (timer instanceof RetryTimer) {
+		timer[Symbol.dispose]()
+	} else if (timer) {
 		clearTimeout(timer)
 	}
 
@@ -73,11 +79,19 @@ let mapTransportOutput = function mapTransportOutput(output: TransportOutput): S
 	switch (output.type) {
 		case 'transport.stream.started':
 			return { type: 'session.transport.started', sessionId: output.sessionId }
-		case 'transport.stream.disconnected':
-			return {
-				type: 'session.transport.disconnected',
-				...('reason' in output ? { reason: output.reason } : {}),
+		case 'transport.stream.disconnected': {
+			let error = output.reason
+
+			if (
+				error instanceof ClientError &&
+				error.code === Status.RESOURCE_EXHAUSTED &&
+				!isRetryableError(error)
+			) {
+				return { type: 'session.destroy', reason: error }
 			}
+
+			return { type: 'session.transport.disconnected' }
+		}
 		case 'transport.stream.stopped':
 			return {
 				type: 'session.transport.stopped',
@@ -110,12 +124,17 @@ export function createRuntime(
 	options: CreateSessionOptions,
 	outerSignal?: AbortSignal
 ): SessionRuntime {
+	let retryBackoff = options.retryBackoff ?? 30
+
+	if (!RetryTimer.supportsDelay(retryBackoff)) {
+		throw new RangeError('retryBackoff must be a finite delay within the Node.js timer limit')
+	}
+
 	let client = driver.createClient(CoordinationServiceDefinition) as CoordinationSessionClient
 	let transport = new SessionTransport(client)
 
 	let path = options.path
 	let description = options.description ?? ''
-	let retryBackoff = options.retryBackoff ?? 30
 	let startTimeout = options.startTimeout ?? 3_000
 	let recoveryWindow = options.recoveryWindow ?? 30_000
 	let finalStatus: 'closed' | 'expired' | undefined
@@ -202,27 +221,42 @@ export function createRuntime(
 			},
 
 			'session.effect.timer.schedule_retry_backoff': (ctx, _effect, runtime) => {
-				dbg.log('disconnected from %s, retrying in %dms', ctx.path, ctx.retryBackoff)
-				ctx.timerRetryBackoff = clearTimer(ctx.timerRetryBackoff)
-				ctx.timerRetryBackoff = setTimeout(() => {
-					ctx.timerRetryBackoff = null
-					runtime.dispatch({ type: 'session.timer.retry_backoff_elapsed' })
-				}, ctx.retryBackoff)
+				let server = ctx.transport.retry
+				let now = performance.now()
+				let retryAt = Math.max(now + ctx.retryBackoff, server.retryAt ?? 0)
+
+				dbg.log('disconnected from %s, retrying in %dms', ctx.path, retryAt - now)
+
+				ctx.timerRetryBackoff = new RetryTimer(
+					retryAt,
+					() => {
+						ctx.timerRetryBackoff = null
+						runtime.dispatch({ type: 'session.timer.retry_backoff_elapsed' })
+					},
+					{ server }
+				)
 			},
 
 			'session.effect.timer.schedule_recovery_window': (ctx, _effect, runtime) => {
-				if (ctx.timerRecoveryWindow) {
-					return
-				}
-
 				dbg.log(
 					'recovery window started (%dms) — session expires if not reconnected on %s',
 					ctx.recoveryWindow,
 					ctx.path
 				)
+
 				ctx.timerRecoveryWindow = setTimeout(() => {
 					ctx.timerRecoveryWindow = null
-					runtime.dispatch({ type: 'session.timer.recovery_window_expired' })
+
+					let serverAt = ctx.transport.retry.retryAt
+					let reopenAt =
+						serverAt === undefined
+							? 0
+							: Math.max(serverAt, ctx.timerRetryBackoff?.retryAt ?? 0)
+
+					runtime.dispatch({
+						type: 'session.timer.recovery_window_expired',
+						retryAt: reopenAt,
+					})
 				}, ctx.recoveryWindow)
 			},
 

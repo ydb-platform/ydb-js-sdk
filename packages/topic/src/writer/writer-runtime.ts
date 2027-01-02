@@ -8,6 +8,8 @@ import type { Driver } from '@ydbjs/core'
 import { loggers } from '@ydbjs/debug'
 import { type MachineRuntime, createMachineRuntime } from '@ydbjs/fsm'
 
+import { type TopicTimers, clearTimer, scheduleReconnect } from '../retry.js'
+
 import { type InitParams, type TransportOutput, WriterTransport } from './transport.js'
 import type { TopicWriterOptions } from './types.js'
 import {
@@ -33,8 +35,6 @@ export const DEFAULT_FLUSH_INTERVAL_MS = 1000
 export const DEFAULT_UPDATE_TOKEN_INTERVAL_MS = 60_000
 export const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 30_000
 export const DEFAULT_RECOVERY_WINDOW_MS = Infinity
-let BACKOFF_BASE_MS = 50
-let BACKOFF_MAX_MS = 30_000
 
 // I/O handles and config — visible to effect handlers only, never to the transition.
 type WriterEnv = {
@@ -49,7 +49,7 @@ type WriterEnv = {
 
 	// Keyed by GlobalTimerName — string-keyed like the reader, whose keys also
 	// carry a partition suffix (the writer has no partition timers).
-	timers: Map<string, ReturnType<typeof setTimeout>>
+	timers: TopicTimers
 }
 
 type FullCtx = WriterCtx & WriterEnv
@@ -58,12 +58,12 @@ export type WriterRuntime = {
 	machine: MachineRuntime<WriterState, WriterCtx, WriterEvent, WriterOutput>
 }
 
-let timerEvent = function timerEvent(which: GlobalTimerName): WriterEvent {
+let timerEvent = function timerEvent(
+	which: Exclude<GlobalTimerName, 'retry_backoff'>
+): WriterEvent {
 	switch (which) {
 		case 'start_timeout':
 			return { type: 'writer.timer.start_timeout' }
-		case 'retry_backoff':
-			return { type: 'writer.timer.retry_backoff' }
 		case 'recovery_window':
 			return { type: 'writer.timer.recovery_window' }
 		case 'flush_tick':
@@ -75,18 +75,13 @@ let timerEvent = function timerEvent(which: GlobalTimerName): WriterEvent {
 	}
 }
 
-// Equal-jitter exponential backoff: half fixed, half random in [d/2, d].
-let backoffDelay = function backoffDelay(attempts: number): number {
-	let capped = Math.min(BACKOFF_BASE_MS * 2 ** attempts, BACKOFF_MAX_MS)
-	return Math.round(capped / 2 + Math.random() * (capped / 2))
-}
-
-let delayFor = function delayFor(ctx: FullCtx, which: GlobalTimerName): number {
+let delayFor = function delayFor(
+	ctx: FullCtx,
+	which: Exclude<GlobalTimerName, 'retry_backoff'>
+): number {
 	switch (which) {
 		case 'start_timeout':
 			return DEFAULT_START_TIMEOUT_MS
-		case 'retry_backoff':
-			return ctx.retryDelayMs ?? backoffDelay(ctx.attempts)
 		case 'recovery_window':
 			return ctx.recoveryWindowMs
 		case 'flush_tick':
@@ -95,14 +90,6 @@ let delayFor = function delayFor(ctx: FullCtx, which: GlobalTimerName): number {
 			return ctx.updateTokenIntervalMs
 		case 'graceful_timeout':
 			return ctx.gracefulShutdownTimeoutMs
-	}
-}
-
-let clearTimerByKey = function clearTimerByKey(ctx: FullCtx, key: string): void {
-	let handle = ctx.timers.get(key)
-	if (handle) {
-		clearTimeout(handle)
-		ctx.timers.delete(key)
 	}
 }
 
@@ -140,10 +127,10 @@ let mapTransportOutput = function mapTransportOutput(output: TransportOutput): W
 }
 
 let finalize = function finalize(ctx: FullCtx, reason: unknown): void {
-	for (let handle of ctx.timers.values()) {
-		clearTimeout(handle)
+	for (let key of ctx.timers.keys()) {
+		clearTimer(ctx.timers, key)
 	}
-	ctx.timers.clear()
+
 	releaseState(ctx)
 	ctx.transport.destroy(reason)
 }
@@ -154,9 +141,10 @@ let finalize = function finalize(ctx: FullCtx, reason: unknown): void {
 // (sockets, timers, token refresh) fires from the effect handlers wired here.
 export interface WriterPolicy {
 	beforeConnect?: () => void
+	onStartTimeout?: () => number | undefined
 	softBufferLimit?: boolean
 	allowManualSwitch?: boolean
-	retryDelay?: (error: unknown) => number | undefined
+	retryAt?: (error: unknown) => number | undefined
 }
 
 export function createWriterRuntime(
@@ -205,8 +193,17 @@ export function createWriterRuntime(
 		}
 	)
 
-	if (policy?.retryDelay) ctx.retryDelay = policy.retryDelay
-	if (policy?.allowManualSwitch) ctx.allowManualSwitch = true
+	if (policy?.retryAt) {
+		ctx.retryAt = policy.retryAt
+	}
+
+	if (policy?.onStartTimeout) {
+		ctx.onStartTimeout = policy.onStartTimeout
+	}
+
+	if (policy?.allowManualSwitch) {
+		ctx.allowManualSwitch = true
+	}
 
 	let machine = createMachineRuntime<
 		WriterState,
@@ -223,16 +220,21 @@ export function createWriterRuntime(
 		// putting side effects in the transition itself.
 		transition: (fullCtx, event, runtime) => {
 			let result = writerTransition(fullCtx, event, runtime)
+
 			if (evdbg.enabled) {
 				evdbg.log('%s: %s → %s', event.type, runtime.state, result?.state ?? runtime.state)
 			}
+
 			return result
 		},
 		effects: {
-			'writer.effect.transport.connect': (fullCtx, effect) => {
+			'writer.effect.transport.connect': (fullCtx, effect, runtime) => {
 				dbg.log('connect (getLastSeqNo=%s)', effect.getLastSeqNo)
-				policy?.beforeConnect?.()
-				fullCtx.transport.connect(effect.getLastSeqNo)
+
+				fullCtx.transport.connect(effect.getLastSeqNo, () => {
+					policy?.beforeConnect?.()
+					runtime.dispatch({ type: 'writer.stream.opening' })
+				})
 			},
 
 			'writer.effect.send.write_request': (fullCtx, effect) => {
@@ -265,11 +267,19 @@ export function createWriterRuntime(
 					return
 				}
 
-				clearTimerByKey(fullCtx, which)
+				if (effect.which === 'retry_backoff') {
+					scheduleReconnect(fullCtx, effect, () =>
+						runtime.dispatch({ type: 'writer.timer.retry_backoff' })
+					)
+
+					return
+				}
+
+				let delay = delayFor(fullCtx, effect.which)
+				clearTimer(fullCtx.timers, which)
 
 				let repeating = which === 'update_token' || which === 'flush_tick'
-				let delay = delayFor(fullCtx, which)
-				let event = timerEvent(which)
+				let event = timerEvent(effect.which)
 
 				let handle = repeating
 					? setInterval(() => runtime.dispatch(event), delay)
@@ -283,7 +293,7 @@ export function createWriterRuntime(
 			},
 
 			'writer.effect.timer.clear': (fullCtx, effect) => {
-				clearTimerByKey(fullCtx, effect.which)
+				clearTimer(fullCtx.timers, effect.which)
 			},
 
 			'writer.effect.finalize': (fullCtx, effect) => finalize(fullCtx, effect.reason),

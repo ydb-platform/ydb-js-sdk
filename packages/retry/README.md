@@ -105,6 +105,8 @@ For a temporary gRPC rejection (YDB issue 2005 or 2006), the next attempt must s
 
 `getRpcRetryInfo(error)` from `@ydbjs/retry/grpc` returns the issue code (`issueCode`) and earliest retry time on the `performance.now()` clock (`retryAt`). It returns `undefined` when the error has no recognized hint. The driver and the static login client install `rpcRetryInfoMiddleware` automatically. For a standalone nice-grpc client, install it with `createClientFactory().use(rpcRetryInfoMiddleware)`.
 
+When a timeout can replace an RPC before middleware finishes, keep a separate `RpcRetryState` from `@ydbjs/retry/grpc` for each sequential stream. Pass `state.options(signal)` to the RPC and `{ server: state }` to its `RetryTimer`. The timer checks for late server rejections before reconnecting. Do not share the state between concurrent calls.
+
 For a custom reconnect loop, `RetryTimer.waitUntil(retryAt, signal)` from `@ydbjs/retry` waits until an absolute `performance.now()` deadline. `new RetryTimer(retryAt, callback, { ref: false })` schedules a callback without keeping Node.js alive. Dispose the timer to cancel it. A timer that wakes early waits for the remaining time. `RetryTimer.supportsDelay(ms)` checks whether a finite delay fits a single Node.js timeout.
 
 Aborting `signal` always stops the retry loop without consulting the retry predicate, even when its reason looks retryable.

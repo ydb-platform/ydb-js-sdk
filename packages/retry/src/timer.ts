@@ -1,5 +1,7 @@
 import { abortable, withResolvers } from '@ydbjs/abortable'
 
+import type { RpcRetryState } from './grpc.js'
+
 // Node schedules a 1 ms timeout when a delay exceeds signed 32-bit milliseconds.
 let MAX_TIMEOUT_MS = 2 ** 31 - 1
 
@@ -27,7 +29,7 @@ export class RetryTimer implements Disposable {
 	constructor(
 		readonly retryAt: number,
 		retry: () => void,
-		{ ref = true }: { ref?: boolean } = {}
+		{ ref = true, server }: { ref?: boolean; server?: RpcRetryState } = {}
 	) {
 		if (!Number.isFinite(retryAt)) {
 			throw new RangeError('Expected a finite retry time')
@@ -46,7 +48,8 @@ export class RetryTimer implements Disposable {
 		}
 
 		let check = () => {
-			let remaining = retryAt - performance.now()
+			// A trailer can arrive after this timeout was armed.
+			let remaining = Math.max(retryAt, server?.retryAt ?? 0) - performance.now()
 
 			if (remaining > 0) {
 				this.#handle = schedule(remaining)

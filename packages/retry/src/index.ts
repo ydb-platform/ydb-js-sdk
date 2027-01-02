@@ -214,25 +214,33 @@ async function runLoop<R>(
 	}
 }
 
+// Remote size limits share RESOURCE_EXHAUSTED with temporary overload.
+// Match the transport's complete diagnostic so unrelated service text still retries.
+let messageSizeRejections = [
+	// @ydbjs/grpc
+	/^(?:request|response) message exceeds \d+ bytes$/,
+	// grpc-js and gRPC C-core
+	/^Attempted to send message with a size larger than \d+$/,
+	/^Received message that decompresses to a size larger than \d+$/,
+	/^(?:SERVER: |CLIENT: )?(?:Sent|Received) message larger than max \(\d+ vs\.? \d+\)$/,
+	// grpc-go
+	/^grpc: received message larger than max(?: length allowed on current machine)? \(\d+ vs\. \d+\)$/,
+	/^(?:grpc: )?trying to send message larger than max \(\d+ vs\. \d+\)$/,
+	/^grpc: message after decompression larger than max \(\d+ vs\. \d+\)$/,
+	/^grpc: received message after decompression larger than max \d+$/,
+	/^grpc: message too large \(\d+ bytes\)$/,
+]
+
 export function isRetryableError(error: unknown, idempotent = false): boolean {
 	if (error instanceof ClientError) {
 		if (error.code === Status.RESOURCE_EXHAUSTED) {
-			let info = getRpcRetryInfo(error)
-
-			if (info) {
-				return RetryTimer.supportsDelay(info.retryAt - performance.now())
+			if (messageSizeRejections.some((pattern) => pattern.test(error.details))) {
+				return false
 			}
 
-			// grpc-js and YDB's gRPC C-core use the overload status for size limits too.
-			return !(
-				/^Attempted to send message with a size larger than \d+$/.test(error.details) ||
-				/^Received message that decompresses to a size larger than \d+$/.test(
-					error.details
-				) ||
-				/^(?:SERVER: |CLIENT: )?(?:Sent|Received) message larger than max \(\d+ vs\.? \d+\)$/.test(
-					error.details
-				)
-			)
+			let info = getRpcRetryInfo(error)
+
+			return info === undefined || RetryTimer.supportsDelay(info.retryAt - performance.now())
 		}
 
 		return (

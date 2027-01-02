@@ -6,6 +6,7 @@ import {
 	SessionRequest_SessionStopSchema,
 } from '@ydbjs/api/coordination'
 import { loggers } from '@ydbjs/debug'
+import { RpcRetryState } from '@ydbjs/retry/grpc'
 import { type MachineRuntime, createMachineRuntime } from '@ydbjs/fsm'
 import { AsyncQueue } from '@ydbjs/fsm/queue'
 
@@ -74,6 +75,7 @@ export class WatchSubscription implements Disposable {
 // ── Session transport ──────────────────────────────────────────────────────────
 
 export class SessionTransport implements Disposable {
+	readonly retry = new RpcRetryState()
 	#ac = new AbortController()
 	#client: CoordinationSessionClient | undefined
 	#registry = new SessionRequestRegistry()
@@ -125,9 +127,9 @@ export class SessionTransport implements Disposable {
 					runtime.emit({ type: 'transport.stream.started', sessionId: effect.sessionId })
 				},
 
-				'transport.effect.mark_disconnected': (_ctx, _effect, runtime) => {
+				'transport.effect.mark_disconnected': (_ctx, effect, runtime) => {
 					this.#markDisconnected()
-					runtime.emit({ type: 'transport.stream.disconnected' })
+					runtime.emit({ type: 'transport.stream.disconnected', reason: effect.reason })
 				},
 
 				'transport.effect.notify_watches': () => {
@@ -306,11 +308,11 @@ export class SessionTransport implements Disposable {
 				// oxlint-disable-next-line no-await-in-loop
 				await abortable(combined.signal, this.#readyDeferred.promise)
 				combined.signal.throwIfAborted()
+
 				return
-			} catch (error) {
-				if (combined.signal.aborted) {
-					throw error
-				}
+			} catch {
+				// A terminal disconnect can abort the wait after the reconnect marker rejects it.
+				combined.signal.throwIfAborted()
 			}
 		}
 	}
@@ -358,8 +360,11 @@ export class SessionTransport implements Disposable {
 			},
 		})
 
-		let grpcStream = this.#client!.session(input, { signal: ac.signal })
-		if (ac.signal.aborted) return
+		let grpcStream = this.#client!.session(input, this.retry.options(ac.signal))
+
+		if (ac.signal.aborted) {
+			return
+		}
 
 		dbg.log(
 			'connecting to %s (sessionId=%s, recoveryWindow=%dms)',
@@ -396,6 +401,7 @@ export class SessionTransport implements Disposable {
 				}
 			} catch (error) {
 				if (!ac.signal.aborted && !isAbortError(error)) {
+					this.retry.record(error)
 					dispatch({ type: 'transport.stream.error', error })
 				}
 			} finally {

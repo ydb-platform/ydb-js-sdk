@@ -1,7 +1,7 @@
 import { type DescMessage, fromBinary } from '@bufbuild/protobuf'
 import { type Any, anyUnpack } from '@bufbuild/protobuf/wkt'
 import { IssueMessageSchema, RetryInfoSchema, RpcStatusSchema } from '@ydbjs/api/operation'
-import { ClientError, type ClientMiddleware, Status } from 'nice-grpc'
+import { type CallOptions, ClientError, type ClientMiddleware, Status } from 'nice-grpc'
 
 export type RpcRetryInfo = Readonly<{
 	issueCode: number
@@ -96,7 +96,36 @@ function readRetryInfo(bytes: Uint8Array, receivedAt: number): RpcRetryInfo | un
 	return Object.freeze({ issueCode, retryAt: receivedAt + retryDelayMs })
 }
 
-export let rpcRetryInfoMiddleware: ClientMiddleware = async function* (call, options) {
+let retryStateKey = Symbol.for('@ydbjs/retry/rpc-state')
+type RpcCallOptions = CallOptions & { [retryStateKey]?: RpcRetryState }
+
+// A watchdog can replace the RPC before application middleware returns its error.
+export class RpcRetryState {
+	#retryAt: number | undefined
+
+	get retryAt() {
+		return this.#retryAt
+	}
+
+	options(signal: AbortSignal): RpcCallOptions {
+		this.#retryAt = undefined
+
+		return { signal, [retryStateKey]: this }
+	}
+
+	record(error: unknown) {
+		let info = getRpcRetryInfo(error)
+
+		if (info) {
+			this.#retryAt = Math.max(this.#retryAt ?? 0, info.retryAt)
+		}
+	}
+}
+
+export let rpcRetryInfoMiddleware: ClientMiddleware = async function* (
+	call,
+	options: RpcCallOptions
+) {
 	let info: RpcRetryInfo | undefined
 
 	try {
@@ -115,6 +144,10 @@ export let rpcRetryInfoMiddleware: ClientMiddleware = async function* (call, opt
 	} catch (error) {
 		if (info && error instanceof ClientError && error.code === Status.RESOURCE_EXHAUSTED) {
 			Reflect.defineProperty(error, retryInfoKey, { value: info })
+
+			if (!options.signal?.aborted) {
+				options[retryStateKey]?.record(error)
+			}
 		}
 
 		throw error

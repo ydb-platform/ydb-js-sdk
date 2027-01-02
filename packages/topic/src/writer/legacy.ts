@@ -1,5 +1,12 @@
 import type { Driver } from '@ydbjs/core'
-import { type RetryConfig, type RetryContext, defaultRetryConfig } from '@ydbjs/retry'
+import {
+	type RetryConfig,
+	type RetryContext,
+	RetryTimer,
+	defaultRetryConfig,
+	isRetryableError,
+} from '@ydbjs/retry'
+import { ClientError, Status } from 'nice-grpc'
 
 import { WriterWithStats } from './writer-progress.js'
 import type { TopicWriterOptions } from './types.js'
@@ -9,40 +16,92 @@ type RetryFactory = (signal: AbortSignal) => RetryConfig
 
 function retryPolicy(config: RetryConfig): WriterPolicy {
 	let policy = { ...defaultRetryConfig, ...config }
-	let context: RetryContext = { attempt: 0, error: null }
+	let attempt = 0
 	let started = 0
 	let budget = Infinity
+	let next: RetryContext | undefined = { attempt, error: null }
+
+	function retryDelay(error: unknown): number | undefined {
+		next = undefined
+
+		let allowed =
+			typeof policy.retry === 'function'
+				? policy.retry(error, policy.idempotent ?? false)
+				: policy.retry
+
+		if (!allowed) {
+			return undefined
+		}
+
+		let context = { attempt, error }
+		let delay =
+			typeof policy.strategy === 'function'
+				? policy.strategy(context, policy)
+				: (policy.strategy ?? 0)
+
+		if (!RetryTimer.supportsDelay(delay)) {
+			return undefined
+		}
+
+		next = context
+
+		return delay
+	}
+
 	return {
 		beforeConnect() {
 			config.signal?.throwIfAborted()
-			if (context.attempt) policy.onRetry?.(context)
+
+			if (!next) {
+				throw new Error('Writer initialization timed out')
+			}
+
 			budget =
 				typeof policy.budget === 'function'
-					? policy.budget(context, policy)
+					? policy.budget(next, policy)
 					: (policy.budget ?? Infinity)
-			if (context.attempt >= budget)
-				throw context.error ?? new Error('Writer retry budget exhausted')
+
+			if (attempt >= budget) {
+				throw next.error ?? new Error('Writer retry budget exhausted')
+			}
+
+			if (attempt) {
+				policy.onRetry?.(next)
+			}
+
+			attempt++
 			started = performance.now()
 		},
-		retryDelay(error) {
-			context.error = error
-			context.attempt++
-			if (config.signal?.aborted || context.attempt >= budget) return undefined
+		onStartTimeout() {
+			// A late server response can still replace this provisional decision.
+			let delay = retryDelay(new Error('Writer initialization timed out'))
+
+			return delay !== undefined && delay > 0 ? performance.now() + delay : undefined
+		},
+		retryAt(error) {
+			if (config.signal?.aborted || attempt >= budget) {
+				return undefined
+			}
+
 			if (
 				error instanceof Error &&
 				(error.name === 'AbortError' || error.name === 'TimeoutError')
-			)
+			) {
 				return undefined
-			let retry =
-				typeof policy.retry === 'function'
-					? policy.retry(error, policy.idempotent ?? false)
-					: policy.retry
-			if (!retry) return undefined
-			let delay =
-				typeof policy.strategy === 'function'
-					? policy.strategy(context, policy)
-					: (policy.strategy ?? 0)
-			return Math.max(0, delay - (performance.now() - started))
+			}
+
+			// Retained writes would replay the same rejected frames.
+			if (
+				error instanceof ClientError &&
+				error.code === Status.RESOURCE_EXHAUSTED &&
+				!isRetryableError(error)
+			) {
+				return undefined
+			}
+
+			let delay = retryDelay(error)
+
+			return delay === undefined ? undefined : started + delay
 		},
 	}
 }
