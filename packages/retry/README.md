@@ -85,21 +85,21 @@ let options: RetryConfig = {
 }
 ```
 
-| Option       | Meaning                                                                                                                                                                                |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `retry`      | Boolean or `(error, idempotent) => boolean`; defaults to `isRetryableError`.                                                                                                           |
-| `budget`     | Total allowed attempts, including the first, or a function `(ctx, config) => number`; defaults to `Infinity`.                                                                          |
-| `strategy`   | Number of milliseconds or a function `(ctx, config) => number`; defaults to YDB-specific exponential backoff. The elapsed duration of the failed attempt is subtracted before waiting. |
-| `idempotent` | Passed to the retry predicate; defaults to `false`. It does not by itself disable retries.                                                                                             |
-| `onRetry`    | Runs before a subsequent attempt, after its backoff; receives the count of completed failed attempts and the last error.                                                               |
-| `signal`     | Cancels the entire retry loop, including backoff and waiting for a running callback.                                                                                                   |
+| Option       | Meaning                                                                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `retry`      | Boolean or `(error, idempotent) => boolean`; defaults to `isRetryableError`.                                                    |
+| `budget`     | Total allowed attempts, including the first, or a function `(ctx, config) => number`; defaults to `Infinity`.                   |
+| `strategy`   | Defaults to jittered exponential backoff. A custom number or function sets the interval between attempt starts in milliseconds. |
+| `idempotent` | Passed to the retry predicate; defaults to `false`. It does not by itself disable retries.                                      |
+| `onRetry`    | Runs before a subsequent attempt, after its backoff; receives the count of completed failed attempts and the last error.        |
+| `signal`     | Cancels the entire retry loop, including backoff and waiting for a running callback.                                            |
 
 `RetryConfig` and `RetryContext` are exported from `@ydbjs/retry`; `RetryBudget` is exported from `@ydbjs/retry/budget`, and `RetryStrategy` from `@ydbjs/retry/strategy`.
 Strategy helpers are available through the root `strategies` namespace or the `/strategy` subpath.
 
 The default policy does not retry `ProtocolError`, including `MessageSizeError`, because replay does not repair an invalid message or its size limit.
 The default policy retries server gRPC `ABORTED` and temporary `RESOURCE_EXHAUSTED` failures. Explicit gRPC message size rejections are terminal.
-For gRPC `RESOURCE_EXHAUSTED` with a valid `RetryInfo`, the next attempt waits for both the strategy delay from the start of the attempt and the minimum delay from the rejection. Transaction cleanup counts toward both. The hint cannot authorize a retry or extend the caller's budget. If the remaining wait exceeds the Node.js timer limit (2,147,483,647 ms), the retry loop stops.
+A valid `RetryInfo` on gRPC `RESOURCE_EXHAUSTED` sets the earliest retry time. It cannot authorize a retry or extend the caller's budget. If the remaining wait exceeds the Node.js timer limit (2,147,483,647 ms), the retry loop stops.
 
 For a custom reconnect loop, `RetryTimer.waitUntil(retryAt, signal)` from `@ydbjs/retry` waits until an absolute `performance.now()` deadline. `new RetryTimer(retryAt, callback, { ref: false })` schedules a callback without keeping Node.js alive. Dispose the timer to cancel it. A timer that wakes early waits for the remaining time. `RetryTimer.supportsDelay(ms)` checks whether a finite delay fits a single Node.js timeout.
 
@@ -112,7 +112,24 @@ Errors named `AbortError` or `TimeoutError` also stop retries.
 The callback must pass its signal to asynchronous work to stop that work; cancellation of the retry loop alone cannot stop arbitrary application promises.
 The attempt signal is aborted when that attempt finishes, so do not retain it for work outside the callback.
 
+## Default retry timing
+
+The built-in policy starts its local wait when `retry()` observes a failure. A slow failed request still backs off. A successful first attempt draws no jitter and schedules no retry timer.
+
+| Retryable failure                                      | First wait without a server minimum | Local cap |
+| ------------------------------------------------------ | ----------------------------------- | --------- |
+| YDB `OVERLOADED` or gRPC `RESOURCE_EXHAUSTED`          | 300–599 ms                          | 60 s      |
+| YDB `BAD_SESSION`, `SESSION_EXPIRED` or gRPC `ABORTED` | Immediate once, then 10–19 ms       | 30 s      |
+| Other retryable errors                                 | 10–19 ms                            | 30 s      |
+
+Each row has its own counter within one `retry()` call. Switching rows preserves their progress. All rows share the caller's deadline and total attempt budget.
+The lower bound and jitter window double on subsequent delayed retries until the local cap is reached.
+If the server minimum is later, jitter starts above that minimum and fits within the remaining local cap. A longer server minimum is honored in full.
+For example, an immediate rejection with a one-second minimum schedules the first retry after 1000–1299 ms. If rollback takes 200 ms, the remaining wait is 800–1099 ms.
+
 ## Custom strategies and budgets
+
+A custom strategy still measures from the start of the failed attempt. The SDK waits until both that interval and any server minimum have elapsed, without adding jitter. A strategy of `0` permits immediate retries when the server supplies no minimum. Use an attempt limit or a caller signal to bound retries.
 
 ### Retry strategy
 
@@ -176,12 +193,12 @@ Every code path that uses `retry()` — driver discovery, query execution, trans
 
 ### Channels
 
-| Channel                       | Type    | Payload                                                                                                                                                                                                                     |
-| ----------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tracing:ydb:retry.run`       | tracing | `{ idempotent: boolean, outcome?: RetryOutcome }` — whole retry loop. `outcome` is set on the ctx before resolve / throw.                                                                                                   |
-| `tracing:ydb:retry.attempt`   | tracing | `{ attempt: number, idempotent: boolean, backoffMs: number }` — a single attempt (including the first); `backoffMs` is the scheduled wait after subtracting the duration of the preceding attempt (`0` for `attempt === 1`) |
-| `ydb:retry.attempt.completed` | publish | `{ attempt: number, idempotent: boolean, outcome: RetryOutcome, issueCode?: number }` — emitted once per attempt. For gRPC `RESOURCE_EXHAUSTED`, `issueCode` comes from the first decodable YDB issue.                      |
-| `ydb:retry.exhausted`         | publish | `{ attempts: number, totalDuration: number, lastError: unknown }` — ms. See below.                                                                                                                                          |
+| Channel                       | Type    | Payload                                                                                                                                                                                                |
+| ----------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tracing:ydb:retry.run`       | tracing | `{ idempotent: boolean, outcome?: RetryOutcome }` — whole retry loop. `outcome` is set on the ctx before resolve / throw.                                                                              |
+| `tracing:ydb:retry.attempt`   | tracing | `{ attempt: number, idempotent: boolean, backoffMs: number }` — a single attempt (including the first); `backoffMs` is the scheduled wait before this attempt (`0` for `attempt === 1`)                |
+| `ydb:retry.attempt.completed` | publish | `{ attempt: number, idempotent: boolean, outcome: RetryOutcome, issueCode?: number }` — emitted once per attempt. For gRPC `RESOURCE_EXHAUSTED`, `issueCode` comes from the first decodable YDB issue. |
+| `ydb:retry.exhausted`         | publish | `{ attempts: number, totalDuration: number, lastError: unknown }` — ms. See below.                                                                                                                     |
 
 ```ts
 type RetryOutcome = 'success' | 'retried' | 'non_retryable' | 'exhausted'

@@ -1,7 +1,7 @@
 import { channel as dc, tracingChannel } from 'node:diagnostics_channel'
 
 import { abortable, linkSignals } from '@ydbjs/abortable'
-import { IssueMessageSchema, StatusIds_StatusCode } from '@ydbjs/api/operation'
+import { IssueMessageSchema } from '@ydbjs/api/operation'
 import { loggers } from '@ydbjs/debug'
 import { CommitError, TransactionCompletionError, YDBError, isServiceError } from '@ydbjs/error'
 import { ProtocolError, Status, TransportError } from '@ydbjs/grpc'
@@ -9,7 +9,7 @@ import { ProtocolError, Status, TransportError } from '@ydbjs/grpc'
 import { RetryTimer } from './timer.js'
 import type { RetryConfig } from './config.js'
 import type { RetryContext } from './context.js'
-import { type RetryStrategy, backoff, fixed } from './strategy.js'
+import { RetryBackoff, defaultStrategy } from './backoff.js'
 
 /**
  * Per-attempt outcome:
@@ -23,11 +23,7 @@ import { type RetryStrategy, backoff, fixed } from './strategy.js'
 export type RetryOutcome = 'success' | 'retried' | 'non_retryable' | 'exhausted'
 
 type RetryRunCtx = { idempotent: boolean; outcome?: RetryOutcome }
-/**
- * `backoffMs` is the actual wait observed before this attempt started,
- * accounting for time already spent on the previous failed attempt.
- * Always `0` for `attempt === 1` (no preceding wait).
- */
+// Scheduled wait before this attempt, rounded up to milliseconds.
 type RetryAttemptCtx = { attempt: number; idempotent: boolean; backoffMs: number }
 
 let retryRunCh = tracingChannel<RetryRunCtx, RetryRunCtx>('tracing:ydb:retry.run')
@@ -38,11 +34,6 @@ export { RetryTimer }
 export * from './config.js'
 export * from './context.js'
 export * as strategies from './strategy.js'
-
-const BACKOFF_OVERLOAD_BASE_MS = 1000
-const BACKOFF_OVERLOAD_MAX_MS = 60_000
-const BACKOFF_DEFAULT_BASE_MS = 10
-const BACKOFF_DEFAULT_MAX_MS = 30_000
 
 let dbg = loggers.retry
 
@@ -65,22 +56,21 @@ async function runLoop<R>(
 	runCtx: RetryRunCtx
 ): Promise<R> {
 	let config = Object.assign({}, defaultRetryConfig, cfg)
+	let caller = cfg.signal
 	let idempotent = cfg.idempotent ?? false
 	let ctx: RetryContext = { attempt: 0, error: null }
 	let started = performance.now()
 
-	// Backoff waited before the NEXT attempt — surfaced on the
-	// retry.attempt ctx so the consumer can stamp `ydb.retry.backoff` on
-	// the corresponding span. `0` for the first attempt.
 	let pendingBackoffMs = 0
 	let budget = attemptBudget()
+	let backoff: RetryBackoff | undefined
 
 	while (ctx.attempt < budget) {
 		let ac = new AbortController()
-		using linkedSignal = linkSignals(cfg.signal, ac.signal)
+		using attempt = linkSignals(caller, ac.signal)
 
+		let signal = attempt.signal
 		let attemptStartedAt = performance.now()
-		let signal = linkedSignal.signal
 		let attemptNumber = ctx.attempt + 1
 
 		try {
@@ -95,11 +85,14 @@ async function runLoop<R>(
 			)
 
 			dbg.log('attempt %d: success', attemptNumber)
-			attemptCompletedCh.publish({
-				attempt: attemptNumber,
-				idempotent,
-				outcome: 'success' satisfies RetryOutcome,
-			})
+
+			if (attemptCompletedCh.hasSubscribers) {
+				attemptCompletedCh.publish({
+					attempt: attemptNumber,
+					idempotent,
+					outcome: 'success' satisfies RetryOutcome,
+				})
+			}
 
 			runCtx.outcome = 'success'
 
@@ -107,15 +100,19 @@ async function runLoop<R>(
 		} catch (caught) {
 			ctx.error = signal.aborted ? signal.reason : caught
 			ctx.attempt = attemptNumber
+		} finally {
+			ac.abort('Retry cancelled')
+		}
 
-			let retryAt = finishFailedAttempt(signal, attemptStartedAt)
+		let retryAt = finishFailedAttempt(attemptStartedAt)
 
-			if (retryAt === undefined) {
-				break
-			}
+		if (retryAt === undefined) {
+			break
+		}
 
-			pendingBackoffMs = Math.max(0, Math.ceil(retryAt - performance.now()))
+		pendingBackoffMs = Math.max(0, Math.ceil(retryAt - performance.now()))
 
+		try {
 			if (pendingBackoffMs > 0) {
 				dbg.log(
 					'attempt %d: waiting %d ms before next retry',
@@ -124,17 +121,15 @@ async function runLoop<R>(
 				)
 
 				// oxlint-disable-next-line no-await-in-loop
-				await RetryTimer.waitUntil(retryAt, signal)
+				await RetryTimer.waitUntil(retryAt, caller)
 			}
 
-			signal.throwIfAborted()
+			caller?.throwIfAborted()
 			config.onRetry?.(ctx)
-		} finally {
-			if (signal.aborted) {
-				runCtx.outcome ??= 'non_retryable'
-			}
+		} catch (error) {
+			runCtx.outcome = 'non_retryable'
 
-			ac.abort('Retry cancelled')
+			throw error
 		}
 	}
 
@@ -153,22 +148,44 @@ async function runLoop<R>(
 			return config.budget ?? Infinity
 		}
 
-		config.signal?.throwIfAborted()
+		caller?.throwIfAborted()
+
 		let limit = config.budget(ctx, config)
-		config.signal?.throwIfAborted()
+
+		caller?.throwIfAborted()
 
 		return limit
 	}
 
-	function finishFailedAttempt(signal: AbortSignal, startedAt: number): number | undefined {
+	function nextRetryAt(startedAt: number, serverAt: number): number | undefined {
+		// Query and Login pass a copy of the defaults, including the strategy function.
+		if (config.strategy === undefined || config.strategy === defaultStrategy) {
+			backoff ??= new RetryBackoff()
+
+			return backoff.next(ctx.error, serverAt)
+		}
+
+		// Custom strategies specify an interval between attempt starts, including cleanup.
+		let delay =
+			typeof config.strategy === 'number' ? config.strategy : config.strategy(ctx, config)
+
+		if (!Number.isFinite(delay)) {
+			return undefined
+		}
+
+		return Math.max(startedAt + delay, serverAt)
+	}
+
+	function finishFailedAttempt(startedAt: number): number | undefined {
 		let error = ctx.error
 		let attempt = ctx.attempt
 		let rejection =
 			isServiceError(error) && error.code === Status.RESOURCE_EXHAUSTED ? error : undefined
+
 		let outcome: RetryOutcome = 'non_retryable'
 
 		try {
-			signal.throwIfAborted()
+			caller?.throwIfAborted()
 
 			if (
 				error instanceof Error &&
@@ -193,19 +210,9 @@ async function runLoop<R>(
 				return undefined
 			}
 
-			let delay =
-				typeof config.strategy === 'number'
-					? config.strategy
-					: (config.strategy?.(ctx, config) ?? 0)
+			let retryAt = nextRetryAt(startedAt, rejection?.retryAt ?? 0)
 
-			if (!Number.isFinite(delay)) {
-				return undefined
-			}
-
-			// The RPC can fail well before transaction cleanup hands the error to retry().
-			let retryAt = Math.max(startedAt + delay, rejection?.retryAt ?? 0)
-
-			if (!RetryTimer.supportsDelay(retryAt - performance.now())) {
+			if (retryAt === undefined || !RetryTimer.supportsDelay(retryAt - performance.now())) {
 				return undefined
 			}
 
@@ -315,55 +322,13 @@ export function isRetryableStreamError(error: unknown): boolean {
 	return isRetryableError(error, false)
 }
 
-export const defaultRetryConfig: RetryConfig = {
+export let defaultRetryConfig: RetryConfig = {
 	retry: isRetryableError,
 	budget: Infinity,
-	strategy: (ctx, cfg) => {
-		if (ctx.error instanceof YDBError && ctx.error.code === StatusIds_StatusCode.BAD_SESSION) {
-			return fixed(0)(ctx, cfg)
-		}
-
-		if (
-			ctx.error instanceof YDBError &&
-			ctx.error.code === StatusIds_StatusCode.SESSION_EXPIRED
-		) {
-			return fixed(0)(ctx, cfg)
-		}
-
-		if (isServiceError(ctx.error) && ctx.error.code === Status.ABORTED) {
-			return fixed(0)(ctx, cfg)
-		}
-
-		if (ctx.error instanceof YDBError && ctx.error.code === StatusIds_StatusCode.OVERLOADED) {
-			return backoff(BACKOFF_OVERLOAD_BASE_MS, BACKOFF_OVERLOAD_MAX_MS)(ctx, cfg)
-		}
-
-		if (isServiceError(ctx.error) && ctx.error.code === Status.RESOURCE_EXHAUSTED) {
-			return backoff(BACKOFF_OVERLOAD_BASE_MS, BACKOFF_OVERLOAD_MAX_MS)(ctx, cfg)
-		}
-
-		return backoff(BACKOFF_DEFAULT_BASE_MS, BACKOFF_DEFAULT_MAX_MS)(ctx, cfg)
-	},
+	strategy: defaultStrategy,
 }
 
-/**
- * Default retry configuration for long-lived gRPC streaming connections
- * (topic reader / writer).
- *
- * Extends {@link defaultRetryConfig} with reconnect logic for transient
- * transport errors ({@link isRetryableStreamError}).
- */
-export const defaultStreamRetryConfig: RetryConfig = {
+export let defaultStreamRetryConfig: RetryConfig = {
 	...defaultRetryConfig,
 	retry: isRetryableStreamError,
-	strategy: (ctx, cfg) => {
-		if (
-			isServiceError(ctx.error) &&
-			(ctx.error.code === Status.CANCELLED || ctx.error.code === Status.UNAVAILABLE)
-		) {
-			return backoff(BACKOFF_DEFAULT_BASE_MS, BACKOFF_DEFAULT_MAX_MS)(ctx, cfg)
-		}
-
-		return (defaultRetryConfig.strategy as RetryStrategy)(ctx, cfg)
-	},
 }
