@@ -152,6 +152,7 @@ async function startAuthServer(opts: { fail?: boolean; overload?: Uint8Array } =
 					context.trailer.set('grpc-status-details-bin', opts.overload)
 					throw new ServerError(Status.RESOURCE_EXHAUSTED, 'busy')
 				}
+
 				if (opts.fail) {
 					throw new ServerError(Status.UNAUTHENTICATED, 'login boom')
 				}

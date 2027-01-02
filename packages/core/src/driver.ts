@@ -587,6 +587,7 @@ export class Driver implements Disposable {
 			{ database: this.database },
 			this.#discoveryRetry.options(signal)
 		)
+
 		assert.ok(response.operation, new DriverResponseError('Missing operation data.'))
 
 		if (response.operation.status !== StatusIds_StatusCode.SUCCESS) {

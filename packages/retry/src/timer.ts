@@ -12,6 +12,7 @@ export class RetryTimer implements Disposable {
 
 	static async waitUntil(retryAt: number, signal?: AbortSignal): Promise<void> {
 		signal?.throwIfAborted()
+
 		if (retryAt <= performance.now()) {
 			return
 		}
@@ -19,6 +20,7 @@ export class RetryTimer implements Disposable {
 		let { promise, resolve } = withResolvers<void>()
 		using timer = new RetryTimer(retryAt, resolve)
 		void timer
+
 		await abortable(signal, promise)
 	}
 
@@ -37,6 +39,7 @@ export class RetryTimer implements Disposable {
 		let schedule = (remaining: number) => {
 			let delay = Math.max(0, Math.ceil(remaining))
 			let handle = setTimeout(check, Math.min(delay, MAX_TIMEOUT_MS))
+
 			if (!ref) {
 				handle.unref?.()
 			}

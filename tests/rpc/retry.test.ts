@@ -12,6 +12,7 @@ test.for([
 ])('a server hint cannot bypass the retry policy or overflow its timer %o', async (options, tc) => {
 	let error = await overloadedError(100)
 	let call = vi.fn().mockRejectedValueOnce(error).mockResolvedValue('unexpected')
+
 	await expect(retry({ ...options, signal: tc.signal }, call)).rejects.toBe(error)
 	expect(call).toHaveBeenCalledOnce()
 })
@@ -20,13 +21,16 @@ test('caller cancellation stops a server-directed wait', async (tc) => {
 	let controller = new AbortController()
 	let error = await overloadedError(60_000)
 	let call = vi.fn().mockRejectedValueOnce(error).mockResolvedValue('unexpected')
+
 	let completed = channel('ydb:retry.attempt.completed')
 	let reason = new Error('cancelled')
 	let cancel = () => queueMicrotask(() => controller.abort(reason))
+
 	completed.subscribe(cancel)
 	tc.onTestFinished(() => {
 		completed.unsubscribe(cancel)
 	})
+
 	await expect(retry({ signal: controller.signal, strategy: 0, budget: 2 }, call)).rejects.toBe(
 		reason
 	)
@@ -36,13 +40,17 @@ test('caller cancellation stops a server-directed wait', async (tc) => {
 test('reports the server rejection once when the retry strategy throws', async (tc) => {
 	let error = await overloadedError(100)
 	let failure = new Error('invalid strategy')
+
 	let completed = channel('ydb:retry.attempt.completed')
 	let observe = vi.fn()
+
 	completed.subscribe(observe)
 	tc.onTestFinished(() => {
 		completed.unsubscribe(observe)
 	})
+
 	let call = vi.fn().mockRejectedValue(error)
+
 	await expect(
 		retry(
 			{
@@ -55,6 +63,7 @@ test('reports the server rejection once when the retry strategy throws', async (
 			call
 		)
 	).rejects.toBe(failure)
+
 	expect(observe).toHaveBeenCalledOnce()
 	expect(observe.mock.calls[0]![0]).toMatchObject({
 		attempt: 1,
