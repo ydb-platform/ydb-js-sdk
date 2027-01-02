@@ -106,7 +106,9 @@ async function runLoop<R>(
 			ctx.attempt = attemptNumber
 
 			let retryAt = finishFailedAttempt(signal, attemptStartedAt)
-			if (retryAt === undefined) break
+			if (retryAt === undefined) {
+				break
+			}
 
 			pendingBackoffMs = Math.max(0, Math.ceil(retryAt - performance.now()))
 			if (pendingBackoffMs > 0) {
@@ -121,7 +123,10 @@ async function runLoop<R>(
 			signal.throwIfAborted()
 			config.onRetry?.(ctx)
 		} finally {
-			if (signal.aborted) runCtx.outcome ??= 'non_retryable'
+			if (signal.aborted) {
+				runCtx.outcome ??= 'non_retryable'
+			}
+
 			ac.abort('Retry cancelled')
 		}
 	}
@@ -153,7 +158,9 @@ async function runLoop<R>(
 
 			let allowed =
 				typeof config.retry === 'function' ? config.retry(error, idempotent) : config.retry
-			if (!allowed) return undefined
+			if (!allowed) {
+				return undefined
+			}
 
 			if (attempt >= budget) {
 				outcome = 'exhausted'
@@ -164,22 +171,29 @@ async function runLoop<R>(
 				typeof config.strategy === 'number'
 					? config.strategy
 					: (config.strategy?.(ctx, config) ?? 0)
-			if (!Number.isFinite(delay)) return undefined
+			if (!Number.isFinite(delay)) {
+				return undefined
+			}
 
 			// The RPC can fail well before transaction cleanup hands the error to retry().
 			let retryAt = Math.max(startedAt + delay, info?.retryAt ?? 0)
-			if (!RetryTimer.supportsDelay(retryAt - performance.now())) return undefined
+			if (!RetryTimer.supportsDelay(retryAt - performance.now())) {
+				return undefined
+			}
 
 			outcome = 'retried'
 			return retryAt
 		} finally {
 			// Policy callbacks can throw. The failed attempt still owns one completion event.
-			if (outcome !== 'retried') runCtx.outcome = outcome
+			if (outcome !== 'retried') {
+				runCtx.outcome = outcome
+			}
+
 			dc('ydb:retry.attempt.completed').publish({
 				attempt,
 				idempotent,
 				outcome,
-				...(info && { issueCode: info.issueCode, retryDelayMs: info.retryDelayMs }),
+				...(info && { issueCode: info.issueCode }),
 			})
 		}
 	}
@@ -205,9 +219,13 @@ let messageSizeRejections = [
 export function isRetryableError(error: unknown, idempotent = false): boolean {
 	if (error instanceof ClientError) {
 		if (error.code === Status.RESOURCE_EXHAUSTED) {
-			if (messageSizeRejections.some((pattern) => pattern.test(error.details))) return false
+			if (messageSizeRejections.some((pattern) => pattern.test(error.details))) {
+				return false
+			}
+
 			let info = getRpcRetryInfo(error)
-			return info === undefined || RetryTimer.supportsDelay(info.retryDelayMs)
+
+			return info === undefined || RetryTimer.supportsDelay(info.retryAt - performance.now())
 		}
 
 		return (

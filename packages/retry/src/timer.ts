@@ -10,7 +10,9 @@ export class RetryTimer implements Disposable {
 
 	static async waitUntil(retryAt: number, signal?: AbortSignal): Promise<void> {
 		signal?.throwIfAborted()
-		if (retryAt <= performance.now()) return
+		if (retryAt <= performance.now()) {
+			return
+		}
 
 		let { promise, resolve } = withResolvers<void>()
 		using timer = new RetryTimer(retryAt, resolve)
@@ -25,20 +27,31 @@ export class RetryTimer implements Disposable {
 		retry: () => void,
 		{ ref = true }: { ref?: boolean } = {}
 	) {
-		if (!Number.isFinite(retryAt)) throw new RangeError('Expected a finite retry time')
+		if (!Number.isFinite(retryAt)) {
+			throw new RangeError('Expected a finite retry time')
+		}
 
 		// Timers can wake before a fractional monotonic deadline, even with ceil().
 		let schedule = (remaining: number) => {
 			let delay = Math.max(0, Math.ceil(remaining))
 			let handle = setTimeout(check, Math.min(delay, MAX_TIMEOUT_MS))
-			if (!ref) handle.unref?.()
+			if (!ref) {
+				handle.unref?.()
+			}
+
 			return handle
 		}
+
 		let check = () => {
 			let remaining = retryAt - performance.now()
-			if (remaining > 0) this.#handle = schedule(remaining)
-			else retry()
+			if (remaining > 0) {
+				this.#handle = schedule(remaining)
+				return
+			}
+
+			retry()
 		}
+
 		this.#handle = schedule(retryAt - performance.now())
 	}
 

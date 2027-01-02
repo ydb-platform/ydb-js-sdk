@@ -17,7 +17,7 @@ import { AnonymousCredentialsProvider } from '@ydbjs/auth/anonymous'
 import { loggers } from '@ydbjs/debug'
 import { YDBError } from '@ydbjs/error'
 import { type RetryConfig, defaultRetryConfig, isRetryableError, retry } from '@ydbjs/retry'
-import { rpcRetryInfoMiddleware } from '@ydbjs/retry/grpc'
+import { getRpcRetryInfo, rpcRetryInfoMiddleware } from '@ydbjs/retry/grpc'
 import {
 	type Channel,
 	type ChannelOptions,
@@ -173,6 +173,7 @@ export class Driver implements Disposable {
 	#middleware: ClientMiddleware
 
 	#discoveryClient!: Client<typeof DiscoveryServiceDefinition>
+	#discoveryRetryAt = 0
 	#rediscoverTimer?: NodeJS.Timeout
 	// Aborted by close(); links into discovery signals so in-flight rounds
 	// stop ASAP and don't publish ready/failed after driver.closed.
@@ -468,7 +469,11 @@ export class Driver implements Disposable {
 		)
 
 		this.#rediscoverTimer = setInterval(() => {
-			if (this.#closed) return
+			// A round can time out before its server-directed wait expires.
+			if (this.#closed || performance.now() < this.#discoveryRetryAt) {
+				return
+			}
+
 			this.#discovery(this.#discoverySignal(timeout)).catch((error) => {
 				dbg.log('background rediscovery failed: %O', error)
 			})
@@ -521,8 +526,17 @@ export class Driver implements Disposable {
 			...defaultRetryConfig,
 			idempotent: true,
 			signal,
-			retry: (error, idempotent) =>
-				error instanceof EmptyDiscoveryResultError || isRetryableError(error, idempotent),
+			retry: (error, idempotent) => {
+				let hint = getRpcRetryInfo(error)
+				if (hint) {
+					this.#discoveryRetryAt = hint.retryAt
+				}
+
+				return (
+					error instanceof EmptyDiscoveryResultError ||
+					isRetryableError(error, idempotent)
+				)
+			},
 			onRetry: (ctx) => {
 				dbg.log('retrying discovery, attempt %d, error: %O', ctx.attempt, ctx.error)
 				this.#safeHook('onDiscoveryError', () =>
